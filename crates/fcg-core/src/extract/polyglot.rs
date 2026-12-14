@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use tree_sitter::{Language, Node, Parser};
 
 use crate::ir::{
@@ -27,6 +29,9 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
         src: bytes,
         parsed: &mut parsed,
         class_route_prefix: None,
+        var_types: HashMap::new(),
+        class_field_types: HashMap::new(),
+        go_grpc_servers: HashMap::new(),
     };
     ctx.walk(tree.root_node(), None, None, 0);
     parsed
@@ -52,6 +57,9 @@ struct PolyCtx<'a> {
     src: &'a [u8],
     parsed: &'a mut ParsedFile,
     class_route_prefix: Option<String>,
+    var_types: HashMap<String, String>,
+    class_field_types: HashMap<String, String>,
+    go_grpc_servers: HashMap<String, String>,
 }
 
 impl<'a> PolyCtx<'a> {
@@ -294,34 +302,81 @@ impl<'a> PolyCtx<'a> {
                     let flags = inherited_flags
                         | if exported { SYM_FLAG_EXPORTED } else { 0 }
                         | if is_test { SYM_FLAG_IS_TEST } else { 0 };
+                    let recv_type = if node.kind() == "method_declaration" {
+                        extract_go_receiver_type(node, self.src)
+                    } else {
+                        None
+                    };
                     let kind = if node.kind() == "method_declaration" {
                         SymbolKind::Method
                     } else {
                         SymbolKind::Function
                     };
-                    let idx = self.push_symbol(
-                        name.clone(),
-                        parent_name.map(str::to_owned),
-                        kind,
-                        node,
-                        flags,
-                    );
+                    let sym_parent = recv_type.clone().or_else(|| parent_name.map(str::to_owned));
+                    let idx = self.push_symbol(name.clone(), sym_parent, kind, node, flags);
+                    // Go gRPC server method: `func (s *billingServer) ChargeCard(...)`
+                    if exported {
+                        if let Some(ref rt) = recv_type {
+                            if let Some(svc) = self.go_grpc_servers.get(rt).cloned() {
+                                if let Some(grpc_key) = crate::extract::grpc_route_key(&svc, &name)
+                                {
+                                    let line = Self::line_start(node);
+                                    let route_idx = u32::try_from(self.parsed.symbols.len())
+                                        .unwrap_or(u32::MAX);
+                                    self.parsed.symbols.push(RawSymbol {
+                                        name: grpc_key.clone(),
+                                        parent: None,
+                                        kind: SymbolKind::Route,
+                                        line_start: line,
+                                        line_end: Self::line_end(node),
+                                        signature: compact_signature(
+                                            &format!("GRPC_HANDLER {grpc_key} -> {name}"),
+                                            150,
+                                        ),
+                                        flags: SYM_FLAG_EXPORTED,
+                                    });
+                                    self.parsed.calls.push(RawCall {
+                                        caller_sym_idx: Some(route_idx),
+                                        receiver: Some(rt.clone()),
+                                        callee: name.clone(),
+                                        line,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let saved = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    self.record_go_param_types(node);
                     self.walk_children(node, Some(idx), Some(&name), flags);
+                    if let Some(prev) = saved {
+                        self.var_types = prev;
+                    } else {
+                        self.var_types.clear();
+                    }
                     return;
                 }
+            }
+            "short_var_declaration" => {
+                self.record_go_short_var_client(node);
             }
             "type_spec" => {
                 if let Some(n) = node.child_by_field_name("name") {
                     let name = self.text(n).to_owned();
                     let exported = name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
                     let flags = inherited_flags | if exported { SYM_FLAG_EXPORTED } else { 0 };
-                    let kind =
-                        node.child_by_field_name("type")
-                            .map_or(SymbolKind::TypeAlias, |t| match t.kind() {
-                                "struct_type" => SymbolKind::Struct,
-                                "interface_type" => SymbolKind::Interface,
-                                _ => SymbolKind::TypeAlias,
-                            });
+                    let type_node = node.child_by_field_name("type");
+                    let kind = type_node.map_or(SymbolKind::TypeAlias, |t| match t.kind() {
+                        "struct_type" => SymbolKind::Struct,
+                        "interface_type" => SymbolKind::Interface,
+                        _ => SymbolKind::TypeAlias,
+                    });
+                    if let Some(t) = type_node {
+                        if t.kind() == "struct_type" {
+                            if let Some(svc) = detect_go_embedded_grpc_server(self.text(t)) {
+                                self.go_grpc_servers.insert(name.clone(), svc);
+                            }
+                        }
+                    }
                     let _ = self.push_symbol(name, None, kind, node, flags);
                     return;
                 }
@@ -348,7 +403,9 @@ impl<'a> PolyCtx<'a> {
             "call_expression" => {
                 self.maybe_record_go_route(node);
                 if let Some(func) = node.child_by_field_name("function") {
-                    self.record_generic_call(func, enclosing_sym, Self::line_start(node));
+                    let line = Self::line_start(node);
+                    self.maybe_record_go_grpc_client_call(func, enclosing_sym, line);
+                    self.record_generic_call(func, enclosing_sym, line);
                 }
             }
             _ => {}
@@ -392,9 +449,12 @@ impl<'a> PolyCtx<'a> {
                         flags,
                     );
                     let prev_prefix = self.class_route_prefix.take();
+                    let prev_fields = std::mem::take(&mut self.class_field_types);
                     self.class_route_prefix = self.extract_spring_class_prefix(node);
+                    self.record_java_di_fields(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), flags);
                     self.class_route_prefix = prev_prefix;
+                    self.class_field_types = prev_fields;
                     return;
                 }
             }
@@ -420,7 +480,14 @@ impl<'a> PolyCtx<'a> {
                         flags,
                     );
                     self.maybe_record_spring_routes(node, &name);
+                    let saved = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    self.record_java_param_types(node);
                     self.walk_children(node, Some(idx), parent_name, flags);
+                    if let Some(prev) = saved {
+                        self.var_types = prev;
+                    } else {
+                        self.var_types.clear();
+                    }
                     return;
                 }
             }
@@ -452,9 +519,15 @@ impl<'a> PolyCtx<'a> {
             }
             "method_invocation" => {
                 if let Some(n) = node.child_by_field_name("name") {
-                    let recv = node
-                        .child_by_field_name("object")
-                        .map(|o| self.text(o).to_owned());
+                    let recv = node.child_by_field_name("object").map(|o| {
+                        let raw = self.text(o).trim();
+                        let field = raw.strip_prefix("this.").unwrap_or(raw);
+                        self.var_types
+                            .get(field)
+                            .or_else(|| self.class_field_types.get(field))
+                            .cloned()
+                            .unwrap_or_else(|| raw.to_owned())
+                    });
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
                         receiver: recv,
@@ -1216,6 +1289,152 @@ impl<'a> PolyCtx<'a> {
         });
     }
 
+    fn record_go_param_types(&mut self, fn_node: Node<'_>) {
+        let Some(params) = fn_node.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut cursor = params.walk();
+        for child in params.children(&mut cursor) {
+            if child.kind() != "parameter_declaration" {
+                continue;
+            }
+            let Some(ty_node) = child.child_by_field_name("type") else {
+                continue;
+            };
+            let ty = simple_java_or_go_type(self.text(ty_node));
+            if ty.is_empty() {
+                continue;
+            }
+            if let Some(name_node) = child.child_by_field_name("name") {
+                let var = self.text(name_node).trim().to_owned();
+                if !var.is_empty() {
+                    self.var_types.insert(var, ty);
+                }
+            }
+        }
+    }
+
+    fn record_go_short_var_client(&mut self, node: Node<'_>) {
+        let Some(left) = node.child_by_field_name("left") else {
+            return;
+        };
+        let Some(right) = node.child_by_field_name("right") else {
+            return;
+        };
+        let var = self.text(left).split(',').next().unwrap_or("").trim();
+        if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return;
+        }
+        // Match `client := pb.NewBillingServiceClient(conn)`
+        let rhs = self.text(right).trim();
+        let head = rhs.split('(').next().unwrap_or("").trim();
+        let leaf = head.rsplit('.').next().unwrap_or(head).trim();
+        if let Some(rest) = leaf.strip_prefix("New") {
+            if rest.ends_with("Client") {
+                self.var_types.insert(var.to_owned(), rest.to_owned());
+            }
+        }
+    }
+
+    fn maybe_record_go_grpc_client_call(
+        &mut self,
+        func: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        if func.kind() != "selector_expression" {
+            return;
+        }
+        let (Some(op), Some(field)) = (
+            func.child_by_field_name("operand"),
+            func.child_by_field_name("field"),
+        ) else {
+            return;
+        };
+        let recv_var = self.text(op).trim();
+        let method = self.text(field).trim();
+        if let Some(recv_ty) = self.var_types.get(recv_var) {
+            if recv_ty.ends_with("Client") {
+                if let Some(grpc_key) = crate::extract::grpc_route_key(recv_ty, method) {
+                    self.parsed.calls.push(RawCall {
+                        caller_sym_idx: enclosing_sym,
+                        receiver: None,
+                        callee: grpc_key,
+                        line,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Records Spring Boot / Java DI fields (`@Autowired`, `@Inject`, `@Resource`, or `final` beans)
+    /// for both field-typed method dispatch and class-level DI dependency edges.
+    fn record_java_di_fields(&mut self, class_node: Node<'_>, class_sym_idx: u32) {
+        let Some(body) = class_node.child_by_field_name("body") else {
+            return;
+        };
+        let mut cursor = body.walk();
+        for member in body.children(&mut cursor) {
+            if member.kind() != "field_declaration" {
+                continue;
+            }
+            let Some(ty_node) = member.child_by_field_name("type") else {
+                continue;
+            };
+            let ty = simple_java_or_go_type(self.text(ty_node));
+            if ty.is_empty() {
+                continue;
+            }
+            let raw = self.text(member);
+            let is_di = raw.contains("@Autowired")
+                || raw.contains("@Inject")
+                || raw.contains("@Resource")
+                || raw.contains(" final ");
+            let mut c2 = member.walk();
+            for child in member.children(&mut c2) {
+                if child.kind() == "variable_declarator" {
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        let field_name = self.text(name_node).trim().to_owned();
+                        if !field_name.is_empty() {
+                            self.class_field_types.insert(field_name, ty.clone());
+                            if is_di {
+                                self.parsed.calls.push(RawCall {
+                                    caller_sym_idx: Some(class_sym_idx),
+                                    receiver: None,
+                                    callee: ty.clone(),
+                                    line: Self::line_start(member),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_java_param_types(&mut self, method_node: Node<'_>) {
+        let Some(params) = method_node.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut cursor = params.walk();
+        for child in params.children(&mut cursor) {
+            if child.kind() != "formal_parameter" {
+                continue;
+            }
+            let (Some(ty_node), Some(name_node)) = (
+                child.child_by_field_name("type"),
+                child.child_by_field_name("name"),
+            ) else {
+                continue;
+            };
+            let ty = simple_java_or_go_type(self.text(ty_node));
+            let var = self.text(name_node).trim().to_owned();
+            if !ty.is_empty() && !var.is_empty() {
+                self.var_types.insert(var, ty);
+            }
+        }
+    }
+
     fn record_generic_call(&mut self, func: Node<'_>, enclosing_sym: Option<u32>, line: u32) {
         let raw = self.text(func);
         if raw.is_empty() {
@@ -1397,6 +1616,46 @@ fn parse_laravel_route(raw: &str) -> Option<(String, String, Option<String>, Str
         }
     }
     None
+}
+
+fn extract_go_receiver_type(method_node: Node<'_>, src: &[u8]) -> Option<String> {
+    let recv = method_node.child_by_field_name("receiver")?;
+    let mut cursor = recv.walk();
+    for child in recv.children(&mut cursor) {
+        if child.kind() == "parameter_declaration" {
+            if let Some(ty) = child.child_by_field_name("type") {
+                let name = simple_java_or_go_type(ty.utf8_text(src).unwrap_or(""));
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn detect_go_embedded_grpc_server(struct_text: &str) -> Option<String> {
+    for line in struct_text.lines() {
+        let t = line.trim();
+        let leaf = t.rsplit('.').next().unwrap_or(t).trim();
+        if (leaf.starts_with("Unimplemented") || leaf.starts_with("Unsafe"))
+            && leaf.ends_with("Server")
+        {
+            return Some(leaf.to_owned());
+        }
+    }
+    None
+}
+
+fn simple_java_or_go_type(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('*').trim();
+    let base = trimmed.split('<').next().unwrap_or(trimmed).trim();
+    let leaf = base.rsplit('.').next().unwrap_or(base).trim();
+    if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        leaf.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 fn unquote(s: &str) -> &str {

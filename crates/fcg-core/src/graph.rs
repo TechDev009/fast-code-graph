@@ -394,19 +394,21 @@ impl CodeGraph {
                         continue;
                     }
                     if let Some(&local_sym) = file_exports.get(&(file_id, call.callee.clone())) {
-                        if local_sym != caller_sym {
-                            raw_edges.push((
-                                caller_sym,
-                                PackedEdge {
-                                    target: local_sym,
-                                    line: call.line,
-                                    kind: edge_kind,
-                                    confidence: CONF_EXACT,
-                                    flags: edge_flags,
-                                },
-                            ));
+                        if symbols[local_sym as usize].kind != SymbolKind::Route {
+                            if local_sym != caller_sym {
+                                raw_edges.push((
+                                    caller_sym,
+                                    PackedEdge {
+                                        target: local_sym,
+                                        line: call.line,
+                                        kind: edge_kind,
+                                        confidence: CONF_EXACT,
+                                        flags: edge_flags,
+                                    },
+                                ));
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
 
@@ -535,13 +537,19 @@ impl CodeGraph {
                     if cands.len() <= MAX_HEURISTIC_TARGETS {
                         for &target_sym in cands {
                             if target_sym != caller_sym {
+                                let confidence =
+                                    if symbols[target_sym as usize].kind == SymbolKind::Route {
+                                        CONF_RESOLVED
+                                    } else {
+                                        CONF_HEURISTIC
+                                    };
                                 raw_edges.push((
                                     caller_sym,
                                     PackedEdge {
                                         target: target_sym,
                                         line: call.line,
                                         kind: edge_kind,
-                                        confidence: CONF_HEURISTIC,
+                                        confidence,
                                         flags: edge_flags,
                                     },
                                 ));

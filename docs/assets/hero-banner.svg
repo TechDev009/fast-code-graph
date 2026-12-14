@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="fcg — Fast Code Graph Hero Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="55%" stop-color="#111936"/>
+      <stop offset="100%" stop-color="#0d1326"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#17203d" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#111830" stop-opacity="0.92"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="84%" cy="22%" r="36%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="15%" cy="85%" r="32%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="320" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#glow1)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#glow2)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19" fill="none" stroke="#243054" stroke-width="1.5"/>
+
+  <!-- Subtle background code-graph constellation on the right -->
+  <g opacity="0.34" stroke="#38bdf8" stroke-width="1.4" fill="none">
+    <line x1="870" y1="68" x2="965" y2="108"/>
+    <line x1="965" y1="108" x2="1080" y2="74"/>
+    <line x1="965" y1="108" x2="1032" y2="178"/>
+    <line x1="870" y1="68" x2="898" y2="165"/>
+    <line x1="898" y1="165" x2="1032" y2="178"/>
+    <line x1="1080" y1="74" x2="1126" y2="152"/>
+    <line x1="1032" y1="178" x2="1126" y2="152"/>
+    <line x1="898" y1="165" x2="835" y2="215"/>
+    <line x1="1032" y1="178" x2="972" y2="236"/>
+    <line x1="1126" y1="152" x2="1102" y2="232"/>
+  </g>
+  <g>
+    <circle cx="870" cy="68" r="6" fill="#38bdf8"/>
+    <circle cx="965" cy="108" r="9" fill="#818cf8" stroke="#c7d2fe" stroke-width="2"/>
+    <circle cx="1080" cy="74" r="6" fill="#34d399"/>
+    <circle cx="898" cy="165" r="7" fill="#38bdf8"/>
+    <circle cx="1032" cy="178" r="8" fill="#34d399" stroke="#a7f3d0" stroke-width="2"/>
+    <circle cx="1126" cy="152" r="5.5" fill="#f59e0b"/>
+    <circle cx="835" cy="215" r="4.5" fill="#94a3b8"/>
+    <circle cx="972" cy="236" r="5" fill="#818cf8"/>
+    <circle cx="1102" cy="232" r="5" fill="#38bdf8"/>
+  </g>
+
+  <!-- Brand Mark -->
+  <g transform="translate(52, 46)">
+    <rect width="58" height="58" rx="14" fill="#162140" stroke="url(#accent)" stroke-width="2"/>
+    <circle cx="18" cy="20" r="4.5" fill="#38bdf8"/>
+    <circle cx="40" cy="18" r="4.5" fill="#34d399"/>
+    <circle cx="29" cy="40" r="5" fill="#818cf8"/>
+    <line x1="21.5" y1="22" x2="36.5" y2="19.5" stroke="#94a3b8" stroke-width="1.8"/>
+    <line x1="19.5" y1="24" x2="27" y2="36" stroke="#38bdf8" stroke-width="1.8"/>
+    <line x1="38.5" y1="22" x2="31" y2="36" stroke="#34d399" stroke-width="1.8"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="128" y="84" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="40" font-weight="800" fill="#f8fafc" letter-spacing="-0.8">fcg</text>
+  <text x="202" y="84" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="24" font-weight="500" fill="#94a3b8">Fast Code Graph</text>
+  <rect x="412" y="61" width="122" height="26" rx="13" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+  <text x="473" y="79" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#38bdf8">Pure Rust · mmap</text>
+
+  <text x="54" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="19" font-weight="500" fill="#e2e8f0">Sub-millisecond zero-copy code graph, universal trigram + BM25 search,</text>
+  <text x="54" y="169" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif" font-size="19" font-weight="500" fill="#94a3b8">and 5-tool MCP server built to cut AI coding agent token burn by up to 96%.</text>
+
+  <!-- 4 Metric Pills -->
+  <g transform="translate(52, 206)">
+    <!-- Pill 1 -->
+    <rect x="0" y="0" width="256" height="76" rx="12" fill="url(#cardBg)" stroke="#263459" stroke-width="1.2"/>
+    <text x="18" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="800" fill="#34d399">96.1% fewer tok</text>
+    <text x="18" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" fill="#94a3b8">5,736 vs 147,067 tok · 12/12 recall</text>
+
+    <!-- Pill 2 -->
+    <rect x="274" y="0" width="256" height="76" rx="12" fill="url(#cardBg)" stroke="#263459" stroke-width="1.2"/>
+    <text x="292" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="800" fill="#38bdf8">0.08 ms p50</text>
+    <text x="292" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" fill="#94a3b8">find &amp; 0.18 ms impact on 4,690 files</text>
+
+    <!-- Pill 3 -->
+    <rect x="548" y="0" width="256" height="76" rx="12" fill="url(#cardBg)" stroke="#263459" stroke-width="1.2"/>
+    <text x="566" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="800" fill="#818cf8">685 tok MCP</text>
+    <text x="566" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" fill="#94a3b8">5 tools vs 30–65 tool schema bloat</text>
+
+    <!-- Pill 4 -->
+    <rect x="822" y="0" width="274" height="76" rx="12" fill="url(#cardBg)" stroke="#263459" stroke-width="1.2"/>
+    <text x="840" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="24" font-weight="800" fill="#fbbf24">12× smaller</text>
+    <text x="840" y="57" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5" fill="#94a3b8">60 MB mmap vs 722 MB SQLite DB</text>
+  </g>
+</svg>

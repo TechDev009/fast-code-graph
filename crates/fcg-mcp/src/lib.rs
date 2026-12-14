@@ -445,11 +445,38 @@ fn handle_tool_call(
                 .get("includeTests")
                 .and_then(Value::as_bool)
                 .unwrap_or(mcp_cfg.include_tests_by_default);
+            let bundle = args.get("bundle").and_then(Value::as_bool).unwrap_or(false);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_impact_tokens);
             let (hits, hidden_tests) = engine
                 .impact(target, direction, hops, include_tests)
                 .map_err(|e| (-32000, format!("impact error: {e}")))?;
-            if as_json {
+            if bundle {
+                let slices = if target.starts_with("git:") {
+                    Vec::new()
+                } else {
+                    engine.slice(&[target.to_owned()], 2).unwrap_or_default()
+                };
+                if as_json {
+                    serde_json::to_string_pretty(&json!({
+                        "target": target,
+                        "slices": slices,
+                        "hits": hits,
+                        "hidden_tests": hidden_tests,
+                    }))
+                    .unwrap_or_default()
+                } else if slices.is_empty() {
+                    engine.format_impact(target, hops, &hits, hidden_tests, max_tokens)
+                } else {
+                    let slice_budget = (max_tokens * 55 / 100).max(128);
+                    let slice_txt = format_slice_deduped(&slices, slice_budget, seen_slices);
+                    let impact_budget = max_tokens
+                        .saturating_sub(estimate_tokens(&slice_txt))
+                        .max(128);
+                    let impact_txt =
+                        engine.format_impact(target, hops, &hits, hidden_tests, impact_budget);
+                    format!("{slice_txt}\n{impact_txt}")
+                }
+            } else if as_json {
                 serde_json::to_string_pretty(&hits).unwrap_or_default()
             } else {
                 engine.format_impact(target, hops, &hits, hidden_tests, max_tokens)
@@ -534,7 +561,7 @@ fn tool_definitions(engine: &Engine) -> Value {
         },
         {
             "name": "fcg_impact",
-            "description": "Ranked blast radius (callers/callees/importers) for a symbol, file, or git diff ref.",
+            "description": "Ranked blast radius (callers/callees/importers) for a symbol, file, or git diff ref. Pass bundle=true to include the target definition body in one call.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
@@ -543,6 +570,7 @@ fn tool_definitions(engine: &Engine) -> Value {
                     "direction": { "type": "string", "enum": ["callers", "callees", "both"], "default": "callers" },
                     "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 4 },
                     "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
+                    "bundle": { "type": "boolean", "default": false, "description": "Include target symbol definition body alongside impact graph." },
                     "maxTokens": { "type": "integer", "default": mcp.default_impact_tokens },
                     "json": { "type": "boolean", "default": false }
                 },
@@ -651,5 +679,61 @@ mod tests {
         }];
         let third = format_slice_deduped(&entry_v2, 1200, &mut cache);
         assert!(third.contains("pub fn hello_v2()"));
+    }
+
+    #[test]
+    fn impact_bundle_returns_definition_and_callers_with_session_dedup() {
+        let dir = std::env::temp_dir().join(format!(
+            "fcg-mcp-bundle-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let src_dir = dir.join("src");
+        std::fs::create_dir_all(&src_dir).expect("create temp repo");
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            "pub fn target_fn() -> i32 {\n    42\n}\n\npub fn caller_fn() -> i32 {\n    target_fn()\n}\n",
+        )
+        .expect("write lib.rs");
+
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let mut cache = SliceSessionCache::new();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_impact",
+                "arguments": {
+                    "target": "target_fn",
+                    "direction": "both",
+                    "bundle": true
+                }
+            }
+        });
+
+        let resp1 = handle_request(&engine, &mut cache, &req).expect("first response");
+        let text1 = resp1["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text1");
+        assert!(text1.contains("pub fn target_fn()"), "text1={text1}");
+        assert!(text1.contains("# fcg_impact"), "text1={text1}");
+        assert!(text1.contains("caller_fn"), "text1={text1}");
+
+        let resp2 = handle_request(&engine, &mut cache, &req).expect("second response");
+        let text2 = resp2["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text2");
+        assert!(
+            text2.contains("unchanged; already shown earlier in session"),
+            "text2={text2}"
+        );
+        assert!(text2.contains("caller_fn"), "text2={text2}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

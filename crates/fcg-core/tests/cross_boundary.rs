@@ -785,3 +785,242 @@ export function runPolymorphic(runner: Runner) {
         "expected edges in export_graph output"
     );
 }
+
+#[test]
+fn grpc_stubs_connect_proto_rust_go_and_ts_end_to_end() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // 1. Protobuf service definition
+    write(
+        root,
+        "proto/billing.proto",
+        r#"
+syntax = "proto3";
+service BillingService {
+  rpc ChargeCard (ChargeReq) returns (ChargeResp);
+}
+"#,
+    );
+
+    // 2. Rust Tonic server + Rust Tonic client
+    write(
+        root,
+        "rust_svc/server.rs",
+        r#"
+pub struct MyBillingServer;
+
+impl BillingService for MyBillingServer {
+    pub async fn charge_card(&self) {
+        let _ = 1;
+    }
+}
+
+pub async fn rust_checkout(addr: String) {
+    let mut client = BillingServiceClient::connect(addr).await.unwrap();
+    client.charge_card();
+}
+"#,
+    );
+
+    // 3. Go grpc-go server + Go grpc-go client
+    write(
+        root,
+        "go_svc/billing.go",
+        r#"
+package billing
+
+type goBillingServer struct {
+    pb.UnimplementedBillingServiceServer
+}
+
+func (s *goBillingServer) ChargeCard() {
+}
+
+func GoCheckout(conn any) {
+    client := pb.NewBillingServiceClient(conn)
+    client.ChargeCard()
+}
+"#,
+    );
+
+    // 4. TS @grpc/grpc-js client + server.addService
+    write(
+        root,
+        "ts_svc/client.ts",
+        r#"
+export function tsCheckout() {
+    const client = new BillingServiceClient("localhost:50051");
+    client.chargeCard({});
+}
+
+export function handleTsCharge() {
+    return true;
+}
+
+export function registerTsGrpc(server: any) {
+    server.addService(BillingServiceService, { chargeCard: handleTsCharge });
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // Impact on Rust server handler `charge_card` must reach Rust, Go, and TS gRPC clients via `grpc:BillingService.ChargeCard`!
+    let (rust_callers, _) = engine
+        .impact("charge_card", ImpactDirection::Callers, 2, false)
+        .expect("rust grpc callers");
+    assert!(
+        rust_callers
+            .iter()
+            .any(|h| h.symbol == "grpc:BillingService.ChargeCard"),
+        "expected grpc:BillingService.ChargeCard route caller for Rust Tonic handler, got: {rust_callers:?}"
+    );
+    assert!(
+        rust_callers.iter().any(|h| h.symbol == "rust_checkout"),
+        "expected Rust Tonic client rust_checkout in callers, got: {rust_callers:?}"
+    );
+    assert!(
+        rust_callers.iter().any(|h| h.symbol == "GoCheckout"),
+        "expected Go gRPC client GoCheckout in callers, got: {rust_callers:?}"
+    );
+    assert!(
+        rust_callers.iter().any(|h| h.symbol == "tsCheckout"),
+        "expected TS gRPC client tsCheckout in callers, got: {rust_callers:?}"
+    );
+
+    // Impact on Go server handler `ChargeCard` must also reach TS/Rust/Go gRPC clients
+    let (go_callers, _) = engine
+        .impact("ChargeCard", ImpactDirection::Callers, 2, false)
+        .expect("go grpc callers");
+    assert!(
+        go_callers.iter().any(|h| h.symbol == "tsCheckout"),
+        "expected TS gRPC client tsCheckout for Go gRPC server, got: {go_callers:?}"
+    );
+
+    // Impact on TS `addService` handler `handleTsCharge` must reach callers
+    let (ts_callers, _) = engine
+        .impact("handleTsCharge", ImpactDirection::Callers, 2, false)
+        .expect("ts grpc callers");
+    assert!(
+        ts_callers.iter().any(|h| h.symbol == "GoCheckout"),
+        "expected Go gRPC client GoCheckout for TS gRPC server, got: {ts_callers:?}"
+    );
+}
+
+#[test]
+fn framework_di_graphs_connect_nestjs_and_spring_boot() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // 1. NestJS / Angular constructor DI (`@Injectable` + `private readonly ledger: LedgerService`)
+    write(
+        root,
+        "nest/ledger.service.ts",
+        r#"
+@Injectable()
+export class LedgerService {
+    recordPayment() {
+        return true;
+    }
+}
+
+export class AuditLogger {
+    recordPayment() {
+        return false;
+    }
+}
+
+@Controller("orders")
+export class NestOrderController {
+    constructor(private readonly ledger: LedgerService) {}
+
+    @Post()
+    createOrder() {
+        return this.ledger.recordPayment();
+    }
+}
+"#,
+    );
+
+    // 2. Spring Boot `@Autowired` field DI
+    write(
+        root,
+        "spring/Billing.java",
+        r#"
+public class SpringLedgerService {
+    public String recordSpringPayment() {
+        return "ok";
+    }
+}
+
+public class UnrelatedSpringLogger {
+    public String recordSpringPayment() {
+        return "nope";
+    }
+}
+
+@RestController
+public class SpringOrderController {
+    @Autowired
+    private SpringLedgerService ledgerService;
+
+    public String submitOrder() {
+        return ledgerService.recordSpringPayment();
+    }
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // NestJS DI: `LedgerService` callers include `NestOrderController`
+    let (nest_di_callers, _) = engine
+        .impact("LedgerService", ImpactDirection::Callers, 1, false)
+        .expect("nest di callers");
+    assert!(
+        nest_di_callers
+            .iter()
+            .any(|h| h.symbol == "NestOrderController"),
+        "expected NestOrderController DI dependency on LedgerService, got: {nest_di_callers:?}"
+    );
+
+    // NestJS `this.ledger.recordPayment()` resolves strictly to LedgerService.recordPayment (1 target, not AuditLogger)
+    let (nest_callees, _) = engine
+        .impact("createOrder", ImpactDirection::Callees, 1, false)
+        .expect("nest callees");
+    assert_eq!(
+        nest_callees
+            .iter()
+            .filter(|h| h.symbol == "recordPayment")
+            .count(),
+        1,
+        "expected this.ledger.recordPayment() to resolve strictly to LedgerService.recordPayment, got: {nest_callees:?}"
+    );
+
+    // Spring Boot DI: `SpringLedgerService` callers include `SpringOrderController`
+    let (spring_di_callers, _) = engine
+        .impact("SpringLedgerService", ImpactDirection::Callers, 1, false)
+        .expect("spring di callers");
+    assert!(
+        spring_di_callers
+            .iter()
+            .any(|h| h.symbol == "SpringOrderController"),
+        "expected SpringOrderController @Autowired DI edge to SpringLedgerService, got: {spring_di_callers:?}"
+    );
+
+    // Spring Boot `ledgerService.recordSpringPayment()` resolves strictly to SpringLedgerService.recordSpringPayment
+    let (spring_callees, _) = engine
+        .impact("submitOrder", ImpactDirection::Callees, 1, false)
+        .expect("spring callees");
+    assert_eq!(
+        spring_callees
+            .iter()
+            .filter(|h| h.symbol == "recordSpringPayment")
+            .count(),
+        1,
+        "expected ledgerService.recordSpringPayment() to resolve strictly to SpringLedgerService.recordSpringPayment, got: {spring_callees:?}"
+    );
+}

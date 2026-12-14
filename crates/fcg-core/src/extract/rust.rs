@@ -23,6 +23,7 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
         src: bytes,
         parsed: &mut parsed,
         var_types: HashMap::new(),
+        impl_trait: None,
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
     parsed
@@ -32,6 +33,7 @@ struct RustExtractCtx<'a> {
     src: &'a [u8],
     parsed: &'a mut ParsedFile,
     var_types: HashMap<String, String>,
+    impl_trait: Option<String>,
 }
 
 impl<'a> RustExtractCtx<'a> {
@@ -142,6 +144,33 @@ impl<'a> RustExtractCtx<'a> {
                             line: Self::line_start(node),
                         });
                     }
+                    // Tonic gRPC server handler: `impl BillingService for MyBilling { async fn charge_card(...) }`
+                    if let Some(ref trait_name) = self.impl_trait.clone() {
+                        if trait_name.ends_with("Service") || trait_name.ends_with("Server") {
+                            if let Some(grpc_key) =
+                                crate::extract::grpc_route_key(trait_name, &name)
+                            {
+                                let sig = compact_signature(
+                                    &format!("GRPC_HANDLER {grpc_key} -> {name}"),
+                                    150,
+                                );
+                                let route_idx = self.push_symbol(
+                                    grpc_key,
+                                    None,
+                                    SymbolKind::Route,
+                                    node,
+                                    sig,
+                                    SYM_FLAG_EXPORTED,
+                                );
+                                self.parsed.calls.push(RawCall {
+                                    caller_sym_idx: Some(route_idx),
+                                    receiver: parent_name.map(str::to_owned),
+                                    callee: name.clone(),
+                                    line: Self::line_start(node),
+                                });
+                            }
+                        }
+                    }
                     let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
                     self.record_fn_param_types(node);
                     self.walk_children(node, Some(sym_idx), parent_name, flags);
@@ -221,7 +250,10 @@ impl<'a> RustExtractCtx<'a> {
                         line,
                     });
                 }
+                let prev_trait = self.impl_trait.take();
+                self.impl_trait = trait_name;
                 self.walk_children(node, enclosing_sym, type_name.as_deref(), flags);
+                self.impl_trait = prev_trait;
                 return;
             }
             "use_declaration" => {
@@ -365,7 +397,32 @@ impl<'a> RustExtractCtx<'a> {
                 return;
             }
         }
-        if let Some(val) = let_node.child_by_field_name("value") {
+        if let Some(mut val) = let_node.child_by_field_name("value") {
+            // Unwrap `.await`, `?`, and `.unwrap()` / `.expect(...)` chains
+            // (e.g. `BillingServiceClient::connect(url).await?` or `.await.unwrap()`).
+            for _ in 0..6 {
+                if matches!(val.kind(), "try_expression" | "await_expression") {
+                    if let Some(inner) = val.named_child(0) {
+                        val = inner;
+                        continue;
+                    }
+                } else if val.kind() == "call_expression" {
+                    if let Some(func) = val.child_by_field_name("function") {
+                        if func.kind() == "field_expression" {
+                            let is_unwrap = func
+                                .child_by_field_name("field")
+                                .is_some_and(|f| matches!(self.text(f), "unwrap" | "expect"));
+                            if is_unwrap {
+                                if let Some(inner) = func.child_by_field_name("value") {
+                                    val = inner;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             if val.kind() == "call_expression" {
                 if let Some(func) = val.child_by_field_name("function") {
                     if func.kind() == "scoped_identifier" {
@@ -442,6 +499,23 @@ impl<'a> RustExtractCtx<'a> {
                         self.maybe_record_axum_route(node, line);
                     } else if matches!(field_name, "emit" | "emit_to" | "listen" | "once") {
                         self.maybe_record_tauri_event(node, field_name, enclosing_sym, line);
+                    }
+                    // Tonic gRPC client call: `billing_client.charge_card(req)` -> `grpc:BillingService.ChargeCard`
+                    if let Some(ref recv_ty) = receiver {
+                        if recv_ty.ends_with("Client")
+                            && !matches!(field_name, "connect" | "with_interceptor" | "clone")
+                        {
+                            if let Some(grpc_key) =
+                                crate::extract::grpc_route_key(recv_ty, field_name)
+                            {
+                                self.parsed.calls.push(RawCall {
+                                    caller_sym_idx: enclosing_sym,
+                                    receiver: None,
+                                    callee: grpc_key,
+                                    line,
+                                });
+                            }
+                        }
                     }
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,

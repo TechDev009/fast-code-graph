@@ -28,6 +28,7 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
         parsed: &mut parsed,
         class_route_prefix: None,
         var_types: HashMap::new(),
+        class_field_types: HashMap::new(),
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
     parsed
@@ -107,6 +108,7 @@ struct ExtractCtx<'a> {
     parsed: &'a mut ParsedFile,
     class_route_prefix: Option<String>,
     var_types: HashMap<String, String>,
+    class_field_types: HashMap<String, String>,
 }
 
 impl<'a> ExtractCtx<'a> {
@@ -179,9 +181,13 @@ impl<'a> ExtractCtx<'a> {
                     );
                     self.extract_class_heritage(node, sym_idx);
                     let prev_prefix = self.class_route_prefix.take();
+                    let prev_fields = std::mem::take(&mut self.class_field_types);
                     self.class_route_prefix = self.extract_nestjs_controller_prefix(node);
+                    // Pre-scan class fields & constructor DI (`@Inject`, `private readonly svc: BillingService`)
+                    self.record_class_di_fields(node, sym_idx);
                     self.walk_children(node, Some(sym_idx), Some(&name), inherited_flags);
                     self.class_route_prefix = prev_prefix;
+                    self.class_field_types = prev_fields;
                     return;
                 }
             }
@@ -631,6 +637,17 @@ impl<'a> ExtractCtx<'a> {
                                 .cloned()
                                 .unwrap_or_else(|| raw.to_owned()),
                         )
+                    } else if o.kind() == "member_expression" {
+                        // Resolve DI field calls: `this.billingService.charge()` -> `BillingService`
+                        let is_this = o
+                            .child_by_field_name("object")
+                            .is_some_and(|inner| inner.kind() == "this");
+                        if is_this {
+                            o.child_by_field_name("property")
+                                .and_then(|p| self.class_field_types.get(self.text(p)).cloned())
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }
@@ -652,6 +669,27 @@ impl<'a> ExtractCtx<'a> {
                         self.maybe_record_tauri_event(node, prop_name, enclosing_sym, line);
                     } else if prop_name == "publish" {
                         self.maybe_record_nifra_publish(node, enclosing_sym, line);
+                    } else if prop_name == "addService" && node.kind() == "call_expression" {
+                        self.maybe_record_grpc_add_service(node, line);
+                    }
+                    // TS gRPC client stub call: `billingClient.chargeCard(...)` -> `grpc:BillingService.ChargeCard`
+                    if node.kind() == "call_expression" {
+                        if let Some(ref recv_ty) = receiver {
+                            if recv_ty.ends_with("Client")
+                                && !matches!(prop_name, "close" | "waitForReady" | "getChannel")
+                            {
+                                if let Some(grpc_key) =
+                                    crate::extract::grpc_route_key(recv_ty, prop_name)
+                                {
+                                    self.parsed.calls.push(RawCall {
+                                        caller_sym_idx: enclosing_sym,
+                                        receiver: None,
+                                        callee: grpc_key,
+                                        line,
+                                    });
+                                }
+                            }
+                        }
                     }
                     if node.kind() == "call_expression" && is_http_route_method(prop_name) {
                         if let Some(ridx) = self.maybe_record_http_route(node, prop_name, line) {
@@ -1438,6 +1476,161 @@ impl<'a> ExtractCtx<'a> {
             return false;
         };
         matches!(self.text(func), "describe" | "it" | "test" | "suite")
+    }
+
+    /// Records class fields and constructor DI parameters (`@Injectable`, `@Inject`,
+    /// `private readonly billing: BillingService`) for `this.<field>.method()` resolution
+    /// and class-level DI dependency edges.
+    fn record_class_di_fields(&mut self, class_node: Node<'_>, class_sym_idx: u32) {
+        let Some(body) = class_node.child_by_field_name("body") else {
+            return;
+        };
+        let mut cursor = body.walk();
+        for member in body.children(&mut cursor) {
+            match member.kind() {
+                "public_field_definition" | "property_definition" => {
+                    let Some(name_node) = member.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let field_name = self.text(name_node).trim().to_owned();
+                    let ty = member
+                        .child_by_field_name("type")
+                        .map(|t| extract_ts_type_name(self.text(t)))
+                        .unwrap_or_default();
+                    if !field_name.is_empty() && !ty.is_empty() {
+                        self.class_field_types.insert(field_name, ty.clone());
+                        let raw = self.text(member);
+                        if raw.contains("@Inject") || raw.contains("readonly ") {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: Some(class_sym_idx),
+                                receiver: None,
+                                callee: ty,
+                                line: Self::line_start(member),
+                            });
+                        }
+                    }
+                }
+                "method_definition" => {
+                    let is_ctor = member
+                        .child_by_field_name("name")
+                        .is_some_and(|n| self.text(n) == "constructor");
+                    if !is_ctor {
+                        continue;
+                    }
+                    let Some(params) = member.child_by_field_name("parameters") else {
+                        continue;
+                    };
+                    let mut pcur = params.walk();
+                    for param in params.children(&mut pcur) {
+                        if !matches!(param.kind(), "required_parameter" | "optional_parameter") {
+                            continue;
+                        }
+                        let Some(pat) = param.child_by_field_name("pattern") else {
+                            continue;
+                        };
+                        let Some(ty_node) = param.child_by_field_name("type") else {
+                            continue;
+                        };
+                        if pat.kind() != "identifier" {
+                            continue;
+                        }
+                        let field_name = self.text(pat).to_owned();
+                        let ty = extract_ts_type_name(self.text(ty_node));
+                        if field_name.is_empty() || ty.is_empty() {
+                            continue;
+                        }
+                        let raw_param = self.text(param);
+                        let is_di_param = raw_param.contains("private ")
+                            || raw_param.contains("protected ")
+                            || raw_param.contains("public ")
+                            || raw_param.contains("readonly ")
+                            || raw_param.contains("@Inject");
+                        if is_di_param {
+                            self.class_field_types.insert(field_name, ty.clone());
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: Some(class_sym_idx),
+                                receiver: None,
+                                callee: ty,
+                                line: Self::line_start(param),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `@grpc/grpc-js` server registration: `server.addService(BillingServiceService, { chargeCard: handleCharge })`
+    fn maybe_record_grpc_add_service(&mut self, call_node: Node<'_>, line: u32) {
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut cursor = args.walk();
+        let positional: Vec<Node<'_>> = args
+            .children(&mut cursor)
+            .filter(|c| !matches!(c.kind(), "(" | ")" | ","))
+            .collect();
+        let (Some(svc_node), Some(impl_node)) = (positional.first(), positional.get(1)) else {
+            return;
+        };
+        let svc_raw = self.text(*svc_node).trim();
+        if impl_node.kind() != "object" {
+            return;
+        }
+        let mut ocur = impl_node.walk();
+        for entry in impl_node.children(&mut ocur) {
+            match entry.kind() {
+                "pair" => {
+                    let (Some(k), Some(v)) = (
+                        entry.child_by_field_name("key"),
+                        entry.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    let rpc_name = unquote(self.text(k));
+                    let Some(grpc_key) = crate::extract::grpc_route_key(svc_raw, rpc_name) else {
+                        continue;
+                    };
+                    let route_idx = self.push_symbol(
+                        grpc_key.clone(),
+                        None,
+                        SymbolKind::Route,
+                        entry,
+                        compact_signature(&format!("GRPC_HANDLER {grpc_key}"), 150),
+                        SYM_FLAG_EXPORTED,
+                    );
+                    if v.kind() == "identifier" {
+                        self.parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: self.text(v).to_owned(),
+                            line,
+                        });
+                    }
+                }
+                "shorthand_property_identifier" => {
+                    let rpc_name = self.text(entry);
+                    if let Some(grpc_key) = crate::extract::grpc_route_key(svc_raw, rpc_name) {
+                        let route_idx = self.push_symbol(
+                            grpc_key.clone(),
+                            None,
+                            SymbolKind::Route,
+                            entry,
+                            compact_signature(&format!("GRPC_HANDLER {grpc_key}"), 150),
+                            SYM_FLAG_EXPORTED,
+                        );
+                        self.parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: rpc_name.to_owned(),
+                            line,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn extract_class_heritage(&mut self, node: Node<'_>, sym_idx: u32) {

@@ -25,9 +25,9 @@ fn detect_install_method() -> InstallMethod {
     InstallMethod::Standalone
 }
 
-fn has_command(cmd: &str) -> bool {
-    Command::new(cmd)
-        .arg("--version")
+fn is_brew_formula_installed() -> bool {
+    Command::new("brew")
+        .args(["list", "--formula", "TechDev009/tap/fcg"])
         .output()
         .is_ok_and(|o| o.status.success())
 }
@@ -39,14 +39,8 @@ pub fn run_update(check_only: bool, method_override: &str) -> Result<(), FcgErro
         "cargo" => InstallMethod::Cargo,
         "auto" | "" => {
             let detected = detect_install_method();
-            if detected == InstallMethod::Standalone {
-                if has_command("brew") {
-                    InstallMethod::Brew
-                } else if has_command("cargo") {
-                    InstallMethod::Cargo
-                } else {
-                    InstallMethod::Standalone
-                }
+            if detected == InstallMethod::Standalone && is_brew_formula_installed() {
+                InstallMethod::Brew
             } else {
                 detected
             }

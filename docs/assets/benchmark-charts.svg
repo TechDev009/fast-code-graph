@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 355" width="1200" height="355" role="img" aria-label="fcg Benchmark Charts: Token Reduction, Disk Size, and MCP Schema Bloat">
+  <defs>
+    <linearGradient id="bg2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1324"/>
+      <stop offset="100%" stop-color="#111a33"/>
+    </linearGradient>
+    <linearGradient id="greenBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="blueBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="355" rx="16" fill="url(#bg2)" stroke="#243054" stroke-width="1.5"/>
+
+  <!-- Panel 1: 12-Task Token Consumption -->
+  <g transform="translate(26, 24)">
+    <rect width="368" height="307" rx="12" fill="#131c36" stroke="#243258" stroke-width="1"/>
+    <text x="20" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">12-Task Context Tokens</text>
+    <text x="20" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#94a3b8">Lower is better · 100% recall on both</text>
+
+    <text x="20" y="102" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600" fill="#cbd5e1">grep + full files</text>
+    <rect x="20" y="112" width="318" height="28" rx="6" fill="#334155"/>
+    <text x="328" y="131" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#f8fafc">147,067 tok</text>
+
+    <text x="20" y="176" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#34d399">fcg (find+impact+slice)</text>
+    <rect x="20" y="186" width="16" height="28" rx="6" fill="url(#greenBar)"/>
+    <text x="46" y="205" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="800" fill="#34d399">5,736 tok  (25.6× less · -96.1%)</text>
+
+    <rect x="20" y="242" width="328" height="46" rx="8" fill="#0f172a" stroke="#1e293b"/>
+    <text x="34" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600" fill="#e2e8f0">Median latency: 19.3 ms vs 23.9 ms</text>
+    <text x="34" y="279" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#94a3b8">Reproducible via bench/agent_eval.py</text>
+  </g>
+
+  <!-- Panel 2: Index Disk Footprint (4,690 files) -->
+  <g transform="translate(416, 24)">
+    <rect width="368" height="307" rx="12" fill="#131c36" stroke="#243258" stroke-width="1"/>
+    <text x="20" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">Index Size on Disk (4,690 files)</text>
+    <text x="20" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#94a3b8">Lower is better · full nifra monorepo</text>
+
+    <!-- code-review-graph: 721.9 MB -->
+    <text x="20" y="96" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#cbd5e1">code-review-graph (SQLite)</text>
+    <rect x="20" y="104" width="318" height="24" rx="5" fill="#ef4444" fill-opacity="0.78"/>
+    <text x="328" y="121" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#fff">721.9 MB</text>
+
+    <!-- canopy: 353.5 MB -->
+    <text x="20" y="152" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#cbd5e1">canopy (timed out &gt;180s)</text>
+    <rect x="20" y="160" width="156" height="24" rx="5" fill="#f59e0b" fill-opacity="0.78"/>
+    <text x="184" y="177" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#fde68a">353.5 MB</text>
+
+    <!-- fcg: 59.9 MB -->
+    <text x="20" y="208" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#38bdf8">fcg (mmap CSR + CAS + BM25)</text>
+    <rect x="20" y="216" width="28" height="24" rx="5" fill="url(#blueBar)"/>
+    <text x="56" y="233" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="800" fill="#38bdf8">59.9 MB (12× smaller)</text>
+
+    <rect x="20" y="256" width="328" height="34" rx="8" fill="#0f172a" stroke="#1e293b"/>
+    <text x="34" y="277" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" fill="#94a3b8">Includes 100% non-binary files (4/4 config/docs)</text>
+  </g>
+
+  <!-- Panel 3: MCP Tool Schema Overhead -->
+  <g transform="translate(806, 24)">
+    <rect width="368" height="307" rx="12" fill="#131c36" stroke="#243258" stroke-width="1"/>
+    <text x="20" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">MCP Schema Tax (Per Turn)</text>
+    <text x="20" y="54" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" fill="#94a3b8">Tokens injected before you ask a question</text>
+
+    <!-- narsil-mcp: 7282 -->
+    <text x="20" y="96" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#cbd5e1">narsil-mcp (65 tools)</text>
+    <rect x="20" y="104" width="318" height="24" rx="5" fill="#ef4444" fill-opacity="0.78"/>
+    <text x="328" y="121" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#fff">7,282 tok</text>
+
+    <!-- code-review-graph: 7179 -->
+    <text x="20" y="148" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#cbd5e1">code-review-graph (30 tools)</text>
+    <rect x="20" y="156" width="313" height="24" rx="5" fill="#f97316" fill-opacity="0.78"/>
+    <text x="323" y="173" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#fff">7,179 tok</text>
+
+    <!-- canopy: 6267 -->
+    <text x="20" y="200" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#cbd5e1">canopy (36 tools)</text>
+    <rect x="20" y="208" width="273" height="24" rx="5" fill="#f59e0b" fill-opacity="0.75"/>
+    <text x="283" y="225" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#fff">6,267 tok</text>
+
+    <!-- fcg: 685 -->
+    <text x="20" y="252" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#34d399">fcg (5 tools)</text>
+    <rect x="20" y="260" width="30" height="24" rx="5" fill="url(#greenBar)"/>
+    <text x="58" y="277" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="800" fill="#34d399">685 tok (10.6× leaner)</text>
+  </g>
+</svg>

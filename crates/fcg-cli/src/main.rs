@@ -122,6 +122,9 @@ enum Command {
         hops: u8,
         #[arg(long)]
         include_tests: bool,
+        /// Also include the target symbol's definition body in the same output.
+        #[arg(long)]
+        bundle: bool,
         #[arg(long, default_value_t = 1000)]
         max_tokens: usize,
         #[arg(long)]
@@ -282,17 +285,19 @@ fn main() -> ExitCode {
             direction,
             hops,
             include_tests,
+            bundle,
             max_tokens,
             json,
-        } => run_impact(
-            &path,
-            &target,
-            &direction,
+        } => run_impact(ImpactOpts {
+            path: &path,
+            target: &target,
+            direction_str: &direction,
             hops,
             include_tests,
+            bundle,
             max_tokens,
-            json,
-        ),
+            as_json: json,
+        }),
         Command::Slice {
             spans,
             repo,
@@ -562,23 +567,62 @@ fn run_outline(
     Ok(())
 }
 
-fn run_impact(
-    path: &Path,
-    target: &str,
-    direction_str: &str,
+struct ImpactOpts<'a> {
+    path: &'a Path,
+    target: &'a str,
+    direction_str: &'a str,
     hops: u8,
     include_tests: bool,
+    bundle: bool,
     max_tokens: usize,
     as_json: bool,
-) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
-    let direction = match direction_str {
+}
+
+fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
+    let engine = Engine::open(opts.path)?;
+    let direction = match opts.direction_str {
         "callees" => ImpactDirection::Callees,
         "both" => ImpactDirection::Both,
         _ => ImpactDirection::Callers,
     };
-    let (hits, hidden_tests) = engine.impact(target, direction, hops, include_tests)?;
-    if as_json {
+    let (hits, hidden_tests) =
+        engine.impact(opts.target, direction, opts.hops, opts.include_tests)?;
+    if opts.bundle {
+        let slices = if opts.target.starts_with("git:") {
+            Vec::new()
+        } else {
+            engine
+                .slice(&[opts.target.to_owned()], 2)
+                .unwrap_or_default()
+        };
+        if opts.as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "target": opts.target,
+                    "slices": slices,
+                    "hits": hits,
+                    "hidden_tests": hidden_tests,
+                }))
+                .unwrap_or_default()
+            );
+        } else if slices.is_empty() {
+            print!(
+                "{}",
+                engine.format_impact(opts.target, opts.hops, &hits, hidden_tests, opts.max_tokens)
+            );
+        } else {
+            let slice_budget = (opts.max_tokens * 55 / 100).max(128);
+            let slice_txt = engine.format_slice(&slices, slice_budget);
+            let impact_budget = opts
+                .max_tokens
+                .saturating_sub(estimate_tokens(&slice_txt))
+                .max(128);
+            let impact_txt =
+                engine.format_impact(opts.target, opts.hops, &hits, hidden_tests, impact_budget);
+            print!("{slice_txt}\n{impact_txt}");
+        }
+    } else if opts.as_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&hits).unwrap_or_default()
@@ -586,7 +630,7 @@ fn run_impact(
     } else {
         print!(
             "{}",
-            engine.format_impact(target, hops, &hits, hidden_tests, max_tokens)
+            engine.format_impact(opts.target, opts.hops, &hits, hidden_tests, opts.max_tokens)
         );
     }
     Ok(())

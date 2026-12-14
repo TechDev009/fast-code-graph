@@ -93,32 +93,44 @@ class McpClient:
 
 def pick_sample_symbols(fcg_bin: str, repo: Path, limit: int = 8) -> list[tuple[str, str]]:
     """Auto-selects real function/class symbols from the repo for latency/slice tests."""
-    rc, out, _, _ = run_cmd([fcg_bin, "find", "a", "--path", str(repo), "--kind", "symbol", "--json"], repo)
-    if rc != 0:
-        return []
-    try:
-        hits = json.loads(out)
-    except json.JSONDecodeError:
-        return []
     picked: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for h in hits:
-        if h.get("kind") not in ("fn", "method", "class", "struct"):
+    for probe in ("create", "handle", "parse", "build", "render", "with", "init", "get"):
+        rc, out, _, _ = run_cmd(
+            [fcg_bin, "find", probe, "--path", str(repo), "--kind", "symbol", "--json"],
+            repo,
+        )
+        if rc != 0:
             continue
-        label = str(h.get("label", ""))
-        path = str(h.get("path", ""))
-        # Extract identifier token from signature
-        name = ""
-        for kw in ("fn ", "function ", "def ", "class ", "struct ", "func "):
-            if kw in label:
-                tail = label.split(kw, 1)[1].strip()
-                name = "".join(ch for ch in tail.split("(")[0].split("<")[0].split(":")[0] if ch.isalnum() or ch == "_")
-                break
-        if len(name) >= 4 and name not in seen and path:
-            seen.add(name)
-            picked.append((name, path))
-        if len(picked) >= limit:
-            break
+        try:
+            hits = json.loads(out)
+        except json.JSONDecodeError:
+            continue
+        for h in hits:
+            if h.get("kind") not in ("fn", "method", "class", "struct"):
+                continue
+            label = str(h.get("label", ""))
+            path = str(h.get("path", ""))
+            # Extract identifier token from signature across Rust/TS/JS/Python/Go/Java/PHP
+            name = ""
+            for kw in ("fn ", "function ", "def ", "class ", "struct ", "func ", "const ", "let ", "var "):
+                if kw in label:
+                    tail = label.split(kw, 1)[1].strip()
+                    token = tail.split("(")[0].split("<")[0].split(":")[0].split("=")[0].split()[0]
+                    name = "".join(ch for ch in token if ch.isalnum() or ch == "_")
+                    if len(name) >= 5:
+                        break
+            if len(name) < 5:
+                # Method signature fallback like `public fooBar(...)` or `async fooBar(...)`
+                head = label.split("(")[0].strip()
+                if head:
+                    token = head.split()[-1].split("<")[0].split(":")[0]
+                    name = "".join(ch for ch in token if ch.isalnum() or ch == "_")
+            if len(name) >= 5 and name not in seen and path:
+                seen.add(name)
+                picked.append((name, path))
+            if len(picked) >= limit:
+                return picked
     return picked
 
 
@@ -304,13 +316,24 @@ def main() -> int:
         if nifra.is_dir():
             repos.append(nifra)
 
+    fcg_path = Path(args.fcg)
+    if fcg_path.exists():
+        fcg_bin = str(fcg_path.resolve())
+    else:
+        import shutil
+
+        resolved = shutil.which(args.fcg)
+        if not resolved:
+            raise FileNotFoundError(f"fcg binary not found: {args.fcg}")
+        fcg_bin = resolved
+
     results = []
     for repo in repos:
         if not repo.is_dir():
             print(f"skipping missing repo: {repo}", file=sys.stderr)
             continue
         print(f"benchmarking {repo} ...", file=sys.stderr)
-        results.append(benchmark_repo(args.fcg, repo))
+        results.append(benchmark_repo(fcg_bin, repo))
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

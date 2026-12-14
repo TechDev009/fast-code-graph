@@ -38,3 +38,78 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         Lang::Text => ParsedFile::empty(lang, bytes),
     }
 }
+
+/// Normalizes a gRPC service name (stripping generated client/server stub affixes) and
+/// RPC method name (`snake_case` / `camelCase` / `PascalCase` -> `PascalCase`) into the
+/// canonical cross-boundary key `grpc:<Service>.<Method>` matching `.proto` definitions.
+pub(crate) fn grpc_route_key(service_raw: &str, method_raw: &str) -> Option<String> {
+    let mut svc = service_raw
+        .rsplit("::")
+        .next()
+        .unwrap_or(service_raw)
+        .rsplit('.')
+        .next()
+        .unwrap_or(service_raw)
+        .trim();
+    for prefix in ["Unimplemented", "Unsafe", "Register", "New"] {
+        if let Some(rest) = svc.strip_prefix(prefix) {
+            if rest.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                svc = rest;
+            }
+        }
+    }
+    if let Some(rest) = svc.strip_suffix("ServiceService") {
+        // `@grpc/grpc-js` emits `<ServiceName>Service` for `service <ServiceName>`.
+        if !rest.is_empty() {
+            svc = &svc[..svc.len() - "Service".len()];
+        }
+    } else if let Some(rest) = svc.strip_suffix("Client") {
+        if !rest.is_empty() {
+            svc = rest;
+        }
+    } else if let Some(rest) = svc.strip_suffix("Server") {
+        if !rest.is_empty() {
+            svc = rest;
+        }
+    }
+
+    if svc.is_empty() || !svc.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+
+    let method = to_pascal_ident(method_raw);
+    if method.is_empty() {
+        return None;
+    }
+    Some(format!("grpc:{svc}.{method}"))
+}
+
+fn to_pascal_ident(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return String::new();
+    }
+    if trimmed.contains('_') {
+        let mut out = String::with_capacity(trimmed.len());
+        for part in trimmed.split('_') {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                out.push_str(chars.as_str());
+            }
+        }
+        return out;
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    out.push(first.to_ascii_uppercase());
+    out.push_str(chars.as_str());
+    out
+}
