@@ -1,3 +1,4 @@
+pub mod bm25;
 pub mod budget;
 pub mod cas;
 pub mod config;
@@ -20,6 +21,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::bm25::Bm25Index;
 use crate::budget::{estimate_tokens, BudgetedWriter};
 use crate::cas::{
     CasStore, ManifestData, ManifestEntry, NewCasBlob, WorktreeManifest, FLAG_AST_ELIGIBLE,
@@ -28,8 +30,8 @@ use crate::cas::{
 use crate::config::{CompiledRules, FcgConfig};
 use crate::extract::extract_file;
 use crate::git_worktree::{read_git_head, resolve_storage_paths, StoragePaths};
-use crate::graph::{CodeGraph, ImpactDirection, ImpactHit};
-use crate::ir::{ParsedFile, SymbolKind};
+use crate::graph::{CodeGraph, ImpactDirection, ImpactHit, SymbolView};
+use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED};
 use crate::trigram::{extract_trigrams, TrigramIndex};
 use crate::walker::{is_likely_binary, walk_repository, WalkedFile};
 
@@ -81,6 +83,7 @@ pub struct IndexStatus {
     pub manifest_db_bytes: u64,
     pub graph_csr_bytes: u64,
     pub trigram_idx_bytes: u64,
+    pub bm25_idx_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,11 +121,15 @@ pub struct SliceEntry {
     pub content: String,
 }
 
+type Snapshot = (Arc<CodeGraph>, Arc<TrigramIndex>, Arc<Bm25Index>);
+
 struct LoadedSnapshot {
     graph_stamp: (u64, u64),
     trigram_stamp: (u64, u64),
+    bm25_stamp: (u64, u64),
     graph: Arc<CodeGraph>,
     trigrams: Arc<TrigramIndex>,
+    bm25: Arc<Bm25Index>,
 }
 
 pub struct Engine {
@@ -175,10 +182,13 @@ impl Engine {
         &self.paths
     }
 
-    /// Ensures the worktree index (`graph.csr` + `trigram.idx`) exists and reflects
+    /// Ensures the worktree index (`graph.csr` + `trigram.idx` + `bm25.idx`) exists and reflects
     /// any modified/new/deleted files or git branch (`HEAD`) switches on disk.
     pub fn ensure_fresh(&self) -> Result<Option<SyncStats>, FcgError> {
-        if !self.paths.graph_csr_path.is_file() || !self.paths.trigram_idx_path.is_file() {
+        if !self.paths.graph_csr_path.is_file()
+            || !self.paths.trigram_idx_path.is_file()
+            || !self.paths.bm25_idx_path.is_file()
+        {
             return Ok(Some(self.sync()?));
         }
         let cur_head = read_git_head(&self.paths);
@@ -224,7 +234,7 @@ impl Engine {
     /// 1. Stat-check manifest + git HEAD -> skip unchanged files
     /// 2. Parallel `blake3` hash -> check shared lock-free `cas/` directory
     /// 3. Parse + extract trigrams ONLY for CAS misses
-    /// 4. Atomically swap worktree `manifest.bin`, `graph.csr`, and `trigram.idx`
+    /// 4. Atomically swap worktree `manifest.bin`, `graph.csr`, `trigram.idx`, and `bm25.idx`
     pub fn sync(&self) -> Result<SyncStats, FcgError> {
         let start = Instant::now();
         let cur_head = read_git_head(&self.paths);
@@ -366,7 +376,9 @@ impl Engine {
             || next_entries.len() != prev_map.len()
             || prev_data.git_head != cur_head
             || !self.paths.graph_csr_path.is_file()
-            || !self.paths.trigram_idx_path.is_file();
+            || !self.paths.trigram_idx_path.is_file()
+            || !self.paths.bm25_idx_path.is_file()
+            || self.load_snapshot_no_fresh_check().is_err();
 
         let manifest_data = ManifestData {
             git_head: cur_head,
@@ -402,12 +414,22 @@ impl Engine {
                 .map(|(fid, v)| (*fid, v.as_slice()))
                 .collect();
             let trigram_idx = TrigramIndex::build(&tri_refs);
+            let bm25_docs: Vec<(u32, &str, &str, &str)> = graph
+                .symbols_iter()
+                .filter(|s| s.kind != SymbolKind::File)
+                .filter_map(|s| Some((s.id, graph.file_path(s.file_id)?, s.name, s.signature)))
+                .collect();
+            let bm25_idx = Bm25Index::build(
+                u32::try_from(graph.symbol_count()).unwrap_or(u32::MAX),
+                &bm25_docs,
+            );
 
             graph.save_atomic(&self.paths.graph_csr_path)?;
             trigram_idx.save_atomic(&self.paths.trigram_idx_path)?;
+            bm25_idx.save_atomic(&self.paths.bm25_idx_path)?;
 
             let counts = (
-                graph.symbols.len(),
+                graph.symbol_count(),
                 graph.edge_count(),
                 trigram_idx.trigram_count(),
             );
@@ -417,14 +439,20 @@ impl Engine {
                 *guard = Some(LoadedSnapshot {
                     graph_stamp: file_stamp(&self.paths.graph_csr_path),
                     trigram_stamp: file_stamp(&self.paths.trigram_idx_path),
+                    bm25_stamp: file_stamp(&self.paths.bm25_idx_path),
                     graph: Arc::new(graph),
                     trigrams: Arc::new(trigram_idx),
+                    bm25: Arc::new(bm25_idx),
                 });
             }
             counts
         } else {
-            let (graph, tri) = self.load_snapshot_no_fresh_check()?;
-            (graph.symbols.len(), graph.edge_count(), tri.trigram_count())
+            let (graph, tri, _) = self.load_snapshot_no_fresh_check()?;
+            (
+                graph.symbol_count(),
+                graph.edge_count(),
+                tri.trigram_count(),
+            )
         };
 
         if let Ok(mut guard) = self.last_verified.write() {
@@ -450,58 +478,77 @@ impl Engine {
         })
     }
 
-    fn load_snapshot(&self) -> Result<(Arc<CodeGraph>, Arc<TrigramIndex>), FcgError> {
+    fn load_snapshot(&self) -> Result<Snapshot, FcgError> {
         let _ = self.ensure_fresh()?;
-        self.load_snapshot_no_fresh_check()
+        match self.load_snapshot_no_fresh_check() {
+            Ok(snap) => Ok(snap),
+            Err(FcgError::CorruptIndex(_)) => {
+                // Transparently upgrade older index formats (e.g. v0.1 FCGCSR02/FCGTRIG1).
+                let _ = self.sync()?;
+                self.load_snapshot_no_fresh_check()
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    fn load_snapshot_no_fresh_check(
-        &self,
-    ) -> Result<(Arc<CodeGraph>, Arc<TrigramIndex>), FcgError> {
+    fn load_snapshot_no_fresh_check(&self) -> Result<Snapshot, FcgError> {
         let g_stamp = file_stamp(&self.paths.graph_csr_path);
         let t_stamp = file_stamp(&self.paths.trigram_idx_path);
+        let b_stamp = file_stamp(&self.paths.bm25_idx_path);
 
         if let Ok(guard) = self.cache.read() {
             if let Some(snap) = guard.as_ref() {
-                if snap.graph_stamp == g_stamp && snap.trigram_stamp == t_stamp {
-                    return Ok((Arc::clone(&snap.graph), Arc::clone(&snap.trigrams)));
+                if snap.graph_stamp == g_stamp
+                    && snap.trigram_stamp == t_stamp
+                    && snap.bm25_stamp == b_stamp
+                {
+                    return Ok((
+                        Arc::clone(&snap.graph),
+                        Arc::clone(&snap.trigrams),
+                        Arc::clone(&snap.bm25),
+                    ));
                 }
             }
         }
 
         let graph = Arc::new(CodeGraph::load(&self.paths.graph_csr_path)?);
         let trigrams = Arc::new(TrigramIndex::load(&self.paths.trigram_idx_path)?);
+        let bm25 = Arc::new(Bm25Index::load(&self.paths.bm25_idx_path)?);
         if let Ok(mut guard) = self.cache.write() {
             *guard = Some(LoadedSnapshot {
                 graph_stamp: g_stamp,
                 trigram_stamp: t_stamp,
+                bm25_stamp: b_stamp,
                 graph: Arc::clone(&graph),
                 trigrams: Arc::clone(&trigrams),
+                bm25: Arc::clone(&bm25),
             });
         }
-        Ok((graph, trigrams))
+        Ok((graph, trigrams, bm25))
     }
 
-    /// Hybrid symbol + file path + trigram full-text search across ALL indexed files.
+    /// Hybrid symbol + file path + trigram full-text + identifier-split BM25 search across ALL indexed files.
     pub fn find(
         &self,
         query: &str,
         kind: FindKind,
         path_prefix: Option<&str>,
     ) -> Result<Vec<FindHit>, FcgError> {
-        let (graph, trigram_idx) = self.load_snapshot()?;
+        let (graph, trigram_idx, bm25_idx) = self.load_snapshot()?;
         let q_lower = query.to_ascii_lowercase();
         let q_bytes = q_lower.as_bytes();
         let mut hits: Vec<FindHit> = Vec::new();
-        let mut seen: HashSet<(String, u32, String)> = HashSet::new();
+        let mut seen: HashSet<(String, u32)> = HashSet::new();
 
         // 1. Symbol matches
         if matches!(kind, FindKind::All | FindKind::Symbol) {
-            for sym in &graph.symbols {
+            for sym in graph.symbols_iter() {
                 if sym.kind == SymbolKind::File {
                     continue;
                 }
-                let path = &graph.files[sym.file_id as usize];
+                let Some(path) = graph.file_path(sym.file_id) else {
+                    continue;
+                };
                 if let Some(pref) = path_prefix {
                     if !path.starts_with(pref) {
                         continue;
@@ -518,13 +565,13 @@ impl Engine {
                 } else {
                     continue;
                 };
-                if seen.insert((path.clone(), sym.line_start, sym.name.clone())) {
+                if seen.insert((path.to_owned(), sym.line_start)) {
                     hits.push(FindHit {
                         score,
                         kind: sym.kind.as_str().to_owned(),
-                        path: path.clone(),
+                        path: path.to_owned(),
                         line: sym.line_start,
-                        label: sym.signature.clone(),
+                        label: sym.signature.to_owned(),
                     });
                 }
             }
@@ -532,7 +579,7 @@ impl Engine {
 
         // 2. File path matches
         if matches!(kind, FindKind::All | FindKind::File) {
-            for path in &graph.files {
+            for (_, path) in graph.files_iter() {
                 if let Some(pref) = path_prefix {
                     if !path.starts_with(pref) {
                         continue;
@@ -546,13 +593,13 @@ impl Engine {
                     } else {
                         0.65
                     };
-                    if seen.insert((path.clone(), 1, path.clone())) {
+                    if seen.insert((path.to_owned(), 1)) {
                         hits.push(FindHit {
                             score,
                             kind: "file".to_owned(),
-                            path: path.clone(),
+                            path: path.to_owned(),
                             line: 1,
-                            label: path.clone(),
+                            label: path.to_owned(),
                         });
                     }
                 }
@@ -563,14 +610,14 @@ impl Engine {
         if matches!(kind, FindKind::All | FindKind::Text) && !q_bytes.is_empty() {
             let candidates: Vec<u32> = match trigram_idx.query_candidates(query) {
                 Some(cands) => cands,
-                None => (0..u32::try_from(graph.files.len()).unwrap_or(0)).collect(),
+                None => (0..u32::try_from(graph.file_count()).unwrap_or(0)).collect(),
             };
             let mut text_hits_added = 0usize;
             for fid in candidates {
                 if text_hits_added >= 80 {
                     break;
                 }
-                let Some(path) = graph.files.get(fid as usize) else {
+                let Some(path) = graph.file_path(fid) else {
                     continue;
                 };
                 if let Some(pref) = path_prefix {
@@ -585,11 +632,11 @@ impl Engine {
                     if contains_ascii_ignore_case(line.as_bytes(), q_bytes) {
                         let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
                         let snippet = crate::ir::compact_signature(line, 110);
-                        if seen.insert((path.clone(), line_no, snippet.clone())) {
+                        if seen.insert((path.to_owned(), line_no)) {
                             hits.push(FindHit {
                                 score: 0.55,
                                 kind: "text".to_owned(),
-                                path: path.clone(),
+                                path: path.to_owned(),
                                 line: line_no,
                                 label: snippet,
                             });
@@ -599,6 +646,35 @@ impl Engine {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // 4. Identifier-split BM25 conceptual matches for multi-word natural-language queries
+        if kind == FindKind::All && query.contains(char::is_whitespace) {
+            for (sym_id, bm25_score) in bm25_idx.query(query, 24) {
+                let Some(sym) = graph.symbol(sym_id) else {
+                    continue;
+                };
+                if sym.kind == SymbolKind::File {
+                    continue;
+                }
+                let Some(path) = graph.file_path(sym.file_id) else {
+                    continue;
+                };
+                if let Some(pref) = path_prefix {
+                    if !path.starts_with(pref) {
+                        continue;
+                    }
+                }
+                if seen.insert((path.to_owned(), sym.line_start)) {
+                    hits.push(FindHit {
+                        score: bm25_score,
+                        kind: sym.kind.as_str().to_owned(),
+                        path: path.to_owned(),
+                        line: sym.line_start,
+                        label: sym.signature.to_owned(),
+                    });
                 }
             }
         }
@@ -634,26 +710,28 @@ impl Engine {
 
     /// Returns skeleton signatures + line spans for 1..=10 repo-relative paths.
     pub fn outline(&self, paths: &[String], depth: u8) -> Result<Vec<OutlineEntry>, FcgError> {
-        let (graph, _) = self.load_snapshot()?;
+        let (graph, _, _) = self.load_snapshot()?;
         let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
         let mut entries = Vec::new();
-        for sym in &graph.symbols {
+        for sym in graph.symbols_iter() {
             if sym.kind == SymbolKind::File {
                 continue;
             }
-            let path = &graph.files[sym.file_id as usize];
-            if !wanted.contains(path.as_str()) {
+            let Some(path) = graph.file_path(sym.file_id) else {
+                continue;
+            };
+            if !wanted.contains(path) {
                 continue;
             }
             if depth <= 1 && sym.parent.is_some() {
                 continue;
             }
             entries.push(OutlineEntry {
-                path: path.clone(),
+                path: path.to_owned(),
                 kind: sym.kind.as_str().to_owned(),
                 line_start: sym.line_start,
                 line_end: sym.line_end,
-                signature: sym.signature.clone(),
+                signature: sym.signature.to_owned(),
             });
         }
         entries.sort_by(|a, b| {
@@ -691,37 +769,56 @@ impl Engine {
         hops: u8,
         include_tests: bool,
     ) -> Result<(Vec<ImpactHit>, usize), FcgError> {
-        let (graph, _) = self.load_snapshot()?;
+        let (graph, _, _) = self.load_snapshot()?;
         let mut seeds: Vec<u32> = Vec::new();
 
         if let Some(git_ref) = target.strip_prefix("git:") {
             let changed_files = git_changed_files(&self.paths.repo_root, git_ref)?;
-            for (fidx, path) in graph.files.iter().enumerate() {
+            let mut matched_fids: HashSet<u32> = HashSet::new();
+            for (fid, path) in graph.files_iter() {
                 if changed_files.contains(path) {
-                    seeds.push(graph.file_root_sym[fidx]);
-                    for sym in &graph.symbols {
-                        if sym.file_id == u32::try_from(fidx).unwrap_or(u32::MAX) {
-                            seeds.push(sym.id);
-                        }
+                    matched_fids.insert(fid);
+                    if let Some(root) = graph.file_root_sym(fid) {
+                        seeds.push(root);
+                    }
+                }
+            }
+            if !matched_fids.is_empty() {
+                for sym in graph.symbols_iter() {
+                    if matched_fids.contains(&sym.file_id) {
+                        seeds.push(sym.id);
                     }
                 }
             }
         } else {
-            for (fidx, path) in graph.files.iter().enumerate() {
+            let mut target_fid: Option<u32> = None;
+            for (fid, path) in graph.files_iter() {
                 if path == target {
-                    seeds.push(graph.file_root_sym[fidx]);
-                    for sym in &graph.symbols {
-                        if sym.file_id == u32::try_from(fidx).unwrap_or(u32::MAX) {
-                            seeds.push(sym.id);
-                        }
+                    target_fid = Some(fid);
+                    if let Some(root) = graph.file_root_sym(fid) {
+                        seeds.push(root);
                     }
+                    break;
                 }
             }
-            if seeds.is_empty() {
-                for sym in &graph.symbols {
-                    if sym.name == target {
+            if let Some(fid) = target_fid {
+                for sym in graph.symbols_iter() {
+                    if sym.file_id == fid {
                         seeds.push(sym.id);
                     }
+                }
+            } else {
+                // O(log N) lookup via sorted `name_index`.
+                let matches = graph.lookup_symbols_by_name_ci(target);
+                let exact: Vec<u32> = matches
+                    .iter()
+                    .filter(|s| s.name == target)
+                    .map(|s| s.id)
+                    .collect();
+                if !exact.is_empty() {
+                    seeds.extend(exact);
+                } else {
+                    seeds.extend(matches.iter().map(|s| s.id));
                 }
             }
         }
@@ -771,36 +868,90 @@ impl Engine {
         w.finish(footer.as_deref())
     }
 
-    /// Reads exact line spans (`path:start-end` or `path:line`) strictly confined to
-    /// indexed, non-ignored files inside `repo_root` (blocks path traversal, symlink escapes,
-    /// and reading gitignored secrets such as `.env`).
+    /// Reads exact line spans (`path:start-end`, `path:line`, `path#SymbolName`, or bare
+    /// `SymbolName`) strictly confined to indexed, non-ignored files inside `repo_root`
+    /// (blocks path traversal, symlink escapes, and reading gitignored secrets such as `.env`).
     pub fn slice(&self, spans: &[String], context_lines: u32) -> Result<Vec<SliceEntry>, FcgError> {
-        let (graph, _) = self.load_snapshot()?;
-        let indexed_files: HashSet<&str> = graph.files.iter().map(String::as_str).collect();
-        let mut out = Vec::with_capacity(spans.len().min(MAX_SLICE_SPANS));
+        let (graph, _, _) = self.load_snapshot()?;
+        let indexed_files: HashSet<&str> = graph.files_iter().map(|(_, p)| p).collect();
+        let mut resolved: Vec<(String, String, u32, u32)> = Vec::new();
+        let mut seen: HashSet<(String, u32, u32)> = HashSet::new();
 
         for raw_span in spans.iter().take(MAX_SLICE_SPANS) {
-            let Some((rel_path, range_str)) = raw_span.rsplit_once(':') else {
-                continue;
-            };
-            if !is_safe_rel_path(rel_path) || !indexed_files.contains(rel_path) {
+            if resolved.len() >= MAX_SLICE_SPANS {
+                break;
+            }
+            if let Some((rel_path, range_str)) = raw_span.rsplit_once(':') {
+                let (start_req, end_req) = match range_str.split_once('-') {
+                    Some((s, e)) => {
+                        let (Ok(sv), Ok(ev)) = (s.parse::<u32>(), e.parse::<u32>()) else {
+                            continue;
+                        };
+                        (sv, ev)
+                    }
+                    None => {
+                        let Ok(line) = range_str.parse::<u32>() else {
+                            continue;
+                        };
+                        (line, line)
+                    }
+                };
+                if seen.insert((rel_path.to_owned(), start_req, end_req)) {
+                    resolved.push((raw_span.clone(), rel_path.to_owned(), start_req, end_req));
+                }
+            } else if let Some((rel_path, sym_name)) = raw_span.rsplit_once('#') {
+                if !is_safe_rel_path(rel_path) || !indexed_files.contains(rel_path) {
+                    continue;
+                }
+                for sym in resolve_slice_symbols(&graph, Some(rel_path), sym_name, 4) {
+                    if resolved.len() >= MAX_SLICE_SPANS {
+                        break;
+                    }
+                    if seen.insert((rel_path.to_owned(), sym.line_start, sym.line_end)) {
+                        resolved.push((
+                            raw_span.clone(),
+                            rel_path.to_owned(),
+                            sym.line_start,
+                            sym.line_end,
+                        ));
+                    }
+                }
+            } else {
+                let sym_name = raw_span.trim();
+                if sym_name.is_empty() {
+                    continue;
+                }
+                for sym in resolve_slice_symbols(&graph, None, sym_name, 4) {
+                    if resolved.len() >= MAX_SLICE_SPANS {
+                        break;
+                    }
+                    let Some(rel_path) = graph.file_path(sym.file_id) else {
+                        continue;
+                    };
+                    if seen.insert((rel_path.to_owned(), sym.line_start, sym.line_end)) {
+                        resolved.push((
+                            raw_span.clone(),
+                            rel_path.to_owned(),
+                            sym.line_start,
+                            sym.line_end,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(resolved.len());
+        for (raw_span, rel_path, start_req, end_req) in resolved {
+            if !is_safe_rel_path(&rel_path) || !indexed_files.contains(rel_path.as_str()) {
                 continue;
             }
-            let abs = self.paths.repo_root.join(rel_path);
+            let abs = self.paths.repo_root.join(&rel_path);
             let Ok(canon) = fs::canonicalize(&abs) else {
                 continue;
             };
             if !canon.starts_with(&self.paths.repo_root) {
                 continue;
             }
-
-            let (start_req, end_req) = match range_str.split_once('-') {
-                Some((s, e)) => (s.parse::<u32>().unwrap_or(1), e.parse::<u32>().unwrap_or(1)),
-                None => {
-                    let line = range_str.parse::<u32>().unwrap_or(1);
-                    (line, line)
-                }
-            };
             let Ok(text) = fs::read_to_string(&canon) else {
                 continue;
             };
@@ -823,8 +974,8 @@ impl Engine {
                 }
             }
             out.push(SliceEntry {
-                span: raw_span.clone(),
-                path: rel_path.to_owned(),
+                span: raw_span,
+                path: rel_path,
                 line_start: start,
                 line_end: end,
                 content: body,
@@ -859,6 +1010,7 @@ impl Engine {
         let manifest_db_bytes = fs::metadata(&self.paths.manifest_path).map_or(0, |m| m.len());
         let graph_csr_bytes = fs::metadata(&self.paths.graph_csr_path).map_or(0, |m| m.len());
         let trigram_idx_bytes = fs::metadata(&self.paths.trigram_idx_path).map_or(0, |m| m.len());
+        let bm25_idx_bytes = fs::metadata(&self.paths.bm25_idx_path).map_or(0, |m| m.len());
         Ok(IndexStatus {
             repo_root: self.paths.repo_root.to_string_lossy().into_owned(),
             worktree_id: self.paths.worktree_id.clone(),
@@ -878,6 +1030,7 @@ impl Engine {
             manifest_db_bytes,
             graph_csr_bytes,
             trigram_idx_bytes,
+            bm25_idx_bytes,
         })
     }
 }
@@ -940,6 +1093,45 @@ fn is_safe_git_ref(git_ref: &str) -> bool {
         && git_ref.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'~' | b'^' | b'@' | b'-')
         })
+}
+
+fn resolve_slice_symbols<'a>(
+    graph: &'a CodeGraph,
+    path_filter: Option<&str>,
+    sym_name: &str,
+    limit: usize,
+) -> Vec<SymbolView<'a>> {
+    let candidates = graph.lookup_symbols_by_name_ci(sym_name);
+    let mut exact: Vec<SymbolView<'a>> = Vec::new();
+    let mut ci: Vec<SymbolView<'a>> = Vec::new();
+
+    for sym in candidates {
+        if let Some(wanted_path) = path_filter {
+            let Some(path) = graph.file_path(sym.file_id) else {
+                continue;
+            };
+            if path != wanted_path {
+                continue;
+            }
+        }
+        if sym.name == sym_name {
+            exact.push(sym);
+        } else {
+            ci.push(sym);
+        }
+    }
+
+    let mut matches = if !exact.is_empty() { exact } else { ci };
+    matches.sort_by(|a, b| {
+        let a_exp = u8::from((a.flags & SYM_FLAG_EXPORTED) != 0);
+        let b_exp = u8::from((b.flags & SYM_FLAG_EXPORTED) != 0);
+        b_exp
+            .cmp(&a_exp)
+            .then_with(|| a.file_id.cmp(&b.file_id))
+            .then_with(|| a.line_start.cmp(&b.line_start))
+    });
+    matches.truncate(limit);
+    matches
 }
 
 fn git_changed_files(repo_root: &Path, git_ref: &str) -> Result<HashSet<String>, FcgError> {

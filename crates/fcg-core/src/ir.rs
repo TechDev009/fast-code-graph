@@ -31,6 +31,33 @@ pub enum Lang {
 }
 
 impl Lang {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Self::TypeScript,
+            1 => Self::Tsx,
+            2 => Self::JavaScript,
+            3 => Self::Rust,
+            4 => Self::Svelte,
+            5 => Self::Vue,
+            6 => Self::Markdown,
+            7 => Self::Json,
+            8 => Self::Toml,
+            9 => Self::Yaml,
+            10 => Self::Text,
+            11 => Self::Python,
+            12 => Self::Go,
+            13 => Self::Java,
+            14 => Self::C,
+            15 => Self::Cpp,
+            16 => Self::CSharp,
+            17 => Self::Ruby,
+            18 => Self::Php,
+            19 => Self::Bash,
+            20 => Self::GenericCode,
+            _ => return None,
+        })
+    }
+
     pub fn from_rel_path(rel_path: &str) -> Self {
         let lower = rel_path.to_ascii_lowercase();
         if lower.ends_with(".tsx") {
@@ -147,6 +174,25 @@ pub enum SymbolKind {
 }
 
 impl SymbolKind {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Self::File,
+            1 => Self::Function,
+            2 => Self::Method,
+            3 => Self::Class,
+            4 => Self::Struct,
+            5 => Self::Enum,
+            6 => Self::Trait,
+            7 => Self::Interface,
+            8 => Self::TypeAlias,
+            9 => Self::Const,
+            10 => Self::Module,
+            11 => Self::Heading,
+            12 => Self::ConfigKey,
+            _ => return None,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::File => "file",

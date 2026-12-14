@@ -15,6 +15,7 @@ pub struct StoragePaths {
     pub manifest_path: PathBuf,
     pub graph_csr_path: PathBuf,
     pub trigram_idx_path: PathBuf,
+    pub bm25_idx_path: PathBuf,
     pub is_git_repo: bool,
 }
 
@@ -47,6 +48,7 @@ pub fn resolve_storage_paths(
     let manifest_path = worktree_dir.join("manifest.bin");
     let graph_csr_path = worktree_dir.join("graph.csr");
     let trigram_idx_path = worktree_dir.join("trigram.idx");
+    let bm25_idx_path = worktree_dir.join("bm25.idx");
 
     Ok(StoragePaths {
         repo_root: canonical_root,
@@ -58,6 +60,7 @@ pub fn resolve_storage_paths(
         manifest_path,
         graph_csr_path,
         trigram_idx_path,
+        bm25_idx_path,
         is_git_repo,
     })
 }

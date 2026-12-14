@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use roaring::RoaringBitmap;
 
+use crate::cas::{map_readonly, read_u32_le, IndexBacking};
 use crate::FcgError;
 
-const TRIGRAM_MAGIC: &[u8; 8] = b"FCGTRIG1";
+const TRIGRAM_MAGIC: &[u8; 8] = b"FCGTRIG2";
+const HEADER_LEN: usize = 16;
+const DIR_ENTRY_LEN: usize = 12;
 const MAX_TRIGRAMS_PER_FILE: usize = 65_536;
 
 /// Extracts sorted, deduplicated ASCII-lowercased 3-byte trigrams from `bytes`.
@@ -43,10 +46,20 @@ pub fn extract_trigrams(bytes: &[u8]) -> Vec<u32> {
     out
 }
 
-#[derive(Debug, Default)]
+/// Zero-copy `mmap`-backed trigram inverted index (`FCGTRIG2`).
+/// Opening validates only the 16-byte header and directory bounds; individual `RoaringBitmap`
+/// posting lists are decoded lazily via binary search only for the trigrams in a query.
+#[derive(Debug)]
 pub struct TrigramIndex {
-    postings: HashMap<u32, RoaringBitmap>,
+    backing: IndexBacking,
     total_files: u32,
+    count: u32,
+}
+
+impl Default for TrigramIndex {
+    fn default() -> Self {
+        Self::build(&[])
+    }
 }
 
 impl TrigramIndex {
@@ -54,14 +67,58 @@ impl TrigramIndex {
         let mut postings: HashMap<u32, RoaringBitmap> = HashMap::new();
         let mut max_id = 0u32;
         for &(file_id, tris) in file_trigrams {
-            max_id = max_id.max(file_id + 1);
+            max_id = max_id.max(file_id.saturating_add(1));
             for &tri in tris {
                 postings.entry(tri).or_default().insert(file_id);
             }
         }
+
+        let mut keys: Vec<u32> = postings.keys().copied().collect();
+        keys.sort_unstable();
+        let count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
+        let dir_bytes = keys.len().saturating_mul(DIR_ENTRY_LEN);
+        let payload_base = HEADER_LEN.saturating_add(dir_bytes);
+
+        let mut payloads: Vec<u8> = Vec::with_capacity(keys.len().saturating_mul(24));
+        let mut dir: Vec<(u32, u32, u32)> = Vec::with_capacity(keys.len());
+        let mut tmp_bm: Vec<u8> = Vec::new();
+
+        for tri in keys {
+            let bm = &postings[&tri];
+            tmp_bm.clear();
+            if bm.serialize_into(&mut tmp_bm).is_err() {
+                continue;
+            }
+            let Ok(off) = u32::try_from(payload_base.saturating_add(payloads.len())) else {
+                break;
+            };
+            let Ok(len) = u32::try_from(tmp_bm.len()) else {
+                continue;
+            };
+            payloads.extend_from_slice(&tmp_bm);
+            dir.push((tri, off, len));
+        }
+
+        let actual_count = u32::try_from(dir.len()).unwrap_or(count);
+        let actual_payload_base = HEADER_LEN + dir.len() * DIR_ENTRY_LEN;
+        let offset_delta = payload_base.saturating_sub(actual_payload_base);
+
+        let mut buf = Vec::with_capacity(actual_payload_base + payloads.len());
+        buf.extend_from_slice(TRIGRAM_MAGIC);
+        buf.extend_from_slice(&max_id.to_le_bytes());
+        buf.extend_from_slice(&actual_count.to_le_bytes());
+        for (tri, off, len) in dir {
+            let adj_off = off.saturating_sub(u32::try_from(offset_delta).unwrap_or(0));
+            buf.extend_from_slice(&tri.to_le_bytes());
+            buf.extend_from_slice(&adj_off.to_le_bytes());
+            buf.extend_from_slice(&len.to_le_bytes());
+        }
+        buf.extend_from_slice(&payloads);
+
         Self {
-            postings,
+            backing: IndexBacking::Owned(buf),
             total_files: max_id,
+            count: actual_count,
         }
     }
 
@@ -72,18 +129,22 @@ impl TrigramIndex {
         if tris.is_empty() {
             return None;
         }
-        let mut bitmaps: Vec<&RoaringBitmap> = Vec::with_capacity(tris.len());
+        let mut bitmaps: Vec<RoaringBitmap> = Vec::with_capacity(tris.len());
         for tri in tris {
-            let Some(bm) = self.postings.get(&tri) else {
+            let Some(bm) = self.lookup_bitmap(tri) else {
                 return Some(Vec::new());
             };
             bitmaps.push(bm);
         }
+        if bitmaps.is_empty() {
+            return Some(Vec::new());
+        }
         // Intersect smallest posting lists first for minimal work.
-        bitmaps.sort_unstable_by_key(|bm| bm.len());
-        let mut acc = bitmaps[0].clone();
-        for bm in &bitmaps[1..] {
-            acc &= *bm;
+        bitmaps.sort_unstable_by_key(RoaringBitmap::len);
+        let mut iter = bitmaps.into_iter();
+        let mut acc = iter.next()?;
+        for bm in iter {
+            acc &= &bm;
             if acc.is_empty() {
                 return Some(Vec::new());
             }
@@ -91,8 +152,38 @@ impl TrigramIndex {
         Some(acc.iter().collect())
     }
 
+    fn lookup_bitmap(&self, target_tri: u32) -> Option<RoaringBitmap> {
+        let bytes: &[u8] = &self.backing;
+        let count = self.count as usize;
+        if count == 0 {
+            return None;
+        }
+        let dir_end = HEADER_LEN.checked_add(count.checked_mul(DIR_ENTRY_LEN)?)?;
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let entry_off = HEADER_LEN + mid * DIR_ENTRY_LEN;
+            let tri = read_u32_le(bytes, entry_off)?;
+            match tri.cmp(&target_tri) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let off = read_u32_le(bytes, entry_off + 4)? as usize;
+                    let len = read_u32_le(bytes, entry_off + 8)? as usize;
+                    let end = off.checked_add(len)?;
+                    if off < dir_end || end > bytes.len() {
+                        return None;
+                    }
+                    return RoaringBitmap::deserialize_from(&bytes[off..end]).ok();
+                }
+            }
+        }
+        None
+    }
+
     pub fn trigram_count(&self) -> usize {
-        self.postings.len()
+        self.count as usize
     }
 
     pub fn total_files(&self) -> u32 {
@@ -108,23 +199,7 @@ impl TrigramIndex {
         {
             let file = File::create(&tmp_path)?;
             let mut w = BufWriter::new(file);
-            w.write_all(TRIGRAM_MAGIC)?;
-            w.write_all(&self.total_files.to_le_bytes())?;
-            let count = u32::try_from(self.postings.len()).unwrap_or(u32::MAX);
-            w.write_all(&count.to_le_bytes())?;
-
-            let mut keys: Vec<u32> = self.postings.keys().copied().collect();
-            keys.sort_unstable();
-            let mut buf = Vec::new();
-            for tri in keys {
-                let bm = &self.postings[&tri];
-                buf.clear();
-                bm.serialize_into(&mut buf)?;
-                w.write_all(&tri.to_le_bytes())?;
-                let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
-                w.write_all(&len.to_le_bytes())?;
-                w.write_all(&buf)?;
-            }
+            w.write_all(&self.backing)?;
             w.flush()?;
         }
         fs::rename(&tmp_path, path)?;
@@ -132,34 +207,28 @@ impl TrigramIndex {
     }
 
     pub fn load(path: &Path) -> Result<Self, FcgError> {
-        let file = File::open(path)?;
-        let mut r = BufReader::new(file);
-        let mut magic = [0u8; 8];
-        r.read_exact(&mut magic)?;
-        if &magic != TRIGRAM_MAGIC {
+        let backing = map_readonly(path)?;
+        let bytes: &[u8] = &backing;
+        if bytes.len() < HEADER_LEN || &bytes[..8] != TRIGRAM_MAGIC {
             return Err(FcgError::CorruptIndex("invalid trigram.idx magic".into()));
         }
-        let mut u32_buf = [0u8; 4];
-        r.read_exact(&mut u32_buf)?;
-        let total_files = u32::from_le_bytes(u32_buf);
-        r.read_exact(&mut u32_buf)?;
-        let count = u32::from_le_bytes(u32_buf) as usize;
-
-        let mut postings = HashMap::with_capacity(count);
-        let mut raw = Vec::new();
-        for _ in 0..count {
-            r.read_exact(&mut u32_buf)?;
-            let tri = u32::from_le_bytes(u32_buf);
-            r.read_exact(&mut u32_buf)?;
-            let len = u32::from_le_bytes(u32_buf) as usize;
-            raw.resize(len, 0);
-            r.read_exact(&mut raw)?;
-            let bm = RoaringBitmap::deserialize_from(&raw[..])?;
-            postings.insert(tri, bm);
+        let total_files = read_u32_le(bytes, 8)
+            .ok_or_else(|| FcgError::CorruptIndex("truncated trigram header".into()))?;
+        let count = read_u32_le(bytes, 12)
+            .ok_or_else(|| FcgError::CorruptIndex("truncated trigram count".into()))?;
+        let dir_end = (count as usize)
+            .checked_mul(DIR_ENTRY_LEN)
+            .and_then(|n| n.checked_add(HEADER_LEN))
+            .ok_or_else(|| FcgError::CorruptIndex("trigram directory overflow".into()))?;
+        if dir_end > bytes.len() {
+            return Err(FcgError::CorruptIndex(
+                "trigram directory exceeds file length".into(),
+            ));
         }
         Ok(Self {
-            postings,
+            backing,
             total_files,
+            count,
         })
     }
 }

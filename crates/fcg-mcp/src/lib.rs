@@ -84,10 +84,11 @@ fn handle_tool_call(engine: &Engine, params: Option<&Value>) -> Result<Value, (i
                 let total_kb = (status.cas_db_bytes
                     + status.manifest_db_bytes
                     + status.graph_csr_bytes
-                    + status.trigram_idx_bytes)
+                    + status.trigram_idx_bytes
+                    + status.bm25_idx_bytes)
                     / 1024;
                 format!(
-                    "# fcg_status worktree={} git={}\nfiles={} cas_blobs={} total_kb={} (cas={}KB graph={}KB trigram={}KB)\ncas={}",
+                    "# fcg_status worktree={} git={}\nfiles={} cas_blobs={} total_kb={} (cas={}KB graph={}KB trigram={}KB bm25={}KB)\ncas={}",
                     status.worktree_id,
                     status.is_git_repo,
                     status.indexed_files,
@@ -96,6 +97,7 @@ fn handle_tool_call(engine: &Engine, params: Option<&Value>) -> Result<Value, (i
                     status.cas_db_bytes / 1024,
                     status.graph_csr_bytes / 1024,
                     status.trigram_idx_bytes / 1024,
+                    status.bm25_idx_bytes / 1024,
                     status.cas_db_path
                 )
             }
@@ -281,7 +283,7 @@ fn tool_definitions(engine: &Engine) -> Value {
         },
         {
             "name": "fcg_slice",
-            "description": "Read exact line spans (path:start-end) for 1-8 symbol locations instead of full files.",
+            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, or bare SymbolName) for 1-8 locations instead of full files.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",

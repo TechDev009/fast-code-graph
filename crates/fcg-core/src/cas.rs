@@ -231,18 +231,110 @@ impl WorktreeManifest {
     }
 }
 
-pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>, FcgError> {
-    let meta = fs::metadata(path)?;
+#[derive(Debug)]
+pub(crate) enum IndexBacking {
+    #[cfg(unix)]
+    Mmap(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+impl std::ops::Deref for IndexBacking {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            #[cfg(unix)]
+            Self::Mmap(m) => m,
+            Self::Owned(v) => v,
+        }
+    }
+}
+
+/// Maps an immutable, atomically swapped index file read-only on Unix, falling back to a
+/// bounded heap read on non-Unix platforms (Windows) where renaming over open mappings can fail.
+pub(crate) fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FcgError::CorruptIndex(
+            "index path is not a regular file".into(),
+        ));
+    }
     if meta.len() > MAX_INDEX_FILE_BYTES {
         return Err(FcgError::CorruptIndex(format!(
             "index file exceeds safety cap ({} bytes)",
             meta.len()
         )));
     }
-    let mut file = File::open(path)?;
+    if meta.len() == 0 {
+        return Ok(IndexBacking::Owned(Vec::new()));
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: All fcg index files are written to a unique temp path and swapped into place
+        // via atomic `fs::rename()`. Existing files are never mutated or truncated in place, so
+        // concurrent readers holding an `Mmap` continue reading the unlinked inode safely.
+        let mmap = unsafe { memmap2::MmapOptions::new().map(&file)? };
+        Ok(IndexBacking::Mmap(mmap))
+    }
+    #[cfg(not(unix))]
+    {
+        drop(file);
+        Ok(IndexBacking::Owned(read_bounded(path)?))
+    }
+}
+
+pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>, FcgError> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FcgError::CorruptIndex(
+            "index path is not a regular file".into(),
+        ));
+    }
+    if meta.len() > MAX_INDEX_FILE_BYTES {
+        return Err(FcgError::CorruptIndex(format!(
+            "index file exceeds safety cap ({} bytes)",
+            meta.len()
+        )));
+    }
     let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.read_to_end(&mut buf)?;
+    file.take(MAX_INDEX_FILE_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_INDEX_FILE_BYTES {
+        return Err(FcgError::CorruptIndex(format!(
+            "index file exceeded safety cap while reading ({} bytes)",
+            buf.len()
+        )));
+    }
     Ok(buf)
+}
+
+#[inline]
+pub(crate) fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let slice: [u8; 2] = bytes.get(off..off.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(slice))
+}
+
+#[inline]
+pub(crate) fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let slice: [u8; 4] = bytes.get(off..off.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(slice))
+}
+
+#[inline]
+pub(crate) fn read_u64_le(bytes: &[u8], off: usize) -> Option<u64> {
+    let slice: [u8; 8] = bytes.get(off..off.checked_add(8)?)?.try_into().ok()?;
+    Some(u64::from_le_bytes(slice))
+}
+
+#[inline]
+pub(crate) fn fnv1a_64_lower(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b.to_ascii_lowercase());
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
 }
 
 fn hex_encode(bytes: &[u8; 32]) -> String {

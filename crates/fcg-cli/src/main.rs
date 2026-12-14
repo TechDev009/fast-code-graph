@@ -76,7 +76,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read exact line spans (`path:start-end`) instead of full files.
+    /// Read exact line spans (`path:start-end`, `path:line`, `path#Symbol`, or `Symbol`) instead of full files.
     Slice {
         spans: Vec<String>,
         #[arg(long, default_value = ".")]
@@ -209,10 +209,11 @@ fn run_status(path: &PathBuf, as_json: bool) -> Result<(), fcg_core::FcgError> {
         let total_mb = (status.cas_db_bytes
             + status.manifest_db_bytes
             + status.graph_csr_bytes
-            + status.trigram_idx_bytes) as f64
+            + status.trigram_idx_bytes
+            + status.bm25_idx_bytes) as f64
             / 1_048_576.0;
         println!(
-            "worktree={} git={} files={} cas_blobs={} total={:.2} MB (cas={:.2} MB, graph={:.2} MB, trigram={:.2} MB)",
+            "worktree={} git={} files={} cas_blobs={} total={:.2} MB (cas={:.2} MB, graph={:.2} MB, trigram={:.2} MB, bm25={:.2} MB)",
             status.worktree_id,
             status.is_git_repo,
             status.indexed_files,
@@ -221,6 +222,7 @@ fn run_status(path: &PathBuf, as_json: bool) -> Result<(), fcg_core::FcgError> {
             status.cas_db_bytes as f64 / 1_048_576.0,
             status.graph_csr_bytes as f64 / 1_048_576.0,
             status.trigram_idx_bytes as f64 / 1_048_576.0,
+            status.bm25_idx_bytes as f64 / 1_048_576.0,
         );
         println!("cas={}", status.cas_db_path);
     }
@@ -344,7 +346,8 @@ fn run_bench(path: &PathBuf, symbol: &str) -> Result<(), fcg_core::FcgError> {
     let total_mb = (status.cas_db_bytes
         + status.manifest_db_bytes
         + status.graph_csr_bytes
-        + status.trigram_idx_bytes) as f64
+        + status.trigram_idx_bytes
+        + status.bm25_idx_bytes) as f64
         / 1_048_576.0;
 
     println!("=== fcg benchmark: {} ===", status.repo_root);
@@ -361,11 +364,12 @@ fn run_bench(path: &PathBuf, symbol: &str) -> Result<(), fcg_core::FcgError> {
         sync2.elapsed_ms, sync2.files_unchanged_stat
     );
     println!(
-        "disk total:    {:.2} MB (cas={:.2} MB, graph={:.2} MB, trigram={:.2} MB)",
+        "disk total:    {:.2} MB (cas={:.2} MB, graph={:.2} MB, trigram={:.2} MB, bm25={:.2} MB)",
         total_mb,
         status.cas_db_bytes as f64 / 1_048_576.0,
         status.graph_csr_bytes as f64 / 1_048_576.0,
-        status.trigram_idx_bytes as f64 / 1_048_576.0
+        status.trigram_idx_bytes as f64 / 1_048_576.0,
+        status.bm25_idx_bytes as f64 / 1_048_576.0
     );
     println!(
         "find({symbol}):   {find_ms:.2} ms | hits={} | output={} tok",

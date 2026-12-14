@@ -5,11 +5,19 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cas::{
+    fnv1a_64_lower, map_readonly, read_u16_le, read_u32_le, read_u64_le, IndexBacking,
+};
 use crate::ir::{Lang, ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 use crate::resolve::WorkspaceResolver;
 use crate::FcgError;
 
-const GRAPH_MAGIC: &[u8; 8] = b"FCGCSR02";
+const GRAPH_MAGIC: &[u8; 8] = b"FCGCSR03";
+const HEADER_LEN: usize = 96;
+const FILE_REC_LEN: usize = 16;
+const SYM_REC_LEN: usize = 44;
+const NAME_IDX_LEN: usize = 12;
+const EDGE_REC_LEN: usize = 12;
 const MAX_HEURISTIC_TARGETS: usize = 8;
 
 type ReexportTarget = (u32, Vec<(String, String)>, bool);
@@ -29,6 +37,20 @@ pub enum EdgeKind {
 }
 
 impl EdgeKind {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        Some(match v {
+            0 => Self::Contains,
+            1 => Self::Imports,
+            2 => Self::ImportsType,
+            3 => Self::Calls,
+            4 => Self::Inherits,
+            5 => Self::Implements,
+            6 => Self::References,
+            7 => Self::TestedBy,
+            _ => return None,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Contains => "CONTAINS",
@@ -59,32 +81,17 @@ pub struct PackedEdge {
     pub flags: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SymbolNode {
+#[derive(Debug, Clone, Copy)]
+pub struct SymbolView<'a> {
     pub id: u32,
     pub file_id: u32,
-    pub name: String,
-    pub parent: Option<String>,
+    pub name: &'a str,
+    pub parent: Option<&'a str>,
     pub kind: SymbolKind,
     pub line_start: u32,
     pub line_end: u32,
-    pub signature: String,
+    pub signature: &'a str,
     pub flags: u8,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CodeGraph {
-    pub files: Vec<String>,
-    pub file_langs: Vec<Lang>,
-    /// Index of the synthetic `SymbolKind::File` node for each `FileId`.
-    pub file_root_sym: Vec<u32>,
-    pub symbols: Vec<SymbolNode>,
-    /// Forward CSR: `fwd_offsets[sym_id]..fwd_offsets[sym_id + 1]` indexes into `fwd_edges`.
-    pub fwd_offsets: Vec<u32>,
-    pub fwd_edges: Vec<PackedEdge>,
-    /// Reverse CSR: `rev_offsets[sym_id]..rev_offsets[sym_id + 1]` indexes into `rev_edges`.
-    pub rev_offsets: Vec<u32>,
-    pub rev_edges: Vec<PackedEdge>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,17 +114,52 @@ pub struct ImpactHit {
     pub is_test: bool,
 }
 
+struct BuildSymbol {
+    id: u32,
+    file_id: u32,
+    name: String,
+    parent: Option<String>,
+    kind: SymbolKind,
+    line_start: u32,
+    line_end: u32,
+    signature: String,
+    flags: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SectionLayout {
+    num_files: u32,
+    num_symbols: u32,
+    num_fwd_edges: u32,
+    num_rev_edges: u32,
+    string_pool_off: usize,
+    string_pool_len: usize,
+    files_off: usize,
+    symbols_off: usize,
+    name_index_off: usize,
+    fwd_offsets_off: usize,
+    fwd_edges_off: usize,
+    rev_offsets_off: usize,
+    rev_edges_off: usize,
+}
+
+/// Zero-copy `mmap`-backed Compressed Sparse Row (CSR) code graph (`FCGCSR03`).
+/// Opening validates only the 96-byte header and section bounds (<0.1 ms, zero heap allocations).
+#[derive(Debug)]
+pub struct CodeGraph {
+    backing: IndexBacking,
+    layout: SectionLayout,
+}
+
 impl CodeGraph {
     pub fn build(repo_root: &Path, parsed_files: &[(String, ParsedFile)]) -> Self {
         let files: Vec<String> = parsed_files.iter().map(|(p, _)| p.clone()).collect();
         let file_langs: Vec<Lang> = parsed_files.iter().map(|(_, pf)| pf.lang).collect();
         let resolver = WorkspaceResolver::build(repo_root, &files);
 
-        let mut symbols: Vec<SymbolNode> = Vec::new();
+        let mut symbols: Vec<BuildSymbol> = Vec::new();
         let mut file_root_sym: Vec<u32> = Vec::with_capacity(files.len());
-        // Map (file_id, local_sym_idx) -> global SymbolId.
         let mut local_to_global: Vec<Vec<u32>> = Vec::with_capacity(files.len());
-        // Map (file_id, sym_name) -> global SymbolId (preferring exported symbols).
         let mut file_exports: HashMap<(u32, String), u32> = HashMap::new();
         let mut global_by_name: HashMap<String, Vec<u32>> = HashMap::new();
 
@@ -126,7 +168,7 @@ impl CodeGraph {
             let file_is_test = Lang::is_test_path(rel_path);
             let root_id = u32::try_from(symbols.len()).unwrap_or(u32::MAX);
             file_root_sym.push(root_id);
-            symbols.push(SymbolNode {
+            symbols.push(BuildSymbol {
                 id: root_id,
                 file_id,
                 name: rel_path.clone(),
@@ -142,7 +184,7 @@ impl CodeGraph {
             for raw in &pf.symbols {
                 let sym_id = u32::try_from(symbols.len()).unwrap_or(u32::MAX);
                 let flags = raw.flags | if file_is_test { SYM_FLAG_IS_TEST } else { 0 };
-                symbols.push(SymbolNode {
+                symbols.push(BuildSymbol {
                     id: sym_id,
                     file_id,
                     name: raw.name.clone(),
@@ -262,7 +304,6 @@ impl CodeGraph {
                     EdgeKind::Calls
                 };
 
-                // Tier 0: explicit import binding or same-file definition.
                 if call.receiver.is_none() {
                     if let Some(&target_sym) = imported_bindings.get(&call.callee) {
                         raw_edges.push((
@@ -294,7 +335,6 @@ impl CodeGraph {
                     }
                 }
 
-                // Tier 1: namespace import (`ns.foo()`).
                 if let Some(recv) = &call.receiver {
                     if let Some(&ns_fid) = namespace_bindings.get(recv) {
                         if let Some(target_sym) = resolve_exported_symbol(
@@ -319,7 +359,6 @@ impl CodeGraph {
                     }
                 }
 
-                // Tier 2: heuristic fallback, capped at <= MAX_HEURISTIC_TARGETS to stop fan-out noise.
                 if let Some(cands) = global_by_name.get(&call.callee) {
                     if cands.len() <= MAX_HEURISTIC_TARGETS {
                         for &target_sym in cands {
@@ -392,23 +431,201 @@ impl CodeGraph {
         let (fwd_offsets, fwd_edges) = build_csr(num_syms, &raw_edges, false);
         let (rev_offsets, rev_edges) = build_csr(num_syms, &raw_edges, true);
 
-        Self {
-            files,
-            file_langs,
-            file_root_sym,
-            symbols,
-            fwd_offsets,
-            fwd_edges,
-            rev_offsets,
-            rev_edges,
-        }
+        encode_fcgcsr03(
+            &files,
+            &file_langs,
+            &file_root_sym,
+            &symbols,
+            &fwd_offsets,
+            &fwd_edges,
+            &rev_offsets,
+            &rev_edges,
+        )
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.layout.num_files as usize
+    }
+
+    pub fn symbol_count(&self) -> usize {
+        self.layout.num_symbols as usize
     }
 
     pub fn edge_count(&self) -> usize {
-        self.fwd_edges.len()
+        self.layout.num_fwd_edges as usize
     }
 
-    /// Hub-dampened BFS blast-radius query from a symbol name, repo-relative file path, or seed IDs.
+    pub fn file_path(&self, file_id: u32) -> Option<&str> {
+        if file_id >= self.layout.num_files {
+            return None;
+        }
+        let rec_off = self.layout.files_off + (file_id as usize) * FILE_REC_LEN;
+        let path_off = read_u32_le(&self.backing, rec_off)?;
+        let path_len = read_u32_le(&self.backing, rec_off + 4)?;
+        self.pool_str(path_off, path_len)
+    }
+
+    pub fn file_root_sym(&self, file_id: u32) -> Option<u32> {
+        if file_id >= self.layout.num_files {
+            return None;
+        }
+        let rec_off = self.layout.files_off + (file_id as usize) * FILE_REC_LEN;
+        read_u32_le(&self.backing, rec_off + 8)
+    }
+
+    pub fn files_iter(&self) -> impl Iterator<Item = (u32, &str)> + '_ {
+        (0..self.layout.num_files).filter_map(|fid| Some((fid, self.file_path(fid)?)))
+    }
+
+    pub fn symbol(&self, sym_id: u32) -> Option<SymbolView<'_>> {
+        if sym_id >= self.layout.num_symbols {
+            return None;
+        }
+        let bytes: &[u8] = &self.backing;
+        let off = self.layout.symbols_off + (sym_id as usize) * SYM_REC_LEN;
+        let id = read_u32_le(bytes, off)?;
+        let file_id = read_u32_le(bytes, off + 4)?;
+        let line_start = read_u32_le(bytes, off + 8)?;
+        let line_end = read_u32_le(bytes, off + 12)?;
+        let name_off = read_u32_le(bytes, off + 16)?;
+        let name_len = read_u32_le(bytes, off + 20)?;
+        let parent_off = read_u32_le(bytes, off + 24)?;
+        let parent_len = read_u32_le(bytes, off + 28)?;
+        let sig_off = read_u32_le(bytes, off + 32)?;
+        let sig_len = read_u32_le(bytes, off + 36)?;
+        let kind = SymbolKind::from_u8(*bytes.get(off + 40)?)?;
+        let flags = *bytes.get(off + 41)?;
+
+        let name = self.pool_str(name_off, name_len)?;
+        let parent = if parent_len > 0 {
+            self.pool_str(parent_off, parent_len)
+        } else {
+            None
+        };
+        let signature = self.pool_str(sig_off, sig_len)?;
+
+        Some(SymbolView {
+            id,
+            file_id,
+            name,
+            parent,
+            kind,
+            line_start,
+            line_end,
+            signature,
+            flags,
+        })
+    }
+
+    pub fn symbols_iter(&self) -> impl Iterator<Item = SymbolView<'_>> + '_ {
+        (0..self.layout.num_symbols).filter_map(|id| self.symbol(id))
+    }
+
+    /// O(log N) exact/case-insensitive symbol lookup using the sorted `name_index`.
+    pub fn lookup_symbols_by_name_ci(&self, query: &str) -> Vec<SymbolView<'_>> {
+        let count = self.layout.num_symbols as usize;
+        if count == 0 || query.is_empty() {
+            return Vec::new();
+        }
+        let target_hash = fnv1a_64_lower(query);
+        let bytes: &[u8] = &self.backing;
+        let base = self.layout.name_index_off;
+
+        // Lower-bound binary search for `target_hash`.
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let h = read_u64_le(bytes, base + mid * NAME_IDX_LEN).unwrap_or(u64::MAX);
+            if h < target_hash {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+
+        let mut out = Vec::new();
+        let mut idx = lo;
+        while idx < count {
+            let entry_off = base + idx * NAME_IDX_LEN;
+            let Some(h) = read_u64_le(bytes, entry_off) else {
+                break;
+            };
+            if h != target_hash {
+                break;
+            }
+            if let Some(sym_id) = read_u32_le(bytes, entry_off + 8) {
+                if let Some(sym) = self.symbol(sym_id) {
+                    if sym.kind != SymbolKind::File && sym.name.eq_ignore_ascii_case(query) {
+                        out.push(sym);
+                    }
+                }
+            }
+            idx += 1;
+        }
+        out
+    }
+
+    fn pool_str(&self, rel_off: u32, len: u32) -> Option<&str> {
+        let start = self.layout.string_pool_off.checked_add(rel_off as usize)?;
+        let end = start.checked_add(len as usize)?;
+        let pool_end = self
+            .layout
+            .string_pool_off
+            .checked_add(self.layout.string_pool_len)?;
+        if end > pool_end {
+            return None;
+        }
+        std::str::from_utf8(self.backing.get(start..end)?).ok()
+    }
+
+    fn edge_range(&self, sym_id: u32, use_rev: bool) -> (usize, usize) {
+        if sym_id >= self.layout.num_symbols {
+            return (0, 0);
+        }
+        let offsets_base = if use_rev {
+            self.layout.rev_offsets_off
+        } else {
+            self.layout.fwd_offsets_off
+        };
+        let max_edges = if use_rev {
+            self.layout.num_rev_edges as usize
+        } else {
+            self.layout.num_fwd_edges as usize
+        };
+        let idx = sym_id as usize;
+        let start = read_u32_le(&self.backing, offsets_base + idx * 4).unwrap_or(0) as usize;
+        let end = read_u32_le(&self.backing, offsets_base + (idx + 1) * 4).unwrap_or(0) as usize;
+        if start <= end && end <= max_edges {
+            (start, end)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn read_edge(&self, edge_idx: usize, use_rev: bool) -> Option<PackedEdge> {
+        let edges_base = if use_rev {
+            self.layout.rev_edges_off
+        } else {
+            self.layout.fwd_edges_off
+        };
+        let off = edges_base + edge_idx * EDGE_REC_LEN;
+        let bytes: &[u8] = &self.backing;
+        let target = read_u32_le(bytes, off)?;
+        let line = read_u32_le(bytes, off + 4)?;
+        let kind = EdgeKind::from_u8(*bytes.get(off + 8)?)?;
+        let confidence = *bytes.get(off + 9)?;
+        let flags = read_u16_le(bytes, off + 10)?;
+        Some(PackedEdge {
+            target,
+            line,
+            kind,
+            confidence,
+            flags,
+        })
+    }
+
+    /// Hub-dampened BFS blast-radius query from seed symbol IDs.
     pub fn impact(
         &self,
         seed_ids: &[u32],
@@ -427,36 +644,24 @@ impl CodeGraph {
                 continue;
             }
             let next_hop = hop + 1;
-            let iter_edges = |use_rev: bool| -> &[PackedEdge] {
-                let (offsets, edges) = if use_rev {
-                    (&self.rev_offsets, &self.rev_edges)
-                } else {
-                    (&self.fwd_offsets, &self.fwd_edges)
-                };
-                let idx = cur as usize;
-                if idx + 1 >= offsets.len() {
-                    return &[];
-                }
-                let start = offsets[idx] as usize;
-                let end = offsets[idx + 1] as usize;
-                &edges[start..end]
+            let dirs: &[bool] = match direction {
+                ImpactDirection::Callers => &[true],
+                ImpactDirection::Callees => &[false],
+                ImpactDirection::Both => &[true, false],
             };
 
-            let slices: [&[PackedEdge]; 2] = match direction {
-                ImpactDirection::Callers => [iter_edges(true), &[]],
-                ImpactDirection::Callees => [iter_edges(false), &[]],
-                ImpactDirection::Both => [iter_edges(true), iter_edges(false)],
-            };
-
-            for slice in slices {
-                let degree_penalty = 1.0 / (1.0 + (slice.len() as f32).ln_1p() * 0.15);
-                for edge in slice {
+            for &use_rev in dirs {
+                let (start, end) = self.edge_range(cur, use_rev);
+                let deg = end.saturating_sub(start);
+                let degree_penalty = 1.0 / (1.0 + (deg as f32).ln_1p() * 0.15);
+                for edge_idx in start..end {
+                    let Some(edge) = self.read_edge(edge_idx, use_rev) else {
+                        continue;
+                    };
+                    let target_sym = self.symbol(edge.target);
                     let is_test = (edge.flags & EDGE_FLAG_IS_TEST) != 0
                         || edge.kind == EdgeKind::TestedBy
-                        || self
-                            .symbols
-                            .get(edge.target as usize)
-                            .is_some_and(|s| (s.flags & SYM_FLAG_IS_TEST) != 0);
+                        || target_sym.is_some_and(|s| (s.flags & SYM_FLAG_IS_TEST) != 0);
                     if is_test && !include_tests {
                         hidden_tests += 1;
                         continue;
@@ -471,12 +676,8 @@ impl CodeGraph {
                     };
                     let hop_decay = 0.78f32.powi(i32::from(next_hop - 1));
                     let score = (cur_score * conf_w * hop_decay * degree_penalty).clamp(0.01, 1.0);
-                    if let Some(sym) = self.symbols.get(edge.target as usize) {
-                        let file_path = self
-                            .files
-                            .get(sym.file_id as usize)
-                            .cloned()
-                            .unwrap_or_default();
+                    if let Some(sym) = target_sym {
+                        let file_path = self.file_path(sym.file_id).unwrap_or_default().to_owned();
                         hits.push(ImpactHit {
                             hop: next_hop,
                             score,
@@ -484,8 +685,8 @@ impl CodeGraph {
                             file_path,
                             line_start: sym.line_start,
                             line_end: sym.line_end,
-                            symbol: sym.name.clone(),
-                            signature: sym.signature.clone(),
+                            symbol: sym.name.to_owned(),
+                            signature: sym.signature.to_owned(),
                             is_test,
                         });
                         queue.push_back((edge.target, next_hop, score));
@@ -508,14 +709,11 @@ impl CodeGraph {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let encoded = postcard::to_allocvec(self)
-            .map_err(|e| FcgError::CorruptIndex(format!("graph serialize failed: {e}")))?;
         let tmp_path = crate::cas::unique_tmp_path(path);
         {
             let file = File::create(&tmp_path)?;
             let mut w = BufWriter::new(file);
-            w.write_all(GRAPH_MAGIC)?;
-            w.write_all(&encoded)?;
+            w.write_all(&self.backing)?;
             w.flush()?;
         }
         fs::rename(&tmp_path, path)?;
@@ -523,13 +721,268 @@ impl CodeGraph {
     }
 
     pub fn load(path: &Path) -> Result<Self, FcgError> {
-        let bytes = crate::cas::read_bounded(path)?;
-        if bytes.len() < GRAPH_MAGIC.len() || &bytes[..8] != GRAPH_MAGIC {
-            return Err(FcgError::CorruptIndex("invalid graph.csr magic".into()));
-        }
-        postcard::from_bytes(&bytes[8..])
-            .map_err(|e| FcgError::CorruptIndex(format!("graph deserialize failed: {e}")))
+        let backing = map_readonly(path)?;
+        let layout = parse_and_validate_header(&backing)?;
+        Ok(Self { backing, layout })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_fcgcsr03(
+    files: &[String],
+    file_langs: &[Lang],
+    file_root_sym: &[u32],
+    symbols: &[BuildSymbol],
+    fwd_offsets: &[u32],
+    fwd_edges: &[PackedEdge],
+    rev_offsets: &[u32],
+    rev_edges: &[PackedEdge],
+) -> CodeGraph {
+    let mut string_pool: Vec<u8> = Vec::new();
+    let mut intern = |s: &str| -> (u32, u32) {
+        let off = u32::try_from(string_pool.len()).unwrap_or(u32::MAX);
+        let len = u32::try_from(s.len()).unwrap_or(0);
+        string_pool.extend_from_slice(s.as_bytes());
+        (off, len)
+    };
+
+    let mut file_recs: Vec<(u32, u32, u32, u8)> = Vec::with_capacity(files.len());
+    for (idx, path) in files.iter().enumerate() {
+        let (poff, plen) = intern(path);
+        let root_sym = file_root_sym.get(idx).copied().unwrap_or(0);
+        let lang = file_langs.get(idx).copied().unwrap_or(Lang::Text) as u8;
+        file_recs.push((poff, plen, root_sym, lang));
+    }
+
+    struct EncSym {
+        id: u32,
+        file_id: u32,
+        line_start: u32,
+        line_end: u32,
+        name_off: u32,
+        name_len: u32,
+        parent_off: u32,
+        parent_len: u32,
+        sig_off: u32,
+        sig_len: u32,
+        kind: u8,
+        flags: u8,
+    }
+
+    let mut sym_recs: Vec<EncSym> = Vec::with_capacity(symbols.len());
+    let mut name_index: Vec<(u64, u32)> = Vec::with_capacity(symbols.len());
+
+    for sym in symbols {
+        let (name_off, name_len) = intern(&sym.name);
+        let (parent_off, parent_len) = match sym.parent.as_deref() {
+            Some(p) if !p.is_empty() => intern(p),
+            _ => (0, 0),
+        };
+        let (sig_off, sig_len) = if sym.signature == sym.name {
+            (name_off, name_len)
+        } else {
+            intern(&sym.signature)
+        };
+        sym_recs.push(EncSym {
+            id: sym.id,
+            file_id: sym.file_id,
+            line_start: sym.line_start,
+            line_end: sym.line_end,
+            name_off,
+            name_len,
+            parent_off,
+            parent_len,
+            sig_off,
+            sig_len,
+            kind: sym.kind as u8,
+            flags: sym.flags,
+        });
+        name_index.push((fnv1a_64_lower(&sym.name), sym.id));
+    }
+    name_index.sort_unstable();
+
+    let num_files = u32::try_from(file_recs.len()).unwrap_or(u32::MAX);
+    let num_symbols = u32::try_from(sym_recs.len()).unwrap_or(u32::MAX);
+    let num_fwd_edges = u32::try_from(fwd_edges.len()).unwrap_or(u32::MAX);
+    let num_rev_edges = u32::try_from(rev_edges.len()).unwrap_or(u32::MAX);
+
+    let align8 = |n: usize| (n + 7) & !7;
+    let string_pool_off = HEADER_LEN;
+    let string_pool_len = string_pool.len();
+    let files_off = align8(string_pool_off + string_pool_len);
+    let symbols_off = align8(files_off + file_recs.len() * FILE_REC_LEN);
+    let name_index_off = align8(symbols_off + sym_recs.len() * SYM_REC_LEN);
+    let fwd_offsets_off = align8(name_index_off + name_index.len() * NAME_IDX_LEN);
+    let fwd_edges_off = align8(fwd_offsets_off + (sym_recs.len() + 1) * 4);
+    let rev_offsets_off = align8(fwd_edges_off + fwd_edges.len() * EDGE_REC_LEN);
+    let rev_edges_off = align8(rev_offsets_off + (sym_recs.len() + 1) * 4);
+    let total_len = rev_edges_off + rev_edges.len() * EDGE_REC_LEN;
+
+    let mut buf = Vec::with_capacity(total_len);
+    buf.extend_from_slice(GRAPH_MAGIC);
+    buf.extend_from_slice(&num_files.to_le_bytes());
+    buf.extend_from_slice(&num_symbols.to_le_bytes());
+    buf.extend_from_slice(&num_fwd_edges.to_le_bytes());
+    buf.extend_from_slice(&num_rev_edges.to_le_bytes());
+    buf.extend_from_slice(&(string_pool_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(string_pool_len as u64).to_le_bytes());
+    buf.extend_from_slice(&(files_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(symbols_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(name_index_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(fwd_offsets_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(fwd_edges_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(rev_offsets_off as u64).to_le_bytes());
+    buf.extend_from_slice(&(rev_edges_off as u64).to_le_bytes());
+    debug_assert_eq!(buf.len(), HEADER_LEN);
+
+    buf.extend_from_slice(&string_pool);
+    buf.resize(files_off, 0);
+    for (poff, plen, root_sym, lang) in file_recs {
+        buf.extend_from_slice(&poff.to_le_bytes());
+        buf.extend_from_slice(&plen.to_le_bytes());
+        buf.extend_from_slice(&root_sym.to_le_bytes());
+        buf.push(lang);
+        buf.extend_from_slice(&[0u8; 3]);
+    }
+    buf.resize(symbols_off, 0);
+    for s in sym_recs {
+        buf.extend_from_slice(&s.id.to_le_bytes());
+        buf.extend_from_slice(&s.file_id.to_le_bytes());
+        buf.extend_from_slice(&s.line_start.to_le_bytes());
+        buf.extend_from_slice(&s.line_end.to_le_bytes());
+        buf.extend_from_slice(&s.name_off.to_le_bytes());
+        buf.extend_from_slice(&s.name_len.to_le_bytes());
+        buf.extend_from_slice(&s.parent_off.to_le_bytes());
+        buf.extend_from_slice(&s.parent_len.to_le_bytes());
+        buf.extend_from_slice(&s.sig_off.to_le_bytes());
+        buf.extend_from_slice(&s.sig_len.to_le_bytes());
+        buf.push(s.kind);
+        buf.push(s.flags);
+        buf.extend_from_slice(&[0u8; 2]);
+    }
+    buf.resize(name_index_off, 0);
+    for (h, sym_id) in name_index {
+        buf.extend_from_slice(&h.to_le_bytes());
+        buf.extend_from_slice(&sym_id.to_le_bytes());
+    }
+    buf.resize(fwd_offsets_off, 0);
+    for &o in fwd_offsets {
+        buf.extend_from_slice(&o.to_le_bytes());
+    }
+    buf.resize(fwd_edges_off, 0);
+    for e in fwd_edges {
+        buf.extend_from_slice(&e.target.to_le_bytes());
+        buf.extend_from_slice(&e.line.to_le_bytes());
+        buf.push(e.kind as u8);
+        buf.push(e.confidence);
+        buf.extend_from_slice(&e.flags.to_le_bytes());
+    }
+    buf.resize(rev_offsets_off, 0);
+    for &o in rev_offsets {
+        buf.extend_from_slice(&o.to_le_bytes());
+    }
+    buf.resize(rev_edges_off, 0);
+    for e in rev_edges {
+        buf.extend_from_slice(&e.target.to_le_bytes());
+        buf.extend_from_slice(&e.line.to_le_bytes());
+        buf.push(e.kind as u8);
+        buf.push(e.confidence);
+        buf.extend_from_slice(&e.flags.to_le_bytes());
+    }
+
+    let layout = SectionLayout {
+        num_files,
+        num_symbols,
+        num_fwd_edges,
+        num_rev_edges,
+        string_pool_off,
+        string_pool_len,
+        files_off,
+        symbols_off,
+        name_index_off,
+        fwd_offsets_off,
+        fwd_edges_off,
+        rev_offsets_off,
+        rev_edges_off,
+    };
+
+    CodeGraph {
+        backing: IndexBacking::Owned(buf),
+        layout,
+    }
+}
+
+fn parse_and_validate_header(bytes: &[u8]) -> Result<SectionLayout, FcgError> {
+    if bytes.len() < HEADER_LEN || &bytes[..8] != GRAPH_MAGIC {
+        return Err(FcgError::CorruptIndex("invalid graph.csr magic".into()));
+    }
+    let u32_at = |off: usize| -> Result<u32, FcgError> {
+        read_u32_le(bytes, off)
+            .ok_or_else(|| FcgError::CorruptIndex("truncated graph header".into()))
+    };
+    let usize_at = |off: usize| -> Result<usize, FcgError> {
+        let v = read_u64_le(bytes, off)
+            .ok_or_else(|| FcgError::CorruptIndex("truncated graph header".into()))?;
+        usize::try_from(v).map_err(|_| FcgError::CorruptIndex("graph offset overflow".into()))
+    };
+
+    let num_files = u32_at(8)?;
+    let num_symbols = u32_at(12)?;
+    let num_fwd_edges = u32_at(16)?;
+    let num_rev_edges = u32_at(20)?;
+
+    let string_pool_off = usize_at(24)?;
+    let string_pool_len = usize_at(32)?;
+    let files_off = usize_at(40)?;
+    let symbols_off = usize_at(48)?;
+    let name_index_off = usize_at(56)?;
+    let fwd_offsets_off = usize_at(64)?;
+    let fwd_edges_off = usize_at(72)?;
+    let rev_offsets_off = usize_at(80)?;
+    let rev_edges_off = usize_at(88)?;
+
+    let check_section = |off: usize, count: usize, stride: usize| -> Result<(), FcgError> {
+        let size = count
+            .checked_mul(stride)
+            .ok_or_else(|| FcgError::CorruptIndex("graph section size overflow".into()))?;
+        let end = off
+            .checked_add(size)
+            .ok_or_else(|| FcgError::CorruptIndex("graph section end overflow".into()))?;
+        if off < HEADER_LEN || end > bytes.len() {
+            return Err(FcgError::CorruptIndex(
+                "graph section exceeds file length".into(),
+            ));
+        }
+        Ok(())
+    };
+
+    check_section(string_pool_off, string_pool_len, 1)?;
+    check_section(files_off, num_files as usize, FILE_REC_LEN)?;
+    check_section(symbols_off, num_symbols as usize, SYM_REC_LEN)?;
+    check_section(name_index_off, num_symbols as usize, NAME_IDX_LEN)?;
+    let off_count = (num_symbols as usize)
+        .checked_add(1)
+        .ok_or_else(|| FcgError::CorruptIndex("symbol count overflow".into()))?;
+    check_section(fwd_offsets_off, off_count, 4)?;
+    check_section(fwd_edges_off, num_fwd_edges as usize, EDGE_REC_LEN)?;
+    check_section(rev_offsets_off, off_count, 4)?;
+    check_section(rev_edges_off, num_rev_edges as usize, EDGE_REC_LEN)?;
+
+    Ok(SectionLayout {
+        num_files,
+        num_symbols,
+        num_fwd_edges,
+        num_rev_edges,
+        string_pool_off,
+        string_pool_len,
+        files_off,
+        symbols_off,
+        name_index_off,
+        fwd_offsets_off,
+        fwd_edges_off,
+        rev_offsets_off,
+        rev_edges_off,
+    })
 }
 
 fn resolve_import_for_lang(
