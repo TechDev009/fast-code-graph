@@ -51,9 +51,9 @@ pub struct WalkReport {
     pub skipped_binary: usize,
 }
 
-/// Walks the repository honoring `.gitignore` and `.fcg.toml` rules, plus a fast
-/// prefix-scoped pass for `[include].force_include` globs that override `.gitignore`
-/// and `skip_hidden` without crawling excluded directories.
+/// Walks the repository honoring `.gitignore`, `.fcgignore`, and `.fcg.toml` rules, plus a fast
+/// prefix-scoped pass for `[include].force_include` globs and `.fcgignore` `!negation` rules
+/// that override `.gitignore` and `skip_hidden` without crawling excluded directories.
 pub fn walk_repository(
     repo_root: &Path,
     cfg: &FcgConfig,
@@ -62,10 +62,38 @@ pub fn walk_repository(
     let mut report = WalkReport::default();
     let mut seen: HashSet<String> = HashSet::new();
 
-    collect_pass(repo_root, cfg, rules, false, &mut seen, &mut report)?;
+    collect_pass(
+        repo_root,
+        cfg,
+        rules,
+        &rules.force_include,
+        false,
+        &mut seen,
+        &mut report,
+    )?;
 
-    if !cfg.include.force_include.is_empty() {
-        collect_force_include(repo_root, cfg, rules, &mut seen, &mut report)?;
+    let (force_patterns, has_fcgignore_negations) = load_fcgignore_negations(repo_root, cfg);
+    if !force_patterns.is_empty() {
+        let effective_force = if !has_fcgignore_negations {
+            rules.force_include.clone()
+        } else {
+            let mut b = globset::GlobSetBuilder::new();
+            for pat in &force_patterns {
+                if let Ok(g) = globset::Glob::new(pat) {
+                    b.add(g);
+                }
+            }
+            b.build().unwrap_or_else(|_| rules.force_include.clone())
+        };
+        collect_force_include(
+            repo_root,
+            cfg,
+            rules,
+            &force_patterns,
+            &effective_force,
+            &mut seen,
+            &mut report,
+        )?;
     }
 
     report
@@ -82,6 +110,7 @@ fn collect_pass(
     repo_root: &Path,
     cfg: &FcgConfig,
     rules: &CompiledRules,
+    force_glob: &globset::GlobSet,
     force_include_only: bool,
     seen: &mut HashSet<String>,
     report: &mut WalkReport,
@@ -109,20 +138,23 @@ fn collect_pass(
             false
         } else {
             cfg.index.respect_gitignore
-        })
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                if let Some(name) = entry.file_name().to_str() {
-                    if is_pruned_dir_name(name) {
-                        return false;
-                    }
+        });
+    if !force_include_only {
+        builder.add_custom_ignore_filename(".fcgignore");
+    }
+    builder.filter_entry(|entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            if let Some(name) = entry.file_name().to_str() {
+                if is_pruned_dir_name(name) {
+                    return false;
                 }
             }
-            true
-        });
+        }
+        true
+    });
 
     for entry_res in builder.build() {
         let entry = match entry_res {
@@ -137,6 +169,7 @@ fn collect_pass(
             entry.path(),
             cfg,
             rules,
+            force_glob,
             force_include_only,
             seen,
             report,
@@ -146,13 +179,15 @@ fn collect_pass(
     Ok(())
 }
 
-/// Fast path for `[include].force_include`: only visits top-level directories/files
-/// that could match a `force_include` pattern (e.g. `.github/**`, `.cursor/**`, `.env.example`),
-/// falling back to a pruned full walk only if a pattern starts with a wildcard (`*` or `**`).
+/// Fast path for `[include].force_include` and `.fcgignore` `!negation` overrides:
+/// only visits top-level directories/files that could match a pattern, falling back
+/// to a pruned full walk only if a pattern starts with a wildcard (`*` or `**`).
 fn collect_force_include(
     repo_root: &Path,
     cfg: &FcgConfig,
     rules: &CompiledRules,
+    patterns: &[String],
+    force_glob: &globset::GlobSet,
     seen: &mut HashSet<String>,
     report: &mut WalkReport,
 ) -> Result<(), FcgError> {
@@ -160,7 +195,7 @@ fn collect_force_include(
     let mut root_file_globs = false;
     let mut needs_full_scan = false;
 
-    for pat in &cfg.include.force_include {
+    for pat in patterns {
         let trimmed = pat.trim_start_matches("./");
         if let Some((first, _)) = trimmed.split_once('/') {
             if first.contains('*') || first.contains('?') || first.contains('[') {
@@ -177,14 +212,23 @@ fn collect_force_include(
     }
 
     if needs_full_scan {
-        return collect_pass(repo_root, cfg, rules, true, seen, report);
+        return collect_pass(repo_root, cfg, rules, force_glob, true, seen, report);
     }
 
     if root_file_globs {
         if let Ok(rd) = fs::read_dir(repo_root) {
             for ent in rd.flatten() {
                 if ent.file_type().is_ok_and(|ft| ft.is_file()) {
-                    record_walked_file(repo_root, &ent.path(), cfg, rules, true, seen, report);
+                    record_walked_file(
+                        repo_root,
+                        &ent.path(),
+                        cfg,
+                        rules,
+                        force_glob,
+                        true,
+                        seen,
+                        report,
+                    );
                 }
             }
         }
@@ -192,11 +236,18 @@ fn collect_force_include(
 
     for sub in literal_roots {
         let sub_path = repo_root.join(&sub);
-        if !sub_path.exists() {
+        let meta = if cfg.index.follow_symlinks {
+            fs::metadata(&sub_path)
+        } else {
+            fs::symlink_metadata(&sub_path)
+        };
+        let Ok(meta) = meta else {
             continue;
-        }
-        if sub_path.is_file() {
-            record_walked_file(repo_root, &sub_path, cfg, rules, true, seen, report);
+        };
+        if meta.is_file() {
+            record_walked_file(
+                repo_root, &sub_path, cfg, rules, force_glob, true, seen, report,
+            );
             continue;
         }
         let mut builder = WalkBuilder::new(&sub_path);
@@ -220,7 +271,16 @@ fn collect_force_include(
         for entry_res in builder.build() {
             let Ok(entry) = entry_res else { continue };
             if entry.file_type().is_some_and(|ft| ft.is_file()) {
-                record_walked_file(repo_root, entry.path(), cfg, rules, true, seen, report);
+                record_walked_file(
+                    repo_root,
+                    entry.path(),
+                    cfg,
+                    rules,
+                    force_glob,
+                    true,
+                    seen,
+                    report,
+                );
             }
         }
     }
@@ -228,11 +288,43 @@ fn collect_force_include(
     Ok(())
 }
 
+fn load_fcgignore_negations(repo_root: &Path, cfg: &FcgConfig) -> (Vec<String>, bool) {
+    let mut combined = cfg.include.force_include.clone();
+    let mut has_negations = false;
+    let path = repo_root.join(".fcgignore");
+    if let Ok(raw) = fs::read_to_string(&path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(neg) = trimmed.strip_prefix('!') {
+                let pat = neg.trim().trim_start_matches('/');
+                if pat.is_empty() {
+                    continue;
+                }
+                let expanded = if let Some(dir) = pat.strip_suffix('/') {
+                    format!("{dir}/**")
+                } else if !pat.contains('*') && !pat.contains('.') {
+                    format!("{pat}/**")
+                } else {
+                    pat.to_owned()
+                };
+                has_negations = true;
+                combined.push(expanded);
+            }
+        }
+    }
+    (combined, has_negations)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn record_walked_file(
     repo_root: &Path,
     abs_path: &Path,
     cfg: &FcgConfig,
     rules: &CompiledRules,
+    force_glob: &globset::GlobSet,
     force_include_only: bool,
     seen: &mut HashSet<String>,
     report: &mut WalkReport,
@@ -246,16 +338,24 @@ fn record_walked_file(
     }
 
     if force_include_only {
-        if !rules.force_include.is_match(&rel_path) {
+        if !force_glob.is_match(&rel_path) {
             return;
         }
     } else if rules.global_exclude.is_match(&rel_path) {
         return;
     }
 
-    let Ok(meta) = fs::metadata(abs_path) else {
+    let meta = if cfg.index.follow_symlinks {
+        fs::metadata(abs_path)
+    } else {
+        fs::symlink_metadata(abs_path)
+    };
+    let Ok(meta) = meta else {
         return;
     };
+    if !meta.is_file() {
+        return;
+    }
     let size = meta.len();
     if size > cfg.index.max_file_size_bytes {
         report.skipped_size += 1;

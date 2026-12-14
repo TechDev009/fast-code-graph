@@ -15,7 +15,11 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
     }
 
     match lang {
-        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => ts_js::extract_ts_js(lang, bytes),
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+            let mut pf = ts_js::extract_ts_js(lang, bytes);
+            ts_js::attach_nextjs_app_route(rel_path, &mut pf);
+            pf
+        }
         Lang::Rust => rust::extract_rust(bytes),
         Lang::Svelte | Lang::Vue => web_sfc::extract_web_sfc(lang, bytes),
         Lang::Python

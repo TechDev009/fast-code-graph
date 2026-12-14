@@ -29,6 +29,19 @@ case "$OS" in
     ;;
 esac
 
+case "$REPO" in
+  *[!A-Za-z0-9._/-]*|""|*..*|/*|*/)
+    echo "Invalid FCG_REPO format: $REPO" >&2
+    exit 1
+    ;;
+esac
+case "$VERSION" in
+  *[!A-Za-z0-9._-]*|""|*..*)
+    echo "Invalid FCG_VERSION format: $VERSION" >&2
+    exit 1
+    ;;
+esac
+
 ASSET="fcg-${TARGET}.tar.gz"
 if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
@@ -40,10 +53,10 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Downloading ${ASSET} from ${BASE_URL}..."
-curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
-curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
 
-EXPECTED="$(grep " ${ASSET}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}')"
+EXPECTED="$(awk -v asset="$ASSET" '{sub(/\r$/, ""); if ($2 == asset || $2 == "*"asset) {print $1; exit}}' "${TMP_DIR}/SHA256SUMS.txt")"
 if [ -z "$EXPECTED" ]; then
   echo "Checksum entry for ${ASSET} not found in SHA256SUMS.txt" >&2
   exit 1

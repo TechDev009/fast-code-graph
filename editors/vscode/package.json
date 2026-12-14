@@ -1,0 +1,83 @@
+{
+  "name": "fast-code-graph",
+  "displayName": "Fast Code Graph (fcg)",
+  "description": "Sub-millisecond zero-copy mmap code graph, hybrid symbol/BM25 search, blast-radius impact analysis, and native MCP server for AI coding agents.",
+  "version": "0.2.0",
+  "publisher": "TechDev009",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TechDev009/fast-code-graph.git"
+  },
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "mcp",
+    "code-graph",
+    "call-graph",
+    "impact-analysis",
+    "ai-coding",
+    "rust"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "fcg.mcpServerProvider",
+        "label": "Fast Code Graph (fcg)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "fcg.findSymbol",
+        "title": "FCG: Find Symbol or Text"
+      },
+      {
+        "command": "fcg.impactAnalysis",
+        "title": "FCG: Impact Analysis (Callers / Callees)"
+      },
+      {
+        "command": "fcg.reindexWorkspace",
+        "title": "FCG: Re-index Workspace"
+      },
+      {
+        "command": "fcg.runDoctor",
+        "title": "FCG: Run Doctor"
+      }
+    ],
+    "configuration": {
+      "title": "Fast Code Graph (fcg)",
+      "properties": {
+        "fcg.binaryPath": {
+          "type": "string",
+          "default": "fcg",
+          "description": "Path to the `fcg` binary (defaults to `fcg` on PATH)."
+        },
+        "fcg.enableMcpProvider": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically register `fcg mcp` with VS Code's native MCP server provider."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.96.0",
+    "typescript": "^5.7.0"
+  }
+}

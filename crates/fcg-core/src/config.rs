@@ -32,6 +32,10 @@ pub struct IndexConfig {
 pub struct ExcludeConfig {
     pub global_exclude: Vec<String>,
     pub ast_exclude: Vec<String>,
+    /// Additional globs appended to `global_exclude` without replacing defaults.
+    pub extra_global_exclude: Vec<String>,
+    /// Additional globs appended to `ast_exclude` without replacing defaults.
+    pub extra_ast_exclude: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +99,8 @@ impl Default for ExcludeConfig {
                 "**/test/fixtures/**".into(),
                 "**/__snapshots__/**".into(),
             ],
+            extra_global_exclude: Vec::new(),
+            extra_ast_exclude: Vec::new(),
         }
     }
 }
@@ -151,9 +157,13 @@ impl FcgConfig {
     }
 
     pub fn compile_rules(&self) -> Result<CompiledRules, FcgError> {
+        let mut global = self.exclude.global_exclude.clone();
+        global.extend(self.exclude.extra_global_exclude.iter().cloned());
+        let mut ast = self.exclude.ast_exclude.clone();
+        ast.extend(self.exclude.extra_ast_exclude.iter().cloned());
         Ok(CompiledRules {
-            global_exclude: build_globset(&self.exclude.global_exclude)?,
-            ast_exclude: build_globset(&self.exclude.ast_exclude)?,
+            global_exclude: build_globset(&global)?,
+            ast_exclude: build_globset(&ast)?,
             force_include: build_globset(&self.include.force_include)?,
         })
     }

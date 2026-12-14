@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub const SYM_FLAG_EXPORTED: u8 = 1 << 0;
 pub const SYM_FLAG_IS_TEST: u8 = 1 << 1;
 pub const SYM_FLAG_DEFAULT_EXPORT: u8 = 1 << 2;
+pub const SYM_FLAG_TAURI_CMD: u8 = 1 << 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -171,6 +172,7 @@ pub enum SymbolKind {
     Module = 10,
     Heading = 11,
     ConfigKey = 12,
+    Route = 13,
 }
 
 impl SymbolKind {
@@ -189,6 +191,7 @@ impl SymbolKind {
             10 => Self::Module,
             11 => Self::Heading,
             12 => Self::ConfigKey,
+            13 => Self::Route,
             _ => return None,
         })
     }
@@ -208,6 +211,7 @@ impl SymbolKind {
             Self::Module => "mod",
             Self::Heading => "heading",
             Self::ConfigKey => "key",
+            Self::Route => "route",
         }
     }
 }

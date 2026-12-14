@@ -1,0 +1,129 @@
+[
+  {
+    "id": "T01_root_detection",
+    "category": "exact_symbol",
+    "prompt": "Where is `detect_repo_root` defined, and which files call it?",
+    "fcg_queries": [
+      {"tool": "find", "args": ["detect_repo_root"]},
+      {"tool": "impact", "args": ["detect_repo_root", "--hops", "2"]}
+    ],
+    "baseline_grep": "detect_repo_root",
+    "must_contain": ["git_worktree.rs", "crates/fcg-core/src/lib.rs", "crates/fcg-cli/src/main.rs"]
+  },
+  {
+    "id": "T02_confined_read",
+    "category": "security_impact",
+    "prompt": "Find `read_confined_text`, explain what security checks it enforces, and list its callers.",
+    "fcg_queries": [
+      {"tool": "slice", "args": ["read_confined_text"]},
+      {"tool": "impact", "args": ["read_confined_text", "--hops", "1"]}
+    ],
+    "baseline_grep": "read_confined_text",
+    "must_contain": ["crates/fcg-core/src/lib.rs", "canonicalize", "max_bytes"]
+  },
+  {
+    "id": "T03_git_ref_validation",
+    "category": "security_audit",
+    "prompt": "Where is `is_safe_git_ref` implemented and what input patterns does it reject?",
+    "fcg_queries": [
+      {"tool": "slice", "args": ["is_safe_git_ref"]},
+      {"tool": "impact", "args": ["is_safe_git_ref", "--hops", "1"]}
+    ],
+    "baseline_grep": "is_safe_git_ref",
+    "must_contain": ["crates/fcg-core/src/lib.rs", "git_changed_files"]
+  },
+  {
+    "id": "T04_rpc_line_cap",
+    "category": "security_audit",
+    "prompt": "Where is `MAX_RPC_LINE_BYTES` defined and what function enforces it?",
+    "fcg_queries": [
+      {"tool": "find", "args": ["MAX_RPC_LINE_BYTES"]},
+      {"tool": "slice", "args": ["read_bounded_line"]}
+    ],
+    "baseline_grep": "MAX_RPC_LINE_BYTES",
+    "must_contain": ["crates/fcg-mcp/src/lib.rs", "read_bounded_line"]
+  },
+  {
+    "id": "T05_reexport_resolution",
+    "category": "blast_radius",
+    "prompt": "Where is `resolve_exported_symbol` defined and how deep does barrel re-export resolution go?",
+    "fcg_queries": [
+      {"tool": "slice", "args": ["resolve_exported_symbol"]},
+      {"tool": "impact", "args": ["resolve_exported_symbol", "--hops", "1"]}
+    ],
+    "baseline_grep": "resolve_exported_symbol",
+    "must_contain": ["crates/fcg-core/src/graph.rs", "depth > 8"]
+  },
+  {
+    "id": "T06_budget_writer",
+    "category": "blast_radius",
+    "prompt": "Find `BudgetedWriter` and list the formatting functions that depend on it.",
+    "fcg_queries": [
+      {"tool": "find", "args": ["BudgetedWriter"]},
+      {"tool": "impact", "args": ["BudgetedWriter", "--hops", "2"]}
+    ],
+    "baseline_grep": "BudgetedWriter",
+    "must_contain": ["budget.rs", "crates/fcg-core/src/lib.rs"]
+  },
+  {
+    "id": "T07_nextjs_bridge",
+    "category": "framework_bridge",
+    "prompt": "Where is `attach_nextjs_app_route` defined and which file invokes it?",
+    "fcg_queries": [
+      {"tool": "find", "args": ["attach_nextjs_app_route"]},
+      {"tool": "impact", "args": ["attach_nextjs_app_route", "--hops", "1"]}
+    ],
+    "baseline_grep": "attach_nextjs_app_route",
+    "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "crates/fcg-core/src/extract/mod.rs"]
+  },
+  {
+    "id": "T08_nifra_bridge",
+    "category": "framework_bridge",
+    "prompt": "How does `fcg` connect Nifra typed client calls like `api.users({ id }).get()` to server routes?",
+    "fcg_queries": [
+      {"tool": "slice", "args": ["maybe_record_nifra_client_call"]}
+    ],
+    "baseline_grep": "maybe_record_nifra_client_call",
+    "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "maybe_record_nifra_client_call"]
+  },
+  {
+    "id": "T09_laravel_bridge",
+    "category": "framework_bridge",
+    "prompt": "Where is `parse_laravel_route` defined and what two Laravel route handler patterns does it support?",
+    "fcg_queries": [
+      {"tool": "slice", "args": ["parse_laravel_route"]}
+    ],
+    "baseline_grep": "parse_laravel_route",
+    "must_contain": ["crates/fcg-core/src/extract/polyglot.rs", "::class"]
+  },
+  {
+    "id": "T10_type_dispatch",
+    "category": "type_dispatch",
+    "prompt": "Where is `unwrap_rust_type_name` defined and which wrapper types does it strip?",
+    "fcg_queries": [
+      {"tool": "slice", "args": ["unwrap_rust_type_name"]}
+    ],
+    "baseline_grep": "unwrap_rust_type_name",
+    "must_contain": ["crates/fcg-core/src/extract/rust.rs", "Arc", "Box"]
+  },
+  {
+    "id": "T11_noncode_cargo",
+    "category": "non_code",
+    "prompt": "What minimum Rust version (`rust-version`) is configured for the workspace?",
+    "fcg_queries": [
+      {"tool": "find", "args": ["rust-version", "--kind", "text"]}
+    ],
+    "baseline_grep": "rust-version",
+    "must_contain": ["Cargo.toml", "1.90"]
+  },
+  {
+    "id": "T12_noncode_vscode",
+    "category": "non_code",
+    "prompt": "What MCP server provider ID is registered in the VS Code extension manifest?",
+    "fcg_queries": [
+      {"tool": "find", "args": ["fcg.mcpServerProvider", "--kind", "text"]}
+    ],
+    "baseline_grep": "fcg.mcpServerProvider",
+    "must_contain": ["editors/vscode/package.json", "fcg.mcpServerProvider"]
+  }
+]

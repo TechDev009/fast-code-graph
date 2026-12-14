@@ -2,3 +2,5 @@
 .fcg/
 *.tmp.*
 .DS_Store
+node_modules/
+editors/vscode/out/

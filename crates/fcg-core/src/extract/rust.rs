@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use tree_sitter::{Language, Node, Parser};
 
 use crate::ir::{
     compact_signature, Lang, ParsedFile, RawCall, RawImport, RawReexport, RawSymbol, RawTypeRef,
-    SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
+    SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST, SYM_FLAG_TAURI_CMD,
 };
 
 pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
@@ -20,6 +22,7 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
     let mut ctx = RustExtractCtx {
         src: bytes,
         parsed: &mut parsed,
+        var_types: HashMap::new(),
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
     parsed
@@ -28,6 +31,7 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
 struct RustExtractCtx<'a> {
     src: &'a [u8],
     parsed: &'a mut ParsedFile,
+    var_types: HashMap<String, String>,
 }
 
 impl<'a> RustExtractCtx<'a> {
@@ -59,20 +63,29 @@ impl<'a> RustExtractCtx<'a> {
         false
     }
 
-    fn preceding_is_test_attr(&self, node: Node<'_>) -> bool {
+    fn scan_preceding_attrs(&self, node: Node<'_>) -> (bool, bool, Vec<(String, String)>) {
+        let mut is_test = false;
+        let mut is_tauri_cmd = false;
+        let mut routes: Vec<(String, String)> = Vec::new();
         let mut prev = node.prev_sibling();
         while let Some(sib) = prev {
             if sib.kind() == "attribute_item" {
                 let txt = self.text(sib);
                 if txt.contains("cfg(test)") || txt.contains("#[test]") || txt.contains("::test]") {
-                    return true;
+                    is_test = true;
+                }
+                if txt.contains("tauri::command") || txt.trim() == "#[command]" {
+                    is_tauri_cmd = true;
+                }
+                if let Some((method, path)) = parse_rust_route_attr(txt) {
+                    routes.push((method, path));
                 }
                 prev = sib.prev_sibling();
             } else {
                 break;
             }
         }
-        false
+        (is_test, is_tauri_cmd, routes)
     }
 
     fn walk_node(
@@ -83,8 +96,12 @@ impl<'a> RustExtractCtx<'a> {
         inherited_flags: u8,
     ) {
         let mut flags = inherited_flags;
-        if self.preceding_is_test_attr(node) {
+        let (is_test_attr, is_tauri_cmd, attr_routes) = self.scan_preceding_attrs(node);
+        if is_test_attr {
             flags |= SYM_FLAG_IS_TEST;
+        }
+        if is_tauri_cmd {
+            flags |= SYM_FLAG_TAURI_CMD | SYM_FLAG_EXPORTED;
         }
         if self.has_pub_visibility(node) {
             flags |= SYM_FLAG_EXPORTED;
@@ -107,9 +124,37 @@ impl<'a> RustExtractCtx<'a> {
                         self.sig_before_body(node),
                         flags,
                     );
+                    for (method, route_path) in attr_routes {
+                        let sig =
+                            compact_signature(&format!("{method} {route_path} -> {name}"), 150);
+                        let route_idx = self.push_symbol(
+                            route_path,
+                            None,
+                            SymbolKind::Route,
+                            node,
+                            sig,
+                            SYM_FLAG_EXPORTED,
+                        );
+                        self.parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: name.clone(),
+                            line: Self::line_start(node),
+                        });
+                    }
+                    let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    self.record_fn_param_types(node);
                     self.walk_children(node, Some(sym_idx), parent_name, flags);
+                    if let Some(prev) = saved_types {
+                        self.var_types = prev;
+                    } else {
+                        self.var_types.clear();
+                    }
                     return;
                 }
+            }
+            "let_declaration" => {
+                self.record_let_type(node);
             }
             "struct_item" | "enum_item" | "trait_item" | "type_item" | "const_item"
             | "static_item" => {
@@ -184,7 +229,7 @@ impl<'a> RustExtractCtx<'a> {
                 return;
             }
             "call_expression" => {
-                self.handle_call(node, enclosing_sym);
+                self.handle_call(node, enclosing_sym, parent_name);
             }
             _ => {}
         }
@@ -272,7 +317,83 @@ impl<'a> RustExtractCtx<'a> {
         }
     }
 
-    fn handle_call(&mut self, node: Node<'_>, enclosing_sym: Option<u32>) {
+    fn record_fn_param_types(&mut self, fn_node: Node<'_>) {
+        let Some(params) = fn_node.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut cursor = params.walk();
+        for child in params.children(&mut cursor) {
+            if child.kind() != "parameter" {
+                continue;
+            }
+            let Some(pat) = child.child_by_field_name("pattern") else {
+                continue;
+            };
+            let Some(ty_node) = child.child_by_field_name("type") else {
+                continue;
+            };
+            let var = self
+                .text(pat)
+                .trim()
+                .trim_start_matches("mut ")
+                .trim()
+                .to_owned();
+            let ty = unwrap_rust_type_name(self.text(ty_node));
+            if !var.is_empty() && !ty.is_empty() {
+                self.var_types.insert(var, ty);
+            }
+        }
+    }
+
+    fn record_let_type(&mut self, let_node: Node<'_>) {
+        let Some(pat) = let_node.child_by_field_name("pattern") else {
+            return;
+        };
+        let var = self
+            .text(pat)
+            .trim()
+            .trim_start_matches("mut ")
+            .trim()
+            .to_owned();
+        if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return;
+        }
+        if let Some(ty_node) = let_node.child_by_field_name("type") {
+            let ty = unwrap_rust_type_name(self.text(ty_node));
+            if !ty.is_empty() {
+                self.var_types.insert(var, ty);
+                return;
+            }
+        }
+        if let Some(val) = let_node.child_by_field_name("value") {
+            if val.kind() == "call_expression" {
+                if let Some(func) = val.child_by_field_name("function") {
+                    if func.kind() == "scoped_identifier" {
+                        if let Some((prefix, _)) = self.text(func).rsplit_once("::") {
+                            let ty = simple_type_name(prefix);
+                            if ty.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                                self.var_types.insert(var, ty);
+                            }
+                        }
+                    }
+                }
+            } else if val.kind() == "struct_expression" {
+                if let Some(name) = val.child_by_field_name("name") {
+                    let ty = simple_type_name(self.text(name));
+                    if !ty.is_empty() {
+                        self.var_types.insert(var, ty);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_call(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+    ) {
         let Some(func) = node.child_by_field_name("function") else {
             return;
         };
@@ -291,7 +412,7 @@ impl<'a> RustExtractCtx<'a> {
                 if let Some((recv, callee)) = txt.rsplit_once("::") {
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
-                        receiver: Some(recv.to_owned()),
+                        receiver: Some(simple_type_name(recv)),
                         callee: callee.to_owned(),
                         line,
                     });
@@ -299,14 +420,33 @@ impl<'a> RustExtractCtx<'a> {
             }
             "field_expression" => {
                 let receiver = func.child_by_field_name("value").and_then(|v| {
-                    (v.kind() == "identifier" || v.kind() == "self")
-                        .then(|| self.text(v).to_owned())
+                    if v.kind() == "self" {
+                        parent_name
+                            .map(str::to_owned)
+                            .or_else(|| Some("self".to_owned()))
+                    } else if v.kind() == "identifier" {
+                        let raw = self.text(v);
+                        Some(
+                            self.var_types
+                                .get(raw)
+                                .cloned()
+                                .unwrap_or_else(|| raw.to_owned()),
+                        )
+                    } else {
+                        None
+                    }
                 });
                 if let Some(field) = func.child_by_field_name("field") {
+                    let field_name = self.text(field);
+                    if field_name == "route" {
+                        self.maybe_record_axum_route(node, line);
+                    } else if matches!(field_name, "emit" | "emit_to" | "listen" | "once") {
+                        self.maybe_record_tauri_event(node, field_name, enclosing_sym, line);
+                    }
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
                         receiver,
-                        callee: self.text(field).to_owned(),
+                        callee: field_name.to_owned(),
                         line,
                     });
                 }
@@ -314,11 +454,217 @@ impl<'a> RustExtractCtx<'a> {
             _ => {}
         }
     }
+    fn maybe_record_tauri_event(
+        &mut self,
+        call_node: Node<'_>,
+        method: &str,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut cursor = args.walk();
+        let mut ev_name: Option<String> = None;
+        for arg in args.children(&mut cursor) {
+            if arg.kind() == "string_literal" {
+                let s = self.text(arg).trim().trim_matches('"');
+                if !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+                {
+                    ev_name = Some(s.to_owned());
+                }
+                break;
+            }
+        }
+        let Some(ev) = ev_name else {
+            return;
+        };
+        let event_sym = format!("tauri:event:{ev}");
+        if matches!(method, "listen" | "once") {
+            let _ = self.push_symbol(
+                event_sym,
+                None,
+                SymbolKind::Route,
+                call_node,
+                compact_signature(&format!("TAURI_EVENT {ev}"), 150),
+                SYM_FLAG_EXPORTED,
+            );
+        } else {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver: None,
+                callee: event_sym,
+                line,
+            });
+        }
+    }
+
+    fn maybe_record_axum_route(&mut self, call_node: Node<'_>, line: u32) {
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut cursor = args.walk();
+        let mut route_path: Option<String> = None;
+        let mut handlers: Vec<(String, String)> = Vec::new();
+        for arg in args.children(&mut cursor) {
+            if route_path.is_none() {
+                if arg.kind() == "string_literal" {
+                    let s = self.text(arg).trim().trim_matches('"');
+                    if s.starts_with('/') {
+                        route_path = Some(s.to_owned());
+                    } else {
+                        return;
+                    }
+                }
+                continue;
+            }
+            self.collect_axum_handlers(arg, &mut handlers);
+        }
+        let Some(route_path) = route_path else {
+            return;
+        };
+        let sig = if handlers.is_empty() {
+            format!("ROUTE {route_path}")
+        } else {
+            let parts: Vec<String> = handlers
+                .iter()
+                .map(|(m, h)| format!("{m} -> {h}"))
+                .collect();
+            compact_signature(&format!("{route_path} ({})", parts.join(", ")), 150)
+        };
+        let route_idx = self.push_symbol(
+            route_path,
+            None,
+            SymbolKind::Route,
+            call_node,
+            sig,
+            SYM_FLAG_EXPORTED,
+        );
+        for (_, handler) in handlers {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_idx),
+                receiver: None,
+                callee: handler,
+                line,
+            });
+        }
+    }
+
+    fn collect_axum_handlers(&self, node: Node<'_>, out: &mut Vec<(String, String)>) {
+        if node.kind() == "call_expression" {
+            if let Some(func) = node.child_by_field_name("function") {
+                let method_name = match func.kind() {
+                    "identifier" => self.text(func),
+                    "scoped_identifier" => self
+                        .text(func)
+                        .rsplit_once("::")
+                        .map_or("", |(_, leaf)| leaf),
+                    "field_expression" => func
+                        .child_by_field_name("field")
+                        .map_or("", |f| self.text(f)),
+                    _ => "",
+                };
+                if matches!(
+                    method_name,
+                    "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "any"
+                ) {
+                    if let Some(args) = node.child_by_field_name("arguments") {
+                        let mut c = args.walk();
+                        for arg in args.children(&mut c) {
+                            match arg.kind() {
+                                "identifier" => {
+                                    out.push((
+                                        method_name.to_ascii_uppercase(),
+                                        self.text(arg).to_owned(),
+                                    ));
+                                    break;
+                                }
+                                "scoped_identifier" => {
+                                    let txt = self.text(arg);
+                                    let leaf = txt.rsplit("::").next().unwrap_or(txt);
+                                    out.push((method_name.to_ascii_uppercase(), leaf.to_owned()));
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.collect_axum_handlers(child, out);
+        }
+    }
+}
+
+fn parse_rust_route_attr(attr_text: &str) -> Option<(String, String)> {
+    let inner = attr_text
+        .trim()
+        .strip_prefix("#[")?
+        .strip_suffix(']')?
+        .trim();
+    let (head, rest) = inner.split_once('(')?;
+    let method_leaf = head.trim().rsplit("::").next().unwrap_or(head.trim());
+    if !matches!(
+        method_leaf,
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "route"
+    ) {
+        return None;
+    }
+    let quote_start = rest.find('"')?;
+    let after_open = &rest[quote_start + 1..];
+    let quote_end = after_open.find('"')?;
+    let path = &after_open[..quote_end];
+    if !path.starts_with('/') {
+        return None;
+    }
+    Some((method_leaf.to_ascii_uppercase(), path.to_owned()))
 }
 
 fn simple_type_name(raw: &str) -> String {
     let base = raw.split('<').next().unwrap_or(raw).trim();
     base.rsplit("::").next().unwrap_or(base).trim().to_owned()
+}
+
+fn unwrap_rust_type_name(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix('&') {
+            s = rest.trim();
+            if s.starts_with('\'') {
+                if let Some((_, after_lt)) = s.split_once(char::is_whitespace) {
+                    s = after_lt.trim();
+                }
+            }
+            if let Some(rest_mut) = s.strip_prefix("mut ") {
+                s = rest_mut.trim();
+            }
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("dyn ").or_else(|| s.strip_prefix("impl ")) {
+            s = rest.trim();
+            continue;
+        }
+        // Unwrap smart pointers / wrappers like `Arc<T>`, `Box<T>`, `Rc<T>`, `Mutex<T>`, `Option<T>`.
+        if let Some((outer, inner_with_close)) = s.split_once('<') {
+            let outer_leaf = outer.rsplit("::").next().unwrap_or(outer).trim();
+            if matches!(
+                outer_leaf,
+                "Arc" | "Rc" | "Box" | "Mutex" | "RwLock" | "RefCell" | "Option" | "Pin"
+            ) {
+                if let Some(inner) = inner_with_close.strip_suffix('>') {
+                    s = inner.trim();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    simple_type_name(s)
 }
 
 fn expand_use_tree(prefix: &str, expr: &str, out: &mut Vec<String>) {

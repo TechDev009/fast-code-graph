@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::cas::{
     fnv1a_64_lower, map_readonly, read_u16_le, read_u32_le, read_u64_le, IndexBacking,
 };
-use crate::ir::{Lang, ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
+use crate::ir::{
+    Lang, ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST, SYM_FLAG_TAURI_CMD,
+};
 use crate::resolve::WorkspaceResolver;
 use crate::FcgError;
 
@@ -19,6 +21,7 @@ const SYM_REC_LEN: usize = 44;
 const NAME_IDX_LEN: usize = 12;
 const EDGE_REC_LEN: usize = 12;
 const MAX_HEURISTIC_TARGETS: usize = 8;
+const MAX_IMPACT_VISITED: usize = 4_096;
 
 type ReexportTarget = (u32, Vec<(String, String)>, bool);
 type ReexportMap = HashMap<u32, Vec<ReexportTarget>>;
@@ -114,6 +117,36 @@ pub struct ImpactHit {
     pub is_test: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphExportNode {
+    pub id: u32,
+    pub name: String,
+    pub parent: Option<String>,
+    pub kind: String,
+    pub file: String,
+    pub line: u32,
+    pub signature: String,
+    pub degree: usize,
+    pub is_seed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphExportEdge {
+    pub source: u32,
+    pub target: u32,
+    pub kind: String,
+    pub confidence: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphExport {
+    pub total_files: usize,
+    pub total_symbols: usize,
+    pub total_edges: usize,
+    pub nodes: Vec<GraphExportNode>,
+    pub edges: Vec<GraphExportEdge>,
+}
+
 struct BuildSymbol {
     id: u32,
     file_id: u32,
@@ -162,6 +195,8 @@ impl CodeGraph {
         let mut local_to_global: Vec<Vec<u32>> = Vec::with_capacity(files.len());
         let mut file_exports: HashMap<(u32, String), u32> = HashMap::new();
         let mut global_by_name: HashMap<String, Vec<u32>> = HashMap::new();
+        let mut by_parent_name: HashMap<(String, String), Vec<u32>> = HashMap::new();
+        let mut tauri_commands: HashMap<String, Vec<u32>> = HashMap::new();
 
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = u32::try_from(fidx).unwrap_or(u32::MAX);
@@ -206,8 +241,48 @@ impl CodeGraph {
                     .entry(raw.name.clone())
                     .or_default()
                     .push(sym_id);
+                if let Some(parent) = &raw.parent {
+                    by_parent_name
+                        .entry((parent.clone(), raw.name.clone()))
+                        .or_default()
+                        .push(sym_id);
+                }
+                if (flags & SYM_FLAG_TAURI_CMD) != 0 {
+                    tauri_commands
+                        .entry(raw.name.clone())
+                        .or_default()
+                        .push(sym_id);
+                }
             }
             local_to_global.push(local_map);
+        }
+
+        // Index trait/interface -> concrete implementor type names for static polymorphic dispatch.
+        let mut implementors_by_base: HashMap<String, Vec<String>> = HashMap::new();
+        for (fidx, (_, pf)) in parsed_files.iter().enumerate() {
+            for tref in &pf.type_refs {
+                if let Some((impl_ty, trait_ty)) = tref.target_name.split_once("::") {
+                    if !impl_ty.is_empty() && !trait_ty.is_empty() {
+                        implementors_by_base
+                            .entry(trait_ty.to_owned())
+                            .or_default()
+                            .push(impl_ty.to_owned());
+                    }
+                } else if let Some(src_idx) = tref.source_sym_idx {
+                    if let Some(&global_id) = local_to_global[fidx].get(src_idx as usize) {
+                        let impl_name = symbols[global_id as usize].name.clone();
+                        implementors_by_base
+                            .entry(tref.target_name.clone())
+                            .or_default()
+                            .push(impl_name);
+                    }
+                }
+            }
+        }
+
+        for list in implementors_by_base.values_mut() {
+            list.sort_unstable();
+            list.dedup();
         }
 
         // Resolve barrel re-exports (depth <= 8) so callers land directly on defining symbols.
@@ -335,6 +410,48 @@ impl CodeGraph {
                     }
                 }
 
+                if call.receiver.as_deref() == Some("__tauri__") {
+                    if let Some(targets) = tauri_commands.get(&call.callee) {
+                        for &target_sym in targets {
+                            if target_sym != caller_sym {
+                                raw_edges.push((
+                                    caller_sym,
+                                    PackedEdge {
+                                        target: target_sym,
+                                        line: call.line,
+                                        kind: edge_kind,
+                                        confidence: CONF_RESOLVED,
+                                        flags: edge_flags,
+                                    },
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                // tauri-specta typed commands: `commands.getSystemMetrics()` -> `#[tauri::command] fn get_system_metrics`
+                if call.receiver.as_deref() == Some("commands") {
+                    let snake = camel_to_snake(&call.callee);
+                    if let Some(targets) = tauri_commands.get(&snake) {
+                        for &target_sym in targets {
+                            if target_sym != caller_sym {
+                                raw_edges.push((
+                                    caller_sym,
+                                    PackedEdge {
+                                        target: target_sym,
+                                        line: call.line,
+                                        kind: edge_kind,
+                                        confidence: CONF_RESOLVED,
+                                        flags: edge_flags,
+                                    },
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                }
+
                 if let Some(recv) = &call.receiver {
                     if let Some(&ns_fid) = namespace_bindings.get(recv) {
                         if let Some(target_sym) = resolve_exported_symbol(
@@ -354,6 +471,61 @@ impl CodeGraph {
                                     flags: edge_flags,
                                 },
                             ));
+                            continue;
+                        }
+                    }
+
+                    // Tier 1b: Type-aware parent-scoped method dispatch (`svc.run()` where `svc: BillingService`)
+                    if let Some(targets) = by_parent_name.get(&(recv.clone(), call.callee.clone()))
+                    {
+                        for &target_sym in targets {
+                            if target_sym != caller_sym {
+                                raw_edges.push((
+                                    caller_sym,
+                                    PackedEdge {
+                                        target: target_sym,
+                                        line: call.line,
+                                        kind: edge_kind,
+                                        confidence: CONF_RESOLVED,
+                                        flags: edge_flags,
+                                    },
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Tier 1c: Interface / trait polymorphic dispatch (`runner.run()` -> concrete implementors)
+                    if let Some(impl_types) = implementors_by_base.get(recv) {
+                        let mut resolved_impls: Vec<u32> = Vec::new();
+                        for impl_ty in impl_types {
+                            if let Some(targets) =
+                                by_parent_name.get(&(impl_ty.clone(), call.callee.clone()))
+                            {
+                                for &target_sym in targets {
+                                    if target_sym != caller_sym
+                                        && !resolved_impls.contains(&target_sym)
+                                    {
+                                        resolved_impls.push(target_sym);
+                                    }
+                                }
+                            }
+                        }
+                        if !resolved_impls.is_empty()
+                            && resolved_impls.len() <= MAX_HEURISTIC_TARGETS
+                        {
+                            for target_sym in resolved_impls {
+                                raw_edges.push((
+                                    caller_sym,
+                                    PackedEdge {
+                                        target: target_sym,
+                                        line: call.line,
+                                        kind: edge_kind,
+                                        confidence: CONF_RESOLVED,
+                                        flags: edge_flags,
+                                    },
+                                ));
+                            }
                             continue;
                         }
                     }
@@ -666,7 +838,7 @@ impl CodeGraph {
                         hidden_tests += 1;
                         continue;
                     }
-                    if !visited.insert(edge.target) {
+                    if visited.len() >= MAX_IMPACT_VISITED || !visited.insert(edge.target) {
                         continue;
                     }
                     let conf_w = match edge.confidence {
@@ -705,6 +877,119 @@ impl CodeGraph {
         (hits, hidden_tests)
     }
 
+    /// Exports a bounded subgraph for visual exploration (`fcg ui`).
+    /// When `seed_ids` is non-empty, runs a bidirectional BFS up to `max_hops`.
+    /// Otherwise selects the top `max_nodes` highest-degree symbols in the repository.
+    pub fn export_subgraph(&self, seed_ids: &[u32], max_hops: u8, max_nodes: usize) -> GraphExport {
+        let cap = max_nodes.clamp(10, 1_000);
+        let seed_set: HashSet<u32> = seed_ids.iter().copied().collect();
+        let mut selected: Vec<u32> = Vec::new();
+        let mut selected_set: HashSet<u32> = HashSet::new();
+
+        if !seed_ids.is_empty() {
+            let mut queue: VecDeque<(u32, u8)> = VecDeque::new();
+            for &sid in seed_ids {
+                if selected.len() >= cap {
+                    break;
+                }
+                if selected_set.insert(sid) {
+                    selected.push(sid);
+                    queue.push_back((sid, 0));
+                }
+            }
+            while let Some((cur, hop)) = queue.pop_front() {
+                if hop >= max_hops || selected.len() >= cap {
+                    continue;
+                }
+                for use_rev in [true, false] {
+                    let (start, end) = self.edge_range(cur, use_rev);
+                    for edge_idx in start..end {
+                        if selected.len() >= cap {
+                            break;
+                        }
+                        if let Some(edge) = self.read_edge(edge_idx, use_rev) {
+                            if selected_set.insert(edge.target) {
+                                selected.push(edge.target);
+                                queue.push_back((edge.target, hop + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let mut ranked: Vec<(usize, u32)> = Vec::new();
+            for sym in self.symbols_iter() {
+                if sym.kind == SymbolKind::File {
+                    continue;
+                }
+                let (fs, fe) = self.edge_range(sym.id, false);
+                let (rs, re) = self.edge_range(sym.id, true);
+                let deg = fe.saturating_sub(fs) + re.saturating_sub(rs);
+                if deg > 0 {
+                    ranked.push((deg, sym.id));
+                }
+            }
+            ranked.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, id) in ranked.into_iter().take(cap) {
+                if selected_set.insert(id) {
+                    selected.push(id);
+                }
+            }
+            // Fallback for tiny repos with zero edges: include top symbols anyway.
+            if selected.is_empty() {
+                for sym in self.symbols_iter().take(cap) {
+                    if selected_set.insert(sym.id) {
+                        selected.push(sym.id);
+                    }
+                }
+            }
+        }
+
+        let mut nodes = Vec::with_capacity(selected.len());
+        let mut edges = Vec::new();
+
+        for &id in &selected {
+            let Some(sym) = self.symbol(id) else {
+                continue;
+            };
+            let (fs, fe) = self.edge_range(id, false);
+            let (rs, re) = self.edge_range(id, true);
+            let degree = fe.saturating_sub(fs) + re.saturating_sub(rs);
+            nodes.push(GraphExportNode {
+                id: sym.id,
+                name: sym.name.to_owned(),
+                parent: sym.parent.map(str::to_owned),
+                kind: sym.kind.as_str().to_owned(),
+                file: self.file_path(sym.file_id).unwrap_or_default().to_owned(),
+                line: sym.line_start,
+                signature: sym.signature.to_owned(),
+                degree,
+                is_seed: seed_set.contains(&sym.id),
+            });
+
+            for edge_idx in fs..fe {
+                if let Some(edge) = self.read_edge(edge_idx, false) {
+                    if selected_set.contains(&edge.target) && edge.target != id {
+                        edges.push(GraphExportEdge {
+                            source: id,
+                            target: edge.target,
+                            kind: edge.kind.as_str().to_owned(),
+                            confidence: edge.confidence,
+                        });
+                    }
+                }
+            }
+        }
+
+        GraphExport {
+            total_files: self.file_count(),
+            total_symbols: self.symbol_count(),
+            total_edges: self.edge_count(),
+            nodes,
+            edges,
+        }
+    }
+
     pub fn save_atomic(&self, path: &Path) -> Result<(), FcgError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -716,7 +1001,10 @@ impl CodeGraph {
             w.write_all(&self.backing)?;
             w.flush()?;
         }
-        fs::rename(&tmp_path, path)?;
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -1077,4 +1365,19 @@ fn build_csr(
         offsets.push(u32::try_from(flat.len()).unwrap_or(u32::MAX));
     }
     (offsets, flat)
+}
+
+fn camel_to_snake(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }

@@ -2,6 +2,21 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.2.0] - 2026-12-14
+
+### Added
+- Zero-copy `mmap` indexes (`graph.csr`, `trigram.idx`, `bm25.idx`) for sub-millisecond cold queries and minimal RSS footprint.
+- Identifier-splitting BM25 full-text/conceptual search (`bm25.rs`) and symbol-level `slice()` with MCP session deduplication.
+- Cross-boundary call graph bridges: HTTP routes (Express, Axum, FastAPI, Next.js, Go, Django, Rails, Spring, Laravel), Tauri `invoke` / Specta / events, GraphQL, gRPC, tRPC, and NestJS decorators.
+- Static receiver type tracking & polymorphic dispatch resolution to eliminate false-positive edge collisions.
+- New CLI commands: `fcg doctor`, `fcg ui` (interactive HTML graph export), `fcg update` (Homebrew/GitHub self-update check), `fcg install` (14 AI coding agents including Claude, Cursor, Windsurf, Gemini, Codex, Copilot, OpenCode, Zed, Cline, Roo, Continue, Kiro, Amp), and `fcg bench`.
+- VS Code extension (`editors/vscode`) with MCP server definition provider and workspace commands.
+- `.fcgignore` negation support, enclosing Git root / `.fcg.toml` override detection, and `install.ps1` for Windows.
+- Live file-watcher refresh in `fcg mcp` (`notify`).
+
+### Fixed
+- TOCTOU hardening in `slice()` and `cas.rs`, plus bounded deserialization and corrupt/truncated `mmap` auto-recovery.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

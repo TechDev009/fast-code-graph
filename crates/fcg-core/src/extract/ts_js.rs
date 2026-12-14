@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use tree_sitter::{Language, Node, Parser};
 
 use crate::ir::{
@@ -24,14 +26,87 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
     let mut ctx = ExtractCtx {
         src: bytes,
         parsed: &mut parsed,
+        class_route_prefix: None,
+        var_types: HashMap::new(),
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
     parsed
 }
 
+/// Emits a `SymbolKind::Route` for Next.js App Router API/page route files
+/// (`app/**/route.{ts,tsx,js,mjs}` or `src/app/**/route.{ts,tsx,js,mjs}`)
+/// and wires it to exported HTTP method handlers (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).
+pub fn attach_nextjs_app_route(rel_path: &str, parsed: &mut ParsedFile) {
+    let norm = rel_path.trim_start_matches("./");
+    let after_app = if let Some(rest) = norm.strip_prefix("src/app/") {
+        rest
+    } else if let Some(rest) = norm.strip_prefix("app/") {
+        rest
+    } else {
+        return;
+    };
+    let Some(dir_part) = after_app
+        .strip_suffix("/route.ts")
+        .or_else(|| after_app.strip_suffix("/route.tsx"))
+        .or_else(|| after_app.strip_suffix("/route.js"))
+        .or_else(|| after_app.strip_suffix("/route.mjs"))
+    else {
+        return;
+    };
+
+    let mut clean_segments: Vec<&str> = Vec::new();
+    for seg in dir_part.split('/') {
+        if seg.is_empty() || (seg.starts_with('(') && seg.ends_with(')')) {
+            continue;
+        }
+        clean_segments.push(seg);
+    }
+    let route_path = format!("/{}", clean_segments.join("/"));
+
+    let mut http_handlers: Vec<(String, u32)> = Vec::new();
+    for sym in &parsed.symbols {
+        if (sym.flags & SYM_FLAG_EXPORTED) != 0
+            && matches!(
+                sym.name.as_str(),
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+            )
+        {
+            http_handlers.push((sym.name.clone(), sym.line_start));
+        }
+    }
+    if http_handlers.is_empty() {
+        return;
+    }
+    let methods: Vec<&str> = http_handlers.iter().map(|(m, _)| m.as_str()).collect();
+    let line = http_handlers[0].1;
+    let route_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+    parsed.symbols.push(RawSymbol {
+        name: route_path.clone(),
+        parent: None,
+        kind: SymbolKind::Route,
+        line_start: line,
+        line_end: line,
+        signature: compact_signature(
+            &format!("NEXT_ROUTE {route_path} ({})", methods.join(", ")),
+            150,
+        ),
+        flags: SYM_FLAG_EXPORTED,
+    });
+    for (handler, hline) in http_handlers {
+        parsed.calls.push(RawCall {
+            caller_sym_idx: Some(route_idx),
+            receiver: None,
+            callee: handler,
+            line: hline,
+        });
+    }
+}
+
 struct ExtractCtx<'a> {
     src: &'a [u8],
     parsed: &'a mut ParsedFile,
+    class_route_prefix: Option<String>,
+    var_types: HashMap<String, String>,
 }
 
 impl<'a> ExtractCtx<'a> {
@@ -80,7 +155,14 @@ impl<'a> ExtractCtx<'a> {
                         self.sig_before_body(node),
                         inherited_flags,
                     );
+                    let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    self.record_ts_param_types(node);
                     self.walk_children(node, Some(sym_idx), Some(&name), inherited_flags);
+                    if let Some(prev) = saved_types {
+                        self.var_types = prev;
+                    } else {
+                        self.var_types.clear();
+                    }
                     return;
                 }
             }
@@ -96,7 +178,10 @@ impl<'a> ExtractCtx<'a> {
                         inherited_flags,
                     );
                     self.extract_class_heritage(node, sym_idx);
+                    let prev_prefix = self.class_route_prefix.take();
+                    self.class_route_prefix = self.extract_nestjs_controller_prefix(node);
                     self.walk_children(node, Some(sym_idx), Some(&name), inherited_flags);
+                    self.class_route_prefix = prev_prefix;
                     return;
                 }
             }
@@ -104,14 +189,27 @@ impl<'a> ExtractCtx<'a> {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let name = self.text(name_node).to_owned();
                     let sym_idx = self.push_symbol(
-                        name,
+                        name.clone(),
                         parent_name.map(str::to_owned),
                         SymbolKind::Method,
                         node,
                         self.sig_before_body(node),
                         inherited_flags,
                     );
+                    self.maybe_record_nestjs_method_route(node, &name);
+                    let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    self.record_ts_param_types(node);
                     self.walk_children(node, Some(sym_idx), parent_name, inherited_flags);
+                    if let Some(prev) = saved_types {
+                        self.var_types = prev;
+                    } else {
+                        self.var_types.clear();
+                    }
+                    return;
+                }
+            }
+            "pair" => {
+                if self.handle_object_pair(node, enclosing_sym, parent_name, inherited_flags) {
                     return;
                 }
             }
@@ -164,14 +262,24 @@ impl<'a> ExtractCtx<'a> {
                 return;
             }
             "call_expression" | "new_expression" => {
-                self.handle_call(node, enclosing_sym);
+                let route_enclosing = self.handle_call(node, enclosing_sym, parent_name);
                 // Detect test runner blocks like describe/it/test and propagate SYM_FLAG_IS_TEST.
                 let next_flags = if self.is_test_call(node) {
                     inherited_flags | SYM_FLAG_IS_TEST
                 } else {
                     inherited_flags
                 };
-                self.walk_children(node, enclosing_sym, parent_name, next_flags);
+                if let Some(route_idx) = route_enclosing {
+                    // Walk receiver/function with original enclosing_sym, and inline handler args with route_idx.
+                    if let Some(func) = node.child_by_field_name("function") {
+                        self.walk_node(func, enclosing_sym, parent_name, next_flags);
+                    }
+                    if let Some(args) = node.child_by_field_name("arguments") {
+                        self.walk_node(args, Some(route_idx), parent_name, next_flags);
+                    }
+                } else {
+                    self.walk_children(node, enclosing_sym, parent_name, next_flags);
+                }
                 return;
             }
             _ => {}
@@ -369,6 +477,22 @@ impl<'a> ExtractCtx<'a> {
             }
             let name = self.text(name_node).to_owned();
             let value = child.child_by_field_name("value");
+            // Track static type from annotation (`const svc: BillingService = ...`) or `new BillingService(...)`.
+            if let Some(ty_ann) = child.child_by_field_name("type") {
+                let ty = extract_ts_type_name(self.text(ty_ann));
+                if !ty.is_empty() {
+                    self.var_types.insert(name.clone(), ty);
+                }
+            } else if let Some(v) = value {
+                if v.kind() == "new_expression" {
+                    if let Some(ctor) = v.child_by_field_name("constructor") {
+                        let ty = extract_ts_type_name(self.text(ctor));
+                        if !ty.is_empty() {
+                            self.var_types.insert(name.clone(), ty);
+                        }
+                    }
+                }
+            }
             let is_fn = value.is_some_and(|v| {
                 matches!(
                     v.kind(),
@@ -393,7 +517,18 @@ impl<'a> ExtractCtx<'a> {
                     inherited_flags,
                 );
                 if let Some(v) = value {
-                    self.walk_node(v, Some(sym_idx), Some(&name), inherited_flags);
+                    if is_fn {
+                        let saved = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                        self.record_ts_param_types(v);
+                        self.walk_node(v, Some(sym_idx), Some(&name), inherited_flags);
+                        if let Some(prev) = saved {
+                            self.var_types = prev;
+                        } else {
+                            self.var_types.clear();
+                        }
+                    } else {
+                        self.walk_node(v, Some(sym_idx), Some(&name), inherited_flags);
+                    }
                 }
             } else if let Some(v) = value {
                 self.walk_node(v, enclosing_sym, parent_name, inherited_flags);
@@ -401,16 +536,45 @@ impl<'a> ExtractCtx<'a> {
         }
     }
 
-    fn handle_call(&mut self, node: Node<'_>, enclosing_sym: Option<u32>) {
+    fn record_ts_param_types(&mut self, fn_node: Node<'_>) {
+        let Some(params) = fn_node.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut cursor = params.walk();
+        for child in params.children(&mut cursor) {
+            if !matches!(child.kind(), "required_parameter" | "optional_parameter") {
+                continue;
+            }
+            let Some(pat) = child.child_by_field_name("pattern") else {
+                continue;
+            };
+            let Some(ty_ann) = child.child_by_field_name("type") else {
+                continue;
+            };
+            if pat.kind() == "identifier" {
+                let var = self.text(pat).to_owned();
+                let ty = extract_ts_type_name(self.text(ty_ann));
+                if !ty.is_empty() {
+                    self.var_types.insert(var, ty);
+                }
+            }
+        }
+    }
+
+    fn handle_call(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+    ) -> Option<u32> {
         let func_node = if node.kind() == "new_expression" {
             node.child_by_field_name("constructor")
         } else {
             node.child_by_field_name("function")
         };
-        let Some(func) = func_node else {
-            return;
-        };
+        let func = func_node?;
         let line = Self::line_start(node);
+        let mut route_enclosing: Option<u32> = None;
         match func.kind() {
             "identifier" => {
                 let callee = self.text(func).to_owned();
@@ -424,7 +588,27 @@ impl<'a> ExtractCtx<'a> {
                             is_type_only: false,
                         });
                     }
-                    return;
+                    return None;
+                }
+                if matches!(callee.as_str(), "invoke" | "invokeWithTimeout") {
+                    if let Some(cmd) = self.first_string_arg(node) {
+                        if is_ident_name(&cmd) {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: enclosing_sym,
+                                receiver: Some("__tauri__".to_owned()),
+                                callee: cmd,
+                                line,
+                            });
+                        }
+                    }
+                } else if matches!(callee.as_str(), "emit" | "emitTo" | "listen" | "once") {
+                    self.maybe_record_tauri_event(node, callee.as_str(), enclosing_sym, line);
+                } else if callee == "defineAgentCapability" {
+                    route_enclosing = self.maybe_record_nifra_capability(node, line);
+                } else if callee == "live" {
+                    self.maybe_record_nifra_live(node, parent_name, line);
+                } else if callee == "publish" {
+                    self.maybe_record_nifra_publish(node, enclosing_sym, line);
                 }
                 self.parsed.calls.push(RawCall {
                     caller_sym_idx: enclosing_sym,
@@ -435,14 +619,68 @@ impl<'a> ExtractCtx<'a> {
             }
             "member_expression" => {
                 let receiver = func.child_by_field_name("object").and_then(|o| {
-                    (o.kind() == "identifier" || o.kind() == "this")
-                        .then(|| self.text(o).to_owned())
+                    if o.kind() == "this" {
+                        parent_name
+                            .map(str::to_owned)
+                            .or_else(|| Some("this".to_owned()))
+                    } else if o.kind() == "identifier" {
+                        let raw = self.text(o);
+                        Some(
+                            self.var_types
+                                .get(raw)
+                                .cloned()
+                                .unwrap_or_else(|| raw.to_owned()),
+                        )
+                    } else {
+                        None
+                    }
                 });
                 if let Some(prop) = func.child_by_field_name("property") {
+                    let prop_name = self.text(prop);
+                    if prop_name == "invoke" {
+                        if let Some(cmd) = self.first_string_arg(node) {
+                            if is_ident_name(&cmd) {
+                                self.parsed.calls.push(RawCall {
+                                    caller_sym_idx: enclosing_sym,
+                                    receiver: Some("__tauri__".to_owned()),
+                                    callee: cmd,
+                                    line,
+                                });
+                            }
+                        }
+                    } else if matches!(prop_name, "emit" | "emitTo" | "listen" | "once") {
+                        self.maybe_record_tauri_event(node, prop_name, enclosing_sym, line);
+                    } else if prop_name == "publish" {
+                        self.maybe_record_nifra_publish(node, enclosing_sym, line);
+                    }
+                    if node.kind() == "call_expression" && is_http_route_method(prop_name) {
+                        if let Some(ridx) = self.maybe_record_http_route(node, prop_name, line) {
+                            route_enclosing = Some(ridx);
+                        } else if matches!(
+                            prop_name,
+                            "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+                        ) {
+                            // Nifra typed client call: e.g. `api.users({ id: "42" }).get()`
+                            self.maybe_record_nifra_client_call(func, enclosing_sym, line);
+                        }
+                    }
+                    if node.kind() == "call_expression"
+                        && matches!(
+                            prop_name,
+                            "useQuery"
+                                | "useMutation"
+                                | "useSuspenseQuery"
+                                | "useInfiniteQuery"
+                                | "mutate"
+                                | "query"
+                        )
+                    {
+                        self.maybe_record_trpc_client_call(func, enclosing_sym, line);
+                    }
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
                         receiver,
-                        callee: self.text(prop).to_owned(),
+                        callee: prop_name.to_owned(),
                         line,
                     });
                 }
@@ -483,6 +721,702 @@ impl<'a> ExtractCtx<'a> {
                 }
             }
         }
+        route_enclosing
+    }
+
+    fn maybe_record_tauri_event(
+        &mut self,
+        call_node: Node<'_>,
+        method: &str,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        let Some(ev) = self.first_string_arg(call_node) else {
+            return;
+        };
+        if !is_ident_name(&ev) {
+            return;
+        }
+        let event_sym = format!("tauri:event:{ev}");
+        if matches!(method, "listen" | "once") {
+            let route_idx = self.push_symbol(
+                event_sym,
+                None,
+                SymbolKind::Route,
+                call_node,
+                compact_signature(&format!("TAURI_EVENT {ev}"), 150),
+                SYM_FLAG_EXPORTED,
+            );
+            if let Some(args) = call_node.child_by_field_name("arguments") {
+                let mut cursor = args.walk();
+                for arg in args.children(&mut cursor) {
+                    if arg.kind() == "identifier" {
+                        let name = self.text(arg);
+                        if !matches!(name, "undefined" | "null" | "true" | "false") {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: Some(route_idx),
+                                receiver: None,
+                                callee: name.to_owned(),
+                                line,
+                            });
+                        }
+                    }
+                }
+            }
+        } else {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver: None,
+                callee: event_sym,
+                line,
+            });
+        }
+    }
+
+    fn maybe_record_http_route(
+        &mut self,
+        call_node: Node<'_>,
+        method: &str,
+        line: u32,
+    ) -> Option<u32> {
+        let args = call_node.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        let mut route_path: Option<String> = None;
+        let mut handlers: Vec<(Option<String>, String)> = Vec::new();
+        for arg in args.children(&mut cursor) {
+            if route_path.is_none() {
+                if arg.kind() == "string" {
+                    let s = unquote(self.text(arg));
+                    if s.starts_with('/') {
+                        route_path = Some(s.to_owned());
+                    } else {
+                        return None;
+                    }
+                }
+                continue;
+            }
+            match arg.kind() {
+                "identifier" => {
+                    let name = self.text(arg);
+                    if !matches!(name, "undefined" | "null" | "true" | "false") {
+                        handlers.push((None, name.to_owned()));
+                    }
+                }
+                "member_expression" => {
+                    if let Some(prop) = arg.child_by_field_name("property") {
+                        let recv = arg.child_by_field_name("object").and_then(|o| {
+                            (o.kind() == "identifier").then(|| self.text(o).to_owned())
+                        });
+                        handlers.push((recv, self.text(prop).to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let route_path = route_path?;
+        let method_upper = method.to_ascii_uppercase();
+        let sig = if handlers.is_empty() {
+            format!("{method_upper} {route_path}")
+        } else {
+            let names: Vec<&str> = handlers.iter().map(|(_, h)| h.as_str()).collect();
+            compact_signature(
+                &format!("{method_upper} {route_path} -> {}", names.join(", ")),
+                150,
+            )
+        };
+        let route_sym_idx = self.push_symbol(
+            route_path,
+            None,
+            SymbolKind::Route,
+            call_node,
+            sig,
+            SYM_FLAG_EXPORTED,
+        );
+        for (recv, handler) in handlers {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_sym_idx),
+                receiver: recv,
+                callee: handler,
+                line,
+            });
+        }
+        Some(route_sym_idx)
+    }
+
+    // -------------------------------------------------------------------------
+    // NestJS decorators (@Controller + @Get/@Post/@Put/@Patch/@Delete/@All)
+    // -------------------------------------------------------------------------
+
+    fn collect_decorators<'n>(&self, node: Node<'n>, check_export_parent: bool) -> Vec<Node<'n>> {
+        let mut out = Vec::new();
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() == "decorator" {
+                out.push(child);
+            }
+        }
+        let mut prev = node.prev_named_sibling();
+        while let Some(sib) = prev {
+            if sib.kind() == "decorator" {
+                out.push(sib);
+                prev = sib.prev_named_sibling();
+            } else {
+                break;
+            }
+        }
+        if check_export_parent {
+            if let Some(parent) = node.parent() {
+                if parent.kind() == "export_statement" {
+                    let mut pcur = parent.walk();
+                    for child in parent.children(&mut pcur) {
+                        if child.kind() == "decorator" {
+                            out.push(child);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn parse_decorator(&self, dec: Node<'_>) -> Option<(String, Option<String>)> {
+        let mut cursor = dec.walk();
+        for child in dec.children(&mut cursor) {
+            match child.kind() {
+                "call_expression" => {
+                    let func = child.child_by_field_name("function")?;
+                    let name = self.text(func).trim().to_owned();
+                    let arg = self.first_string_arg(child);
+                    return Some((name, arg));
+                }
+                "identifier" => {
+                    return Some((self.text(child).trim().to_owned(), None));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn extract_nestjs_controller_prefix(&self, class_node: Node<'_>) -> Option<String> {
+        for dec in self.collect_decorators(class_node, true) {
+            if let Some((name, arg)) = self.parse_decorator(dec) {
+                if name == "Controller" {
+                    return Some(arg.unwrap_or_default());
+                }
+            }
+        }
+        None
+    }
+
+    fn maybe_record_nestjs_method_route(&mut self, method_node: Node<'_>, method_name: &str) {
+        let decorators = self.collect_decorators(method_node, false);
+        if decorators.is_empty() {
+            return;
+        }
+        let prefix = self.class_route_prefix.clone().unwrap_or_default();
+        let line = Self::line_start(method_node);
+        for dec in decorators {
+            let Some((dec_name, arg)) = self.parse_decorator(dec) else {
+                continue;
+            };
+            if !matches!(
+                dec_name.as_str(),
+                "Get" | "Post" | "Put" | "Patch" | "Delete" | "Head" | "Options" | "All"
+            ) {
+                continue;
+            }
+            let sub = arg.as_deref().unwrap_or("");
+            let full_path = join_route_path(&prefix, sub);
+            let method_upper = dec_name.to_ascii_uppercase();
+            let route_idx = self.push_symbol(
+                full_path.clone(),
+                None,
+                SymbolKind::Route,
+                method_node,
+                compact_signature(
+                    &format!("NEST_{method_upper} {full_path} -> {method_name}"),
+                    150,
+                ),
+                SYM_FLAG_EXPORTED,
+            );
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_idx),
+                receiver: None,
+                callee: method_name.to_owned(),
+                line,
+            });
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // GraphQL TS/JS Resolvers & tRPC Router Procedures (object literal pairs)
+    // -------------------------------------------------------------------------
+
+    fn handle_object_pair(
+        &mut self,
+        pair: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) -> bool {
+        let Some(key_node) = pair.child_by_field_name("key") else {
+            return false;
+        };
+        let Some(val_node) = pair.child_by_field_name("value") else {
+            return false;
+        };
+        let key = unquote(self.text(key_node));
+
+        // 1. GraphQL resolver maps: `Query: { user: getUser, ... }`
+        if matches!(key, "Query" | "Mutation" | "Subscription") && val_node.kind() == "object" {
+            self.extract_graphql_resolver_map(key, val_node, parent_name, inherited_flags);
+            return true;
+        }
+
+        // 2. tRPC router procedures: `getUser: publicProcedure.input(...).query(findUser)`
+        if is_ident_name(key) && val_node.kind() == "call_expression" {
+            if let Some(trpc_kind) = self.detect_trpc_procedure(val_node) {
+                let route_name = format!("trpc:{key}");
+                let line = Self::line_start(pair);
+                let route_idx = self.push_symbol(
+                    route_name,
+                    None,
+                    SymbolKind::Route,
+                    pair,
+                    compact_signature(
+                        &format!("TRPC_{} {key}", trpc_kind.to_ascii_uppercase()),
+                        150,
+                    ),
+                    SYM_FLAG_EXPORTED,
+                );
+                if let Some(args) = val_node.child_by_field_name("arguments") {
+                    let mut acur = args.walk();
+                    for arg in args.children(&mut acur) {
+                        match arg.kind() {
+                            "identifier" => {
+                                let name = self.text(arg);
+                                if !matches!(name, "undefined" | "null" | "true" | "false") {
+                                    self.parsed.calls.push(RawCall {
+                                        caller_sym_idx: Some(route_idx),
+                                        receiver: None,
+                                        callee: name.to_owned(),
+                                        line,
+                                    });
+                                }
+                            }
+                            "member_expression" => {
+                                if let Some(prop) = arg.child_by_field_name("property") {
+                                    let recv = arg.child_by_field_name("object").and_then(|o| {
+                                        (o.kind() == "identifier").then(|| self.text(o).to_owned())
+                                    });
+                                    self.parsed.calls.push(RawCall {
+                                        caller_sym_idx: Some(route_idx),
+                                        receiver: recv,
+                                        callee: self.text(prop).to_owned(),
+                                        line,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                self.walk_node(val_node, Some(route_idx), parent_name, inherited_flags);
+                let _ = enclosing_sym;
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn extract_graphql_resolver_map(
+        &mut self,
+        op_type: &str,
+        obj_node: Node<'_>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        let mut cursor = obj_node.walk();
+        for child in obj_node.children(&mut cursor) {
+            match child.kind() {
+                "pair" => {
+                    let Some(k) = child.child_by_field_name("key") else {
+                        continue;
+                    };
+                    let Some(v) = child.child_by_field_name("value") else {
+                        continue;
+                    };
+                    let field = unquote(self.text(k));
+                    if !is_ident_name(field) {
+                        continue;
+                    }
+                    let line = Self::line_start(child);
+                    let route_idx = self.push_symbol(
+                        format!("gql:{op_type}.{field}"),
+                        None,
+                        SymbolKind::Route,
+                        child,
+                        compact_signature(&format!("GQL_RESOLVER {op_type}.{field}"), 150),
+                        SYM_FLAG_EXPORTED,
+                    );
+                    match v.kind() {
+                        "identifier" => {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: Some(route_idx),
+                                receiver: None,
+                                callee: self.text(v).to_owned(),
+                                line,
+                            });
+                        }
+                        "member_expression" => {
+                            if let Some(prop) = v.child_by_field_name("property") {
+                                let recv = v.child_by_field_name("object").and_then(|o| {
+                                    (o.kind() == "identifier").then(|| self.text(o).to_owned())
+                                });
+                                self.parsed.calls.push(RawCall {
+                                    caller_sym_idx: Some(route_idx),
+                                    receiver: recv,
+                                    callee: self.text(prop).to_owned(),
+                                    line,
+                                });
+                            }
+                        }
+                        _ => {
+                            self.walk_node(v, Some(route_idx), parent_name, inherited_flags);
+                        }
+                    }
+                }
+                "method_definition" => {
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        let field = self.text(name_node).to_owned();
+                        if is_ident_name(&field) {
+                            let route_idx = self.push_symbol(
+                                format!("gql:{op_type}.{field}"),
+                                None,
+                                SymbolKind::Route,
+                                child,
+                                compact_signature(&format!("GQL_RESOLVER {op_type}.{field}"), 150),
+                                SYM_FLAG_EXPORTED,
+                            );
+                            self.walk_children(
+                                child,
+                                Some(route_idx),
+                                parent_name,
+                                inherited_flags,
+                            );
+                        }
+                    }
+                }
+                "shorthand_property_identifier" => {
+                    let field = self.text(child);
+                    if is_ident_name(field) {
+                        let line = Self::line_start(child);
+                        let route_idx = self.push_symbol(
+                            format!("gql:{op_type}.{field}"),
+                            None,
+                            SymbolKind::Route,
+                            child,
+                            compact_signature(&format!("GQL_RESOLVER {op_type}.{field}"), 150),
+                            SYM_FLAG_EXPORTED,
+                        );
+                        self.parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: field.to_owned(),
+                            line,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn detect_trpc_procedure(&self, call_node: Node<'_>) -> Option<&'static str> {
+        let func = call_node.child_by_field_name("function")?;
+        if func.kind() != "member_expression" {
+            return None;
+        }
+        let prop = self.text(func.child_by_field_name("property")?);
+        let kind = match prop {
+            "query" => "query",
+            "mutation" => "mutation",
+            "subscription" => "subscription",
+            _ => return None,
+        };
+        let chain_text = self.text(func.child_by_field_name("object")?);
+        if chain_text.contains("Procedure") || chain_text.contains(".procedure") {
+            Some(kind)
+        } else {
+            None
+        }
+    }
+
+    fn maybe_record_trpc_client_call(
+        &mut self,
+        member_func: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        let Some(obj) = member_func.child_by_field_name("object") else {
+            return;
+        };
+        if obj.kind() != "member_expression" {
+            return;
+        }
+        let Some(proc_prop) = obj.child_by_field_name("property") else {
+            return;
+        };
+        let proc_name = self.text(proc_prop);
+        if !is_ident_name(proc_name) {
+            return;
+        }
+        let mut root = obj;
+        while root.kind() == "member_expression" {
+            let Some(next) = root.child_by_field_name("object") else {
+                break;
+            };
+            root = next;
+        }
+        let root_name = self.text(root).to_ascii_lowercase();
+        if matches!(root_name.as_str(), "trpc" | "trpcclient" | "api" | "utils")
+            || root_name.ends_with("trpc")
+        {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver: None,
+                callee: format!("trpc:{proc_name}"),
+                line,
+            });
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Nifra Framework Bridges
+    //   1. Typed client: `api.users({ id: "42" }).get()` -> `"/users/:id"`
+    //   2. Agent capabilities: `defineAgentCapability({ name, execute, ... })`
+    //   3. Live refresh: `live("key")` <-> `publish("key")`
+    // -------------------------------------------------------------------------
+
+    fn maybe_record_nifra_client_call(
+        &mut self,
+        member_func: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        let Some(mut cur) = member_func.child_by_field_name("object") else {
+            return;
+        };
+        let mut segments: Vec<String> = Vec::new();
+        let mut root_ident: Option<String> = None;
+
+        for _ in 0..16 {
+            match cur.kind() {
+                "member_expression" => {
+                    if let Some(prop) = cur.child_by_field_name("property") {
+                        segments.push(self.text(prop).to_owned());
+                    }
+                    if let Some(obj) = cur.child_by_field_name("object") {
+                        cur = obj;
+                    } else {
+                        break;
+                    }
+                }
+                "call_expression" => {
+                    let mut param_keys: Vec<String> = Vec::new();
+                    if let Some(args) = cur.child_by_field_name("arguments") {
+                        let mut acur = args.walk();
+                        for arg in args.children(&mut acur) {
+                            if arg.kind() == "object" {
+                                let mut ocur = arg.walk();
+                                for entry in arg.children(&mut ocur) {
+                                    match entry.kind() {
+                                        "pair" => {
+                                            if let Some(k) = entry.child_by_field_name("key") {
+                                                let key = unquote(self.text(k));
+                                                if is_ident_name(key) {
+                                                    param_keys.push(format!(":{key}"));
+                                                }
+                                            }
+                                        }
+                                        "shorthand_property_identifier" => {
+                                            let key = self.text(entry);
+                                            if is_ident_name(key) {
+                                                param_keys.push(format!(":{key}"));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    for pk in param_keys.into_iter().rev() {
+                        segments.push(pk);
+                    }
+                    let Some(callee) = cur.child_by_field_name("function") else {
+                        break;
+                    };
+                    if callee.kind() == "member_expression" {
+                        if let Some(prop) = callee.child_by_field_name("property") {
+                            segments.push(self.text(prop).to_owned());
+                        }
+                        if let Some(obj) = callee.child_by_field_name("object") {
+                            cur = obj;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                "identifier" => {
+                    root_ident = Some(self.text(cur).to_owned());
+                    break;
+                }
+                _ => break,
+            }
+        }
+
+        if segments.is_empty() {
+            return;
+        }
+        let Some(root) = root_ident else {
+            return;
+        };
+        let root_lower = root.to_ascii_lowercase();
+        if !matches!(root_lower.as_str(), "api" | "client")
+            && !root_lower.ends_with("api")
+            && !root_lower.ends_with("client")
+        {
+            return;
+        }
+        segments.reverse();
+        let route_path = format!("/{}", segments.join("/"));
+        self.parsed.calls.push(RawCall {
+            caller_sym_idx: enclosing_sym,
+            receiver: None,
+            callee: route_path,
+            line,
+        });
+    }
+
+    fn maybe_record_nifra_capability(&mut self, call_node: Node<'_>, line: u32) -> Option<u32> {
+        let args = call_node.child_by_field_name("arguments")?;
+        let mut acur = args.walk();
+        let obj = args.children(&mut acur).find(|c| c.kind() == "object")?;
+
+        let mut cap_name: Option<String> = None;
+        let mut handlers: Vec<(Option<String>, String)> = Vec::new();
+
+        let mut ocur = obj.walk();
+        for entry in obj.children(&mut ocur) {
+            if entry.kind() != "pair" {
+                continue;
+            }
+            let Some(k) = entry.child_by_field_name("key") else {
+                continue;
+            };
+            let Some(v) = entry.child_by_field_name("value") else {
+                continue;
+            };
+            let key = unquote(self.text(k));
+            if key == "name" && v.kind() == "string" {
+                let s = unquote(self.text(v));
+                if !s.is_empty() {
+                    cap_name = Some(s.to_owned());
+                }
+            } else if matches!(key, "execute" | "predict" | "reconcile") {
+                match v.kind() {
+                    "identifier" => {
+                        handlers.push((None, self.text(v).to_owned()));
+                    }
+                    "member_expression" => {
+                        if let Some(prop) = v.child_by_field_name("property") {
+                            let recv = v.child_by_field_name("object").and_then(|o| {
+                                (o.kind() == "identifier").then(|| self.text(o).to_owned())
+                            });
+                            handlers.push((recv, self.text(prop).to_owned()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let name = cap_name?;
+        let cap_sym = format!("nifra:cap:{name}");
+        let route_idx = self.push_symbol(
+            cap_sym,
+            None,
+            SymbolKind::Route,
+            call_node,
+            compact_signature(&format!("NIFRA_CAPABILITY {name}"), 150),
+            SYM_FLAG_EXPORTED,
+        );
+        for (recv, handler) in handlers {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_idx),
+                receiver: recv,
+                callee: handler,
+                line,
+            });
+        }
+        Some(route_idx)
+    }
+
+    fn maybe_record_nifra_live(
+        &mut self,
+        call_node: Node<'_>,
+        parent_name: Option<&str>,
+        line: u32,
+    ) {
+        let Some(key) = self.first_string_arg(call_node) else {
+            return;
+        };
+        if key.is_empty() {
+            return;
+        }
+        let live_sym = format!("nifra:live:{key}");
+        let route_idx = self.push_symbol(
+            live_sym,
+            None,
+            SymbolKind::Route,
+            call_node,
+            compact_signature(&format!("NIFRA_LIVE {key}"), 150),
+            SYM_FLAG_EXPORTED,
+        );
+        if let Some(loader) = parent_name {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_idx),
+                receiver: None,
+                callee: loader.to_owned(),
+                line,
+            });
+        }
+    }
+
+    fn maybe_record_nifra_publish(
+        &mut self,
+        call_node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        let Some(key) = self.first_string_arg(call_node) else {
+            return;
+        };
+        if key.is_empty() {
+            return;
+        }
+        self.parsed.calls.push(RawCall {
+            caller_sym_idx: enclosing_sym,
+            receiver: None,
+            callee: format!("nifra:live:{key}"),
+            line,
+        });
     }
 
     fn first_string_arg(&self, call_node: Node<'_>) -> Option<String> {
@@ -533,6 +1467,58 @@ impl<'a> ExtractCtx<'a> {
             }
         }
     }
+}
+
+fn extract_ts_type_name(raw: &str) -> String {
+    let s = raw.trim().trim_start_matches(':').trim();
+    let s = if let Some((outer, rest)) = s.split_once('<') {
+        let outer = outer.trim();
+        if matches!(outer, "Promise" | "Readonly" | "Partial" | "Required") {
+            rest.trim_end_matches('>').trim()
+        } else {
+            outer
+        }
+    } else {
+        s
+    };
+    let first = s
+        .split(['|', '&', '['])
+        .next()
+        .unwrap_or(s)
+        .trim()
+        .rsplit('.')
+        .next()
+        .unwrap_or(s)
+        .trim();
+    if first.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && is_ident_name(first) {
+        first.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+fn join_route_path(prefix: &str, sub: &str) -> String {
+    let p = prefix.trim().trim_matches('/');
+    let s = sub.trim().trim_matches('/');
+    match (p.is_empty(), s.is_empty()) {
+        (true, true) => "/".to_owned(),
+        (false, true) => format!("/{p}"),
+        (true, false) => format!("/{s}"),
+        (false, false) => format!("/{p}/{s}"),
+    }
+}
+
+fn is_ident_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+}
+
+fn is_http_route_method(name: &str) -> bool {
+    matches!(
+        name,
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all" | "use"
+    )
 }
 
 fn unquote(s: &str) -> &str {

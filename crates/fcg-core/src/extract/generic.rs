@@ -1,5 +1,6 @@
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawImport, RawSymbol, SymbolKind, SYM_FLAG_EXPORTED,
+    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawSymbol, SymbolKind,
+    SYM_FLAG_EXPORTED,
 };
 
 /// Lightweight, zero-panic universal fallback extractor for languages without a dedicated
@@ -10,6 +11,10 @@ pub fn extract_generic_code(bytes: &[u8]) -> ParsedFile {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return parsed;
     };
+
+    let mut active_gql_root: Option<&'static str> = None;
+    let mut active_proto_service: Option<String> = None;
+    let mut block_depth: i32 = 0;
 
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
@@ -23,6 +28,70 @@ pub fn extract_generic_code(bytes: &[u8]) -> ParsedFile {
             continue;
         }
         let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+
+        let opens = i32::try_from(trimmed.bytes().filter(|&b| b == b'{').count()).unwrap_or(0);
+        let closes = i32::try_from(trimmed.bytes().filter(|&b| b == b'}').count()).unwrap_or(0);
+
+        // Track GraphQL root operation blocks (`type Query {`, `type Mutation {`, `type Subscription {`)
+        if let Some(root_op) = detect_graphql_root_block(trimmed) {
+            active_gql_root = Some(root_op);
+            block_depth = opens.saturating_sub(closes);
+        } else if let Some(svc_name) = detect_proto_service_block(trimmed) {
+            active_proto_service = Some(svc_name);
+            block_depth = opens.saturating_sub(closes);
+        } else if active_gql_root.is_some() || active_proto_service.is_some() {
+            if let Some(op) = active_gql_root {
+                if block_depth == 1 {
+                    if let Some(field_name) = parse_graphql_field_name(trimmed) {
+                        let route_name = format!("gql:{op}.{field_name}");
+                        let route_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+                        parsed.symbols.push(RawSymbol {
+                            name: route_name,
+                            parent: Some(op.to_owned()),
+                            kind: SymbolKind::Route,
+                            line_start: line_no,
+                            line_end: line_no,
+                            signature: compact_signature(&format!("GQL {op}.{trimmed}"), 140),
+                            flags: SYM_FLAG_EXPORTED,
+                        });
+                        parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: field_name,
+                            line: line_no,
+                        });
+                    }
+                }
+            } else if let Some(ref svc) = active_proto_service {
+                if block_depth == 1 {
+                    if let Some(rpc_name) = parse_proto_rpc_name(trimmed) {
+                        let route_name = format!("grpc:{svc}.{rpc_name}");
+                        let route_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+                        parsed.symbols.push(RawSymbol {
+                            name: route_name,
+                            parent: Some(svc.clone()),
+                            kind: SymbolKind::Route,
+                            line_start: line_no,
+                            line_end: line_no,
+                            signature: compact_signature(&format!("GRPC {svc}.{trimmed}"), 140),
+                            flags: SYM_FLAG_EXPORTED,
+                        });
+                        parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: rpc_name,
+                            line: line_no,
+                        });
+                    }
+                }
+            }
+            block_depth = block_depth.saturating_add(opens.saturating_sub(closes));
+            if block_depth <= 0 {
+                active_gql_root = None;
+                active_proto_service = None;
+                block_depth = 0;
+            }
+        }
 
         if let Some(spec) = parse_generic_import(trimmed) {
             parsed.imports.push(RawImport {
@@ -49,6 +118,51 @@ pub fn extract_generic_code(bytes: &[u8]) -> ParsedFile {
     }
 
     parsed
+}
+
+fn detect_graphql_root_block(line: &str) -> Option<&'static str> {
+    let rest = line
+        .strip_prefix("extend type ")
+        .or_else(|| line.strip_prefix("type "))?;
+    let name = extract_ident(rest.trim_start());
+    if !line.contains('{') {
+        return None;
+    }
+    match name.as_str() {
+        "Query" => Some("Query"),
+        "Mutation" => Some("Mutation"),
+        "Subscription" => Some("Subscription"),
+        _ => None,
+    }
+}
+
+fn parse_graphql_field_name(line: &str) -> Option<String> {
+    if line.starts_with('}') || line.starts_with('"') || line.starts_with('@') {
+        return None;
+    }
+    if !line.contains(':') {
+        return None;
+    }
+    let name = extract_ident(line);
+    if name.is_empty() || !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(name)
+}
+
+fn detect_proto_service_block(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("service ")?;
+    if !line.contains('{') {
+        return None;
+    }
+    let name = extract_ident(rest.trim_start());
+    (!name.is_empty()).then_some(name)
+}
+
+fn parse_proto_rpc_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("rpc ")?;
+    let name = extract_ident(rest.trim_start());
+    (!name.is_empty()).then_some(name)
 }
 
 fn parse_generic_import(line: &str) -> Option<String> {

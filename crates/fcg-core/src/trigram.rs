@@ -202,7 +202,10 @@ impl TrigramIndex {
             w.write_all(&self.backing)?;
             w.flush()?;
         }
-        fs::rename(&tmp_path, path)?;
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(())
     }
 

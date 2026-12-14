@@ -11,10 +11,11 @@ pub mod trigram;
 pub mod walker;
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path};
 use std::process::Command;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -29,14 +30,15 @@ use crate::cas::{
 };
 use crate::config::{CompiledRules, FcgConfig};
 use crate::extract::extract_file;
-use crate::git_worktree::{read_git_head, resolve_storage_paths, StoragePaths};
-use crate::graph::{CodeGraph, ImpactDirection, ImpactHit, SymbolView};
+use crate::git_worktree::{detect_repo_root, read_git_head, resolve_storage_paths, StoragePaths};
+use crate::graph::{CodeGraph, GraphExport, ImpactDirection, ImpactHit, SymbolView};
 use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED};
 use crate::trigram::{extract_trigrams, TrigramIndex};
 use crate::walker::{is_likely_binary, walk_repository, WalkedFile};
 
 const MAX_SLICE_SPANS: usize = 16;
 const MAX_SLICE_LINES_PER_SPAN: u32 = 400;
+const MAX_TEXT_CANDIDATE_FILES: usize = 300;
 const FRESHNESS_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
@@ -84,6 +86,13 @@ pub struct IndexStatus {
     pub graph_csr_bytes: u64,
     pub trigram_idx_bytes: u64,
     pub bm25_idx_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CleanStats {
+    pub worktree_dir: String,
+    pub removed_files: usize,
+    pub removed_cas: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +149,7 @@ pub struct Engine {
     manifest: WorktreeManifest,
     cache: RwLock<Option<LoadedSnapshot>>,
     last_verified: RwLock<Option<(Instant, Option<String>)>>,
+    sync_lock: Mutex<()>,
 }
 
 enum ProcessOutcome {
@@ -157,10 +167,10 @@ enum ProcessOutcome {
 
 impl Engine {
     pub fn open(repo_root: impl AsRef<Path>) -> Result<Self, FcgError> {
-        let root = repo_root.as_ref();
-        let config = FcgConfig::load(root)?;
+        let root = detect_repo_root(repo_root.as_ref())?;
+        let config = FcgConfig::load(&root)?;
         let rules = config.compile_rules()?;
-        let paths = resolve_storage_paths(root, &config.worktree)?;
+        let paths = resolve_storage_paths(&root, &config.worktree)?;
         let cas = CasStore::open(&paths.cas_dir)?;
         let manifest = WorktreeManifest::open(&paths.manifest_path)?;
         Ok(Self {
@@ -171,6 +181,7 @@ impl Engine {
             manifest,
             cache: RwLock::new(None),
             last_verified: RwLock::new(None),
+            sync_lock: Mutex::new(()),
         })
     }
 
@@ -182,14 +193,23 @@ impl Engine {
         &self.paths
     }
 
+    /// Returns `true` if all three memory-mapped index files already exist on disk.
+    pub fn is_indexed(&self) -> bool {
+        self.paths.graph_csr_path.is_file()
+            && self.paths.trigram_idx_path.is_file()
+            && self.paths.bm25_idx_path.is_file()
+    }
+
     /// Ensures the worktree index (`graph.csr` + `trigram.idx` + `bm25.idx`) exists and reflects
     /// any modified/new/deleted files or git branch (`HEAD`) switches on disk.
     pub fn ensure_fresh(&self) -> Result<Option<SyncStats>, FcgError> {
-        if !self.paths.graph_csr_path.is_file()
-            || !self.paths.trigram_idx_path.is_file()
-            || !self.paths.bm25_idx_path.is_file()
-        {
-            return Ok(Some(self.sync()?));
+        if !self.is_indexed() {
+            let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // Double-check after acquiring lock so a concurrent cold background sync isn't repeated.
+            if !self.is_indexed() {
+                return Ok(Some(self.sync_locked()?));
+            }
+            return Ok(None);
         }
         let cur_head = read_git_head(&self.paths);
         if let Ok(guard) = self.last_verified.read() {
@@ -236,6 +256,11 @@ impl Engine {
     /// 3. Parse + extract trigrams ONLY for CAS misses
     /// 4. Atomically swap worktree `manifest.bin`, `graph.csr`, `trigram.idx`, and `bm25.idx`
     pub fn sync(&self) -> Result<SyncStats, FcgError> {
+        let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.sync_locked()
+    }
+
+    fn sync_locked(&self) -> Result<SyncStats, FcgError> {
         let start = Instant::now();
         let cur_head = read_git_head(&self.paths);
         let walk = walk_repository(&self.paths.repo_root, &self.config, &self.rules)?;
@@ -384,7 +409,9 @@ impl Engine {
             git_head: cur_head,
             entries: next_entries,
         };
-        self.manifest.save_atomic(&manifest_data)?;
+        if need_rebuild || !self.paths.manifest_path.is_file() {
+            self.manifest.save_atomic(&manifest_data)?;
+        }
 
         let indexed_non_binary: Vec<&(String, ManifestEntry)> = manifest_data
             .entries
@@ -540,7 +567,42 @@ impl Engine {
         let mut hits: Vec<FindHit> = Vec::new();
         let mut seen: HashSet<(String, u32)> = HashSet::new();
 
-        // 1. Symbol matches
+        // 0. O(log N) exact/case-insensitive symbol fast-path via sorted `name_index`.
+        // When an identifier or exact route symbol matches, skip the linear symbol scan and
+        // disk text reads (callers needing raw call-site lines can pass `kind=text` or `fcg_impact`).
+        if matches!(kind, FindKind::All | FindKind::Symbol) && !query.is_empty() {
+            for sym in graph.lookup_symbols_by_name_ci(query) {
+                let Some(path) = graph.file_path(sym.file_id) else {
+                    continue;
+                };
+                if let Some(pref) = path_prefix {
+                    if !path.starts_with(pref) {
+                        continue;
+                    }
+                }
+                let score = if sym.name == query { 1.0 } else { 0.98 };
+                if seen.insert((path.to_owned(), sym.line_start)) {
+                    hits.push(FindHit {
+                        score,
+                        kind: sym.kind.as_str().to_owned(),
+                        path: path.to_owned(),
+                        line: sym.line_start,
+                        label: sym.signature.to_owned(),
+                    });
+                }
+            }
+            if !hits.is_empty() && (is_identifier_like(query) || query.starts_with('/')) {
+                hits.sort_by(|a, b| {
+                    b.score
+                        .total_cmp(&a.score)
+                        .then_with(|| a.path.cmp(&b.path))
+                        .then_with(|| a.line.cmp(&b.line))
+                });
+                return Ok(hits);
+            }
+        }
+
+        // 1. Symbol prefix/substring matches (fallback when O(log N) exact lookup had no hits)
         if matches!(kind, FindKind::All | FindKind::Symbol) {
             for sym in graph.symbols_iter() {
                 if sym.kind == SymbolKind::File {
@@ -613,8 +675,9 @@ impl Engine {
                 None => (0..u32::try_from(graph.file_count()).unwrap_or(0)).collect(),
             };
             let mut text_hits_added = 0usize;
+            let mut files_scanned = 0usize;
             for fid in candidates {
-                if text_hits_added >= 80 {
+                if text_hits_added >= 80 || files_scanned >= MAX_TEXT_CANDIDATE_FILES {
                     break;
                 }
                 let Some(path) = graph.file_path(fid) else {
@@ -625,7 +688,12 @@ impl Engine {
                         continue;
                     }
                 }
-                let Ok(content) = fs::read_to_string(self.paths.repo_root.join(path)) else {
+                files_scanned += 1;
+                let Some(content) = read_confined_text(
+                    &self.paths.repo_root,
+                    path,
+                    self.config.index.max_file_size_bytes,
+                ) else {
                     continue;
                 };
                 for (idx, line) in content.lines().enumerate() {
@@ -829,6 +897,50 @@ impl Engine {
         Ok(graph.impact(&seeds, direction, hops.clamp(1, 4), include_tests))
     }
 
+    /// Exports a bounded visual subgraph (`fcg ui`) centered on an optional target symbol or file,
+    /// or the highest-degree symbols in the repository when `target` is `None`.
+    pub fn export_graph(
+        &self,
+        target: Option<&str>,
+        hops: u8,
+        max_nodes: usize,
+    ) -> Result<GraphExport, FcgError> {
+        let (graph, _, _) = self.load_snapshot()?;
+        let mut seeds: Vec<u32> = Vec::new();
+        if let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) {
+            let mut target_fid: Option<u32> = None;
+            for (fid, path) in graph.files_iter() {
+                if path == t {
+                    target_fid = Some(fid);
+                    if let Some(root) = graph.file_root_sym(fid) {
+                        seeds.push(root);
+                    }
+                    break;
+                }
+            }
+            if let Some(fid) = target_fid {
+                for sym in graph.symbols_iter() {
+                    if sym.file_id == fid {
+                        seeds.push(sym.id);
+                    }
+                }
+            } else {
+                let matches = graph.lookup_symbols_by_name_ci(t);
+                let exact: Vec<u32> = matches
+                    .iter()
+                    .filter(|s| s.name == t)
+                    .map(|s| s.id)
+                    .collect();
+                if !exact.is_empty() {
+                    seeds.extend(exact);
+                } else {
+                    seeds.extend(matches.iter().map(|s| s.id));
+                }
+            }
+        }
+        Ok(graph.export_subgraph(&seeds, hops.clamp(1, 4), max_nodes))
+    }
+
     pub fn format_impact(
         &self,
         target: &str,
@@ -942,17 +1054,14 @@ impl Engine {
 
         let mut out = Vec::with_capacity(resolved.len());
         for (raw_span, rel_path, start_req, end_req) in resolved {
-            if !is_safe_rel_path(&rel_path) || !indexed_files.contains(rel_path.as_str()) {
+            if !indexed_files.contains(rel_path.as_str()) {
                 continue;
             }
-            let abs = self.paths.repo_root.join(&rel_path);
-            let Ok(canon) = fs::canonicalize(&abs) else {
-                continue;
-            };
-            if !canon.starts_with(&self.paths.repo_root) {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(&canon) else {
+            let Some(text) = read_confined_text(
+                &self.paths.repo_root,
+                &rel_path,
+                self.config.index.max_file_size_bytes,
+            ) else {
                 continue;
             };
             let lines: Vec<&str> = text.lines().collect();
@@ -1033,6 +1142,38 @@ impl Engine {
             bm25_idx_bytes,
         })
     }
+
+    /// Removes cached index artifacts for this worktree (and optionally the shared CAS store).
+    pub fn clean(&self, include_cas: bool) -> Result<CleanStats, FcgError> {
+        let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut removed_files = 0usize;
+        for path in [
+            &self.paths.manifest_path,
+            &self.paths.graph_csr_path,
+            &self.paths.trigram_idx_path,
+            &self.paths.bm25_idx_path,
+        ] {
+            if path.is_file() && fs::remove_file(path).is_ok() {
+                removed_files += 1;
+            }
+        }
+        let mut removed_cas = false;
+        if include_cas && self.paths.cas_dir.is_dir() {
+            fs::remove_dir_all(&self.paths.cas_dir)?;
+            removed_cas = true;
+        }
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.last_verified.write() {
+            *guard = None;
+        }
+        Ok(CleanStats {
+            worktree_dir: self.paths.worktree_dir.to_string_lossy().into_owned(),
+            removed_files,
+            removed_cas,
+        })
+    }
 }
 
 fn file_stamp(path: &Path) -> (u64, u64) {
@@ -1045,6 +1186,12 @@ fn file_stamp(path: &Path) -> (u64, u64) {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     (mtime, meta.len())
+}
+
+fn is_identifier_like(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
 }
 
 fn is_safe_rel_path(rel: &str) -> bool {
@@ -1064,6 +1211,32 @@ fn is_safe_rel_path(rel: &str) -> bool {
         }
     }
     true
+}
+
+/// Reads a UTF-8 text file strictly confined inside `repo_root` with symlink-escape protection
+/// and a hard byte cap (`max_bytes`) so oversized files or FIFOs can never OOM the server.
+fn read_confined_text(repo_root: &Path, rel_path: &str, max_bytes: u64) -> Option<String> {
+    if !is_safe_rel_path(rel_path) {
+        return None;
+    }
+    let abs = repo_root.join(rel_path);
+    let canon = fs::canonicalize(&abs).ok()?;
+    if !canon.starts_with(repo_root) {
+        return None;
+    }
+    let file = File::open(&canon).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max_bytes {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {

@@ -226,7 +226,10 @@ impl WorktreeManifest {
             w.write_all(&encoded)?;
             w.flush()?;
         }
-        fs::rename(&tmp_path, &self.path)?;
+        if let Err(err) = fs::rename(&tmp_path, &self.path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(())
     }
 }

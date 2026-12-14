@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.90"
@@ -29,6 +29,7 @@ globset = "0.4"
 ignore = "0.4"
 memchr = "2.8"
 memmap2 = "0.9"
+notify = "8"
 postcard = { version = "1.1", features = ["use-std"] }
 rayon = "1.12"
 roaring = "0.12"

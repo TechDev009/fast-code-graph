@@ -19,14 +19,40 @@ pub struct StoragePaths {
     pub is_git_repo: bool,
 }
 
+/// Walks upward from `start` to find the repository root:
+/// 1. If `start` is a file, starts from its parent directory.
+/// 2. Stops at the nearest ancestor containing `.fcg.toml` (explicit project override)
+///    or `.git` (standard repo or linked `git worktree`).
+/// 3. Falls back to `start` itself for non-git directories.
+pub fn detect_repo_root(start: &Path) -> Result<PathBuf, FcgError> {
+    let canonical = fs::canonicalize(start)?;
+    let search_dir = if canonical.is_file() {
+        canonical.parent().unwrap_or(&canonical).to_path_buf()
+    } else {
+        canonical
+    };
+
+    for ancestor in search_dir.ancestors() {
+        if ancestor.join(".fcg.toml").is_file() {
+            return Ok(ancestor.to_path_buf());
+        }
+        let dot_git = ancestor.join(".git");
+        if dot_git.is_dir() || dot_git.is_file() {
+            return Ok(ancestor.to_path_buf());
+        }
+    }
+
+    Ok(search_dir)
+}
+
 /// Resolves the shared lock-free CAS directory (`<git-common-dir>/fcg/cas/`) and
 /// per-worktree state directory (`<git-common-dir>/fcg/worktrees/<worktree-id>/`).
-/// Supports standard git repos, linked `git worktree` checkouts, and non-git directories.
+/// Supports standard git repos, linked `git worktree` checkouts, subdirectories, and non-git directories.
 pub fn resolve_storage_paths(
     repo_root: &Path,
     cfg: &WorktreeConfig,
 ) -> Result<StoragePaths, FcgError> {
-    let canonical_root = fs::canonicalize(repo_root)?;
+    let canonical_root = detect_repo_root(repo_root)?;
     let worktree_id = compute_worktree_id(&canonical_root);
 
     let (git_dir, git_common) = find_git_dirs(&canonical_root)?;
@@ -135,4 +161,34 @@ fn parse_gitdir_line(content: &str) -> Option<&str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_enclosing_git_root_and_fcg_toml_override() {
+        let base = std::env::temp_dir().join(format!(
+            "fcg_root_detect_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let repo = base.join("mono");
+        let pkg_a = repo.join("packages/a/src");
+        let pkg_b = repo.join("packages/b/src");
+        fs::create_dir_all(repo.join(".git")).expect("create .git");
+        fs::create_dir_all(&pkg_a).expect("create pkg_a");
+        fs::create_dir_all(&pkg_b).expect("create pkg_b");
+        fs::write(repo.join("packages/b/.fcg.toml"), "[mcp]\n").expect("write .fcg.toml");
+
+        let canon_repo = fs::canonicalize(&repo).expect("canon repo");
+        let canon_pkg_b = fs::canonicalize(repo.join("packages/b")).expect("canon pkg_b");
+
+        assert_eq!(detect_repo_root(&pkg_a).expect("detect pkg_a"), canon_repo);
+        assert_eq!(detect_repo_root(&pkg_b).expect("detect pkg_b"), canon_pkg_b);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

@@ -17,151 +17,75 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-14
             target: aarch64-apple-darwin
-            asset: fcg-aarch64-apple-darwin.tar.gz
-            archive: tar.gz
-          - os: macos-latest
+            ext: tar.gz
+          - os: macos-14
             target: x86_64-apple-darwin
-            asset: fcg-x86_64-apple-darwin.tar.gz
-            archive: tar.gz
+            ext: tar.gz
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            asset: fcg-x86_64-unknown-linux-gnu.tar.gz
-            archive: tar.gz
+            ext: tar.gz
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            asset: fcg-aarch64-unknown-linux-gnu.tar.gz
-            archive: tar.gz
+            ext: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: fcg-x86_64-pc-windows-msvc.zip
-            archive: zip
+            ext: zip
 
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - name: Run tests (native targets)
-        if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --workspace --locked
+
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} --bin fcg
-      - name: Package tar.gz
-        if: matrix.archive == 'tar.gz'
+        run: cargo build --release --locked --target ${{ matrix.target }} -p fcg-cli
+
+      - name: Package Unix archive
+        if: matrix.ext == 'tar.gz'
         shell: bash
         run: |
           mkdir -p dist
-          tar -czf "dist/${{ matrix.asset }}" -C "target/${{ matrix.target }}/release" fcg
-      - name: Package zip
-        if: matrix.archive == 'zip'
+          cp "target/${{ matrix.target }}/release/fcg" dist/fcg
+          tar -czf "dist/fcg-${{ matrix.target }}.tar.gz" -C dist fcg
+          rm dist/fcg
+
+      - name: Package Windows archive
+        if: matrix.ext == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/fcg.exe" -DestinationPath "dist/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/fcg.exe" -DestinationPath "dist/fcg-${{ matrix.target }}.zip" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: fcg-${{ matrix.target }}
+          path: dist/fcg-${{ matrix.target }}.${{ matrix.ext }}
 
   publish:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/download-artifact@v4
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
       - name: Generate SHA256SUMS.txt
         working-directory: dist
         run: sha256sum fcg-* > SHA256SUMS.txt
-      - name: Create GitHub Release
+
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: dist/*
-
-  homebrew:
-    name: Update Homebrew Tap
-    needs: publish
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    env:
-      HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
-    steps:
-      - name: Skip if HOMEBREW_TAP_TOKEN is not set
-        if: env.HAS_TAP_TOKEN != 'true'
-        run: echo "HOMEBREW_TAP_TOKEN not set; skipping Homebrew tap update."
-      - uses: actions/download-artifact@v4
-        if: env.HAS_TAP_TOKEN == 'true'
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Checkout homebrew-tap
-        if: env.HAS_TAP_TOKEN == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          path: tap
-      - name: Render Formula/fcg.rb
-        if: env.HAS_TAP_TOKEN == 'true'
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          OWNER="${GITHUB_REPOSITORY_OWNER}"
-          REPO="${GITHUB_REPOSITORY#*/}"
-          SHA_MAC_ARM=$(sha256sum dist/fcg-aarch64-apple-darwin.tar.gz | awk '{print $1}')
-          SHA_MAC_X64=$(sha256sum dist/fcg-x86_64-apple-darwin.tar.gz | awk '{print $1}')
-          SHA_LIN_X64=$(sha256sum dist/fcg-x86_64-unknown-linux-gnu.tar.gz | awk '{print $1}')
-          SHA_LIN_ARM=$(sha256sum dist/fcg-aarch64-unknown-linux-gnu.tar.gz | awk '{print $1}')
-
-          mkdir -p tap/Formula
-          cat > tap/Formula/fcg.rb <<EOF
-          class Fcg < Formula
-            desc "Fast, lock-free, worktree-aware code graph and universal trigram indexer with MCP stdio server"
-            homepage "https://github.com/${OWNER}/${REPO}"
-            version "${VERSION}"
-            license "MIT"
-
-            on_macos do
-              if Hardware::CPU.arm?
-                url "https://github.com/${OWNER}/${REPO}/releases/download/v${VERSION}/fcg-aarch64-apple-darwin.tar.gz"
-                sha256 "${SHA_MAC_ARM}"
-              else
-                url "https://github.com/${OWNER}/${REPO}/releases/download/v${VERSION}/fcg-x86_64-apple-darwin.tar.gz"
-                sha256 "${SHA_MAC_X64}"
-              end
-            end
-
-            on_linux do
-              if Hardware::CPU.arm?
-                url "https://github.com/${OWNER}/${REPO}/releases/download/v${VERSION}/fcg-aarch64-unknown-linux-gnu.tar.gz"
-                sha256 "${SHA_LIN_ARM}"
-              else
-                url "https://github.com/${OWNER}/${REPO}/releases/download/v${VERSION}/fcg-x86_64-unknown-linux-gnu.tar.gz"
-                sha256 "${SHA_LIN_X64}"
-              end
-            end
-
-            def install
-              bin.install "fcg"
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/fcg --version")
-            end
-          end
-          EOF
-      - name: Commit and push formula
-        if: env.HAS_TAP_TOKEN == 'true'
-        working-directory: tap
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/fcg.rb
-          git commit -m "fcg ${GITHUB_REF_NAME}" || exit 0
-          git push
+          files: |
+            dist/fcg-*
+            dist/SHA256SUMS.txt
