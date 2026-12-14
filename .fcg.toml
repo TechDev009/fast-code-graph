@@ -1,0 +1,64 @@
+# fast-code-graph (fcg) configuration
+# Place this file at the repository root to customize indexing, exclusions, and MCP token budgets.
+
+[index]
+# Maximum individual file size in bytes (default: 2 MiB). Larger files are skipped.
+max_file_size_bytes = 2097152
+# Honor .gitignore, .git/info/exclude, and global gitignore rules.
+respect_gitignore = true
+# Skip dotfiles and dot-directories (e.g. .git, .cache) unless matched by [include].force_include.
+skip_hidden = true
+# Follow filesystem symlinks when walking the repository.
+follow_symlinks = false
+
+[exclude]
+# Paths excluded from BOTH trigram full-text indexing and AST parsing.
+global_exclude = [
+  "**/.git/**",
+  "**/node_modules/**",
+  "**/target/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/.next/**",
+  "**/.turbo/**",
+  "**/.code-review-graph/**",
+  "**/.fcg/**",
+  "**/coverage/**",
+  "**/*.min.js",
+  "**/*.min.css",
+  "**/*.map",
+]
+
+# Paths still eligible for trigram search (if not in global_exclude), but skipped by Tree-sitter AST parsing.
+ast_exclude = [
+  "**/bun.lock",
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/yarn.lock",
+  "**/Cargo.lock",
+  "**/test/fixtures/**",
+  "**/__snapshots__/**",
+]
+
+[include]
+# Opt-in globs that override .gitignore and skip_hidden (e.g., generated route types or local agent docs).
+force_include = [
+  ".github/workflows/*.yml",
+  ".github/workflows/*.yaml",
+  ".mcp.json",
+]
+
+[worktree]
+# Share Content-Addressed Storage (cas.redb) under <git-common-dir>/fcg/ across all linked git worktrees.
+shared_cas = true
+# Optional custom directory for the shared CAS store (leave empty to auto-resolve <git-common-dir>/fcg).
+cas_dir_override = ""
+
+[mcp]
+# Default hard token budgets enforced by MCP tool responses (estimated at ~3.8 bytes/token).
+default_find_tokens = 600
+default_outline_tokens = 800
+default_impact_tokens = 1000
+default_slice_tokens = 1200
+# Exclude TESTED_BY edges and test-only callers from fcg_impact unless explicitly requested.
+include_tests_by_default = false

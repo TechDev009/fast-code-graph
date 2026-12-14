@@ -1,0 +1,263 @@
+use serde::{Deserialize, Serialize};
+
+pub const SYM_FLAG_EXPORTED: u8 = 1 << 0;
+pub const SYM_FLAG_IS_TEST: u8 = 1 << 1;
+pub const SYM_FLAG_DEFAULT_EXPORT: u8 = 1 << 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Lang {
+    TypeScript = 0,
+    Tsx = 1,
+    JavaScript = 2,
+    Rust = 3,
+    Svelte = 4,
+    Vue = 5,
+    Markdown = 6,
+    Json = 7,
+    Toml = 8,
+    Yaml = 9,
+    Text = 10,
+    Python = 11,
+    Go = 12,
+    Java = 13,
+    C = 14,
+    Cpp = 15,
+    CSharp = 16,
+    Ruby = 17,
+    Php = 18,
+    Bash = 19,
+    GenericCode = 20,
+}
+
+impl Lang {
+    pub fn from_rel_path(rel_path: &str) -> Self {
+        let lower = rel_path.to_ascii_lowercase();
+        if lower.ends_with(".tsx") {
+            Self::Tsx
+        } else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") {
+            Self::TypeScript
+        } else if lower.ends_with(".js")
+            || lower.ends_with(".jsx")
+            || lower.ends_with(".mjs")
+            || lower.ends_with(".cjs")
+        {
+            Self::JavaScript
+        } else if lower.ends_with(".rs") {
+            Self::Rust
+        } else if lower.ends_with(".py") || lower.ends_with(".pyi") {
+            Self::Python
+        } else if lower.ends_with(".go") {
+            Self::Go
+        } else if lower.ends_with(".java") {
+            Self::Java
+        } else if lower.ends_with(".c") || lower.ends_with(".h") {
+            Self::C
+        } else if lower.ends_with(".cc")
+            || lower.ends_with(".cpp")
+            || lower.ends_with(".cxx")
+            || lower.ends_with(".hpp")
+            || lower.ends_with(".hh")
+            || lower.ends_with(".hxx")
+        {
+            Self::Cpp
+        } else if lower.ends_with(".cs") {
+            Self::CSharp
+        } else if lower.ends_with(".rb") || lower.ends_with(".rake") {
+            Self::Ruby
+        } else if lower.ends_with(".php") || lower.ends_with(".phtml") {
+            Self::Php
+        } else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") {
+            Self::Bash
+        } else if lower.ends_with(".svelte") {
+            Self::Svelte
+        } else if lower.ends_with(".vue") {
+            Self::Vue
+        } else if lower.ends_with(".md") || lower.ends_with(".mdx") {
+            Self::Markdown
+        } else if lower.ends_with(".json") || lower.ends_with(".jsonc") {
+            Self::Json
+        } else if lower.ends_with(".toml") {
+            Self::Toml
+        } else if lower.ends_with(".yml") || lower.ends_with(".yaml") {
+            Self::Yaml
+        } else if is_generic_code_ext(&lower) {
+            Self::GenericCode
+        } else {
+            Self::Text
+        }
+    }
+
+    pub fn is_test_path(rel_path: &str) -> bool {
+        let lower = rel_path.to_ascii_lowercase();
+        let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+        lower.contains("/test/")
+            || lower.contains("/tests/")
+            || lower.contains("/__tests__/")
+            || lower.contains("/spec/")
+            || lower.starts_with("test/")
+            || lower.starts_with("tests/")
+            || lower.starts_with("spec/")
+            || file_name.starts_with("test_")
+            || file_name.ends_with("_test.py")
+            || file_name.ends_with("_test.go")
+            || file_name.ends_with("_test.rb")
+            || file_name.ends_with("_spec.rb")
+            || file_name.ends_with("_test.c")
+            || file_name.ends_with("_test.cpp")
+            || file_name.ends_with("test.java")
+            || file_name.ends_with("tests.java")
+            || file_name.ends_with("test.cs")
+            || file_name.ends_with("tests.cs")
+            || file_name.ends_with("test.php")
+            || file_name.ends_with(".test.ts")
+            || file_name.ends_with(".test.tsx")
+            || file_name.ends_with(".test.js")
+            || file_name.ends_with(".spec.ts")
+            || file_name.ends_with(".spec.tsx")
+            || file_name.ends_with(".spec.js")
+    }
+}
+
+fn is_generic_code_ext(lower: &str) -> bool {
+    const EXTS: &[&str] = &[
+        ".swift", ".kt", ".kts", ".dart", ".zig", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl",
+        ".pm", ".r", ".sql", ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf",
+        ".hcl", ".proto", ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
+    ];
+    EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SymbolKind {
+    File = 0,
+    Function = 1,
+    Method = 2,
+    Class = 3,
+    Struct = 4,
+    Enum = 5,
+    Trait = 6,
+    Interface = 7,
+    TypeAlias = 8,
+    Const = 9,
+    Module = 10,
+    Heading = 11,
+    ConfigKey = 12,
+}
+
+impl SymbolKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Function => "fn",
+            Self::Method => "method",
+            Self::Class => "class",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Trait => "trait",
+            Self::Interface => "iface",
+            Self::TypeAlias => "type",
+            Self::Const => "const",
+            Self::Module => "mod",
+            Self::Heading => "heading",
+            Self::ConfigKey => "key",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawSymbol {
+    pub name: String,
+    pub parent: Option<String>,
+    pub kind: SymbolKind,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub signature: String,
+    pub flags: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawImport {
+    pub specifier: String,
+    /// Imported symbol names: `(local_name, exported_name)`. Empty for side-effect or namespace imports.
+    pub names: Vec<(String, String)>,
+    pub namespace: Option<String>,
+    pub line: u32,
+    pub is_type_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawReexport {
+    pub specifier: String,
+    /// `(exported_name, original_name)`; empty when `is_wildcard == true` (`export * from`).
+    pub names: Vec<(String, String)>,
+    pub is_wildcard: bool,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawCall {
+    /// Index into `ParsedFile.symbols` for the enclosing symbol, or `None` for top-level.
+    pub caller_sym_idx: Option<u32>,
+    pub receiver: Option<String>,
+    pub callee: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RawTypeRef {
+    pub source_sym_idx: Option<u32>,
+    pub target_name: String,
+    pub is_implements: bool,
+    pub line: u32,
+}
+
+/// Path-independent per-file IR stored in shared CAS keyed by `blake3(file_bytes)`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedFile {
+    pub lang: Lang,
+    pub line_count: u32,
+    pub symbols: Vec<RawSymbol>,
+    pub imports: Vec<RawImport>,
+    pub reexports: Vec<RawReexport>,
+    pub calls: Vec<RawCall>,
+    pub type_refs: Vec<RawTypeRef>,
+}
+
+impl ParsedFile {
+    pub fn empty(lang: Lang, bytes: &[u8]) -> Self {
+        let line_count =
+            u32::try_from(memchr::memchr_iter(b'\n', bytes).count() + 1).unwrap_or(u32::MAX);
+        Self {
+            lang,
+            line_count,
+            symbols: Vec::new(),
+            imports: Vec::new(),
+            reexports: Vec::new(),
+            calls: Vec::new(),
+            type_refs: Vec::new(),
+        }
+    }
+}
+
+/// Collapses internal whitespace into single spaces and truncates to `max_chars` cleanly.
+pub fn compact_signature(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars));
+    let mut prev_ws = false;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws && !out.is_empty() {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+        if out.len() >= max_chars {
+            break;
+        }
+    }
+    out.trim_end().to_owned()
+}

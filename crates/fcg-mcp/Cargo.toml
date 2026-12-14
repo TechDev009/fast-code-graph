@@ -1,0 +1,20 @@
+[package]
+name = "fcg-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Native pure-Rust MCP stdio server for fast-code-graph."
+
+[dependencies]
+fcg-core = { version = "0.1.0", path = "../fcg-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

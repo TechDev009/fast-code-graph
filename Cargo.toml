@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/fcg-core",
+  "crates/fcg-mcp",
+  "crates/fcg-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.90"
+repository = "https://github.com/TechDev009/fast-code-graph"
+homepage = "https://github.com/TechDev009/fast-code-graph"
+readme = "README.md"
+keywords = ["code-graph", "tree-sitter", "mcp", "trigram", "worktree"]
+categories = ["command-line-utilities", "development-tools"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+
+[workspace.dependencies]
+blake3 = "1.8"
+clap = { version = "4.6", features = ["derive"] }
+globset = "0.4"
+ignore = "0.4"
+memchr = "2.8"
+postcard = { version = "1.1", features = ["use-std"] }
+rayon = "1.12"
+roaring = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.27"
+thiserror = "2.0"
+toml = "1.1"
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-cpp = "0.23"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-php = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-ruby = "0.23"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = "symbols"
