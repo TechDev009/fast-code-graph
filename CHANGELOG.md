@@ -2,6 +2,18 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.2.1] - 2026-12-14
+
+### Added
+- **Single-call Context Bundle mode**: `bundle: true` on `fcg_impact` (MCP) and `--bundle` on `fcg impact` (CLI) return the target symbol's sliced definition body (with MCP session deduplication) alongside its ranked callers/callees in one call without adding a 6th MCP tool.
+- **End-to-end gRPC stub bridging**: Links `.proto` `service`/`rpc` definitions directly to Rust Tonic, Go `grpc-go`, and TypeScript `@grpc/grpc-js` client & server stubs via canonical `grpc:<Service>.<Method>` routes.
+- **Framework DI container graphs**: Tracks NestJS/Angular (`@Injectable`, `@Inject`, constructor DI, `this.<field>.method()`) and Spring Boot (`@Autowired`, `@Inject`, `@Resource`, `final` beans) dependency injection edges and field-typed method dispatch.
+- **Visual README & multi-repo/agent benchmarks**: Added custom SVG hero, workflow comparison, and benchmark charts (`docs/assets/`), plus reproducible multi-repo (`bench/multi_repo.py`) and Gemini CLI / dry-run evaluation suites (`bench/agent_eval.py`).
+
+### Fixed
+- Cross-boundary `SymbolKind::Route` calls now fan out globally across all matching route endpoints across files/languages instead of short-circuiting to same-file route symbols.
+- `fcg update --method auto` now checks whether `TechDev009/tap/fcg` is actually installed via Homebrew before choosing `brew` over `cargo`.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

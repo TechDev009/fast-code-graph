@@ -279,7 +279,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fcg-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "fcg-core",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "fcg-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "globset",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "fcg-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fcg-core",
  "notify",
