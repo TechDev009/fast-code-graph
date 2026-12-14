@@ -26,6 +26,7 @@ fn linked_worktree_reuses_shared_cas_at_100_percent() {
     git(&main_repo, &["init", "-b", "main"]);
     git(&main_repo, &["config", "user.email", "test@fcg.local"]);
     git(&main_repo, &["config", "user.name", "FCG Test"]);
+    git(&main_repo, &["config", "core.autocrlf", "false"]);
 
     fs::create_dir_all(main_repo.join("src")).expect("mkdir src");
     fs::write(
@@ -94,6 +95,7 @@ fn multi_agent_concurrent_worktrees_on_different_branches_stay_isolated() {
     git(&main_repo, &["init", "-b", "main"]);
     git(&main_repo, &["config", "user.email", "test@fcg.local"]);
     git(&main_repo, &["config", "user.name", "FCG Test"]);
+    git(&main_repo, &["config", "core.autocrlf", "false"]);
 
     fs::create_dir_all(main_repo.join("src")).expect("mkdir src");
     fs::write(
