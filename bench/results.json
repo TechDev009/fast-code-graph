@@ -1,0 +1,50 @@
+{
+  "installed_tools": {
+    "fcg": "/Users/a2/Desktop/apps/fast code graph/target/release/fcg",
+    "code-review-graph": null,
+    "leangraph": null,
+    "codegraph": null,
+    "cgc": null,
+    "canopy": null,
+    "narsil-mcp": null,
+    "serena": null,
+    "graphify": null,
+    "rg": null,
+    "ffmpeg": null
+  },
+  "bench_stdout": "=== fcg benchmark: /Users/a2/Desktop/apps/nifra ===\nsync (pass 1): 792 ms | files=4690 symbols=45874 edges=232344 trigrams=102973\nsync (warm):   111 ms | unchanged_stat=4690\ndisk total:    64.92 MB (cas=37.00 MB, graph=10.93 MB, trigram=14.53 MB, bm25=2.08 MB)\nfind(withToolMeta):   7.53 ms | hits=3 | output=101 tok\nimpact(withToolMeta): 0.17 ms | hits=10 (tests_hidden=14) | output=422 tok",
+  "disk_mb": {
+    "fcg_total": 64.92,
+    "fcg_cas": 37.0,
+    "fcg_graph": 10.93,
+    "fcg_trigram": 14.53,
+    "fcg_bm25": 2.08,
+    "crg_sqlite": 721.9
+  },
+  "cold_cli_ms_median": {
+    "find_symbol": 77.72,
+    "impact_symbol": 73.29,
+    "outline_file": 77.76,
+    "slice_by_symbol": 74.98,
+    "find_bm25_multiword": 90.59,
+    "find_nonexistent": 76.11
+  },
+  "mcp_ms": {
+    "spawn_to_initialize": 4.36,
+    "tools_list": 0.1,
+    "find_cold": 74.43,
+    "find_warm": 3.17,
+    "impact_warm": 0.19,
+    "outline_warm": 3.01,
+    "slice_symbol_warm": 0.52,
+    "bm25_warm": 13.76
+  },
+  "tokens": {
+    "mcp_tool_schema_total_5_tools": 740,
+    "find_withToolMeta": 96,
+    "impact_withToolMeta": 401,
+    "outline_sys_rs": 16,
+    "raw_sys_rs": 0,
+    "slice_withToolMeta_symbol": 315
+  }
+}
