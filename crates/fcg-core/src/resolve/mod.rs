@@ -419,15 +419,19 @@ impl WorkspaceResolver {
         None
     }
 
-    fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<u32> {
+    fn rust_search_dir(from_file: &str) -> PathBuf {
         let p = Path::new(from_file);
         let dir = p.parent().unwrap_or_else(|| Path::new(""));
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        let search_dir = if matches!(stem, "lib" | "main" | "mod") {
+        if matches!(stem, "lib" | "main" | "mod") {
             dir.to_path_buf()
         } else {
             dir.join(stem)
-        };
+        }
+    }
+
+    fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<u32> {
+        let search_dir = Self::rust_search_dir(from_file);
         let file_cand = normalize_joined_path(&search_dir, &format!("{mod_name}.rs"));
         if let Some(id) = self.file_id(&file_cand) {
             return Some(id);
@@ -455,14 +459,7 @@ impl WorkspaceResolver {
             if let Some(next_id) = self.resolve_rust_child_mod(&cur_file, seg) {
                 last_id = Some(next_id);
                 // Advance cur_file to the matched child module.
-                let p = Path::new(&cur_file);
-                let dir = p.parent().unwrap_or_else(|| Path::new(""));
-                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                let search_dir = if matches!(stem, "lib" | "main" | "mod") {
-                    dir.to_path_buf()
-                } else {
-                    dir.join(stem)
-                };
+                let search_dir = Self::rust_search_dir(&cur_file);
                 let c1 = normalize_joined_path(&search_dir, &format!("{seg}.rs"));
                 if self.file_id(&c1) == Some(next_id) {
                     cur_file = c1;

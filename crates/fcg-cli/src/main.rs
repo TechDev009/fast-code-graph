@@ -627,6 +627,7 @@ fn run_status(path: &Path, as_json: bool) -> Result<(), FcgError> {
     Ok(())
 }
 
+// 1:1 mapping from CLI explore subcommand flags.
 #[allow(clippy::too_many_arguments)]
 fn run_explore(
     path: &Path,
@@ -787,6 +788,7 @@ fn run_slice(
     Ok(())
 }
 
+// 1:1 mapping from CLI trace subcommand flags.
 #[allow(clippy::too_many_arguments)]
 fn run_trace(
     path: &Path,

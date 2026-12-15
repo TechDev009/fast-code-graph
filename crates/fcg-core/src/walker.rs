@@ -102,6 +102,17 @@ pub fn walk_repository(
     Ok(report)
 }
 
+fn should_descend_entry(entry: &ignore::DirEntry) -> bool {
+    if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+        if let Some(name) = entry.file_name().to_str() {
+            if is_pruned_dir_name(name) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn is_pruned_dir_name(name: &str) -> bool {
     PRUNED_DIRS.contains(&name)
 }
@@ -142,19 +153,7 @@ fn collect_pass(
     if !force_include_only {
         builder.add_custom_ignore_filename(".fcgignore");
     }
-    builder.filter_entry(|entry| {
-        if entry.depth() == 0 {
-            return true;
-        }
-        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-            if let Some(name) = entry.file_name().to_str() {
-                if is_pruned_dir_name(name) {
-                    return false;
-                }
-            }
-        }
-        true
-    });
+    builder.filter_entry(|entry| entry.depth() == 0 || should_descend_entry(entry));
 
     for entry_res in builder.build() {
         let entry = match entry_res {
@@ -258,16 +257,7 @@ fn collect_force_include(
             .git_ignore(false)
             .git_exclude(false)
             .git_global(false)
-            .filter_entry(|entry| {
-                if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-                    if let Some(name) = entry.file_name().to_str() {
-                        if is_pruned_dir_name(name) {
-                            return false;
-                        }
-                    }
-                }
-                true
-            });
+            .filter_entry(should_descend_entry);
         for entry_res in builder.build() {
             let Ok(entry) = entry_res else { continue };
             if entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -318,6 +308,7 @@ fn load_fcgignore_negations(repo_root: &Path, cfg: &FcgConfig) -> (Vec<String>, 
     (combined, has_negations)
 }
 
+// Internal walker helper passing pre-compiled rule sets and mutable accumulators without extra struct allocation.
 #[allow(clippy::too_many_arguments)]
 fn record_walked_file(
     repo_root: &Path,

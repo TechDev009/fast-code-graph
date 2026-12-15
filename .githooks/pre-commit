@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+#
+# Pre-commit gates (ported from nifra):
+#   1. Format check/auto-fix on staged Rust files (never auto-stages partially-staged files).
+#   2. Rust anti-slop & clone ratchets when Rust files are staged.
+#   3. Clippy + library panic-ban check when Rust files or Cargo manifests are staged.
+#
+# Activated via: git config core.hooksPath .githooks
+set -euo pipefail
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
+RUST_STAGED=$(grep -E '\.rs$' <<< "$STAGED" || true)
+CARGO_STAGED=$(grep -E '(^|/)(Cargo\.toml|Cargo\.lock)$' <<< "$STAGED" || true)
+
+if [ -n "$RUST_STAGED" ]; then
+  if command -v rustfmt >/dev/null 2>&1; then
+    FIXABLE=()
+    CHECK_ONLY=()
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      if git diff --quiet -- "$f"; then FIXABLE+=("$f"); else CHECK_ONLY+=("$f"); fi
+    done <<< "$RUST_STAGED"
+    if [ ${#FIXABLE[@]} -gt 0 ]; then
+      rustfmt --edition 2021 "${FIXABLE[@]}"
+      git add -- "${FIXABLE[@]}"
+    fi
+    if [ ${#CHECK_ONLY[@]} -gt 0 ]; then
+      rustfmt --edition 2021 --check "${CHECK_ONLY[@]}"
+    fi
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
+    python3 scripts/check_rust_anti_slop.py
+    python3 scripts/check_rust_clones.py
+  fi
+fi
+
+if [ -n "$RUST_STAGED" ] || [ -n "$CARGO_STAGED" ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --lib --locked -- -A warnings \
+      -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable
+  fi
+fi
+
+local_hook="$(git rev-parse --git-common-dir)/hooks/pre-commit-local"
+if [ -x "$local_hook" ]; then
+  "$local_hook"
+fi

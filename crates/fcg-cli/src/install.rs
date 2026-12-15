@@ -238,6 +238,7 @@ fn resolve_target_selection(
     resolve_targets(target_flag.unwrap_or("auto"), home, project)
 }
 
+// 1:1 mapping from CLI install subcommand flags.
 #[allow(clippy::too_many_arguments)]
 pub fn run_install(
     positional_targets: &[String],
@@ -385,6 +386,18 @@ pub fn run_uninstall(
     Ok(())
 }
 
+fn claude_rule_paths(home: &Path, project_root: Option<&Path>) -> (PathBuf, PathBuf) {
+    let claude_md = match project_root {
+        Some(root) => root.join("CLAUDE.md"),
+        None => home.join(".claude").join("CLAUDE.md"),
+    };
+    let settings = match project_root {
+        Some(root) => root.join(".claude").join("settings.local.json"),
+        None => home.join(".claude").join("settings.json"),
+    };
+    (claude_md, settings)
+}
+
 fn install_agent_rules(
     agent: AgentTarget,
     home: &Path,
@@ -392,15 +405,8 @@ fn install_agent_rules(
 ) -> Result<(), FcgError> {
     match agent {
         AgentTarget::Claude => {
-            let claude_md = match project_root {
-                Some(root) => root.join("CLAUDE.md"),
-                None => home.join(".claude").join("CLAUDE.md"),
-            };
+            let (claude_md, settings) = claude_rule_paths(home, project_root);
             upsert_marked_rule(&claude_md)?;
-            let settings = match project_root {
-                Some(root) => root.join(".claude").join("settings.local.json"),
-                None => home.join(".claude").join("settings.json"),
-            };
             upsert_claude_allow(&settings)?;
         }
         AgentTarget::Cursor => {
@@ -457,17 +463,10 @@ fn uninstall_agent_rules(
 ) -> Result<(), FcgError> {
     match agent {
         AgentTarget::Claude => {
-            let claude_md = match project_root {
-                Some(root) => root.join("CLAUDE.md"),
-                None => home.join(".claude").join("CLAUDE.md"),
-            };
+            let (claude_md, settings) = claude_rule_paths(home, project_root);
             if claude_md.is_file() {
                 let _ = remove_marked_rule(&claude_md)?;
             }
-            let settings = match project_root {
-                Some(root) => root.join(".claude").join("settings.local.json"),
-                None => home.join(".claude").join("settings.json"),
-            };
             if settings.is_file() {
                 let _ = remove_claude_allow(&settings)?;
             }
@@ -659,32 +658,10 @@ fn upsert_json_key_mcp(path: &Path, top_key: &str, bin: &str) -> Result<(), FcgE
     write_json_object(path, root)
 }
 
-fn upsert_gemini_mcp(path: &Path, bin: &str, trust: bool) -> Result<(), FcgError> {
-    let mut root = read_json_object(path)?;
-    let servers = root
-        .entry("mcpServers".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(servers_obj) = servers.as_object_mut() else {
-        return Err(FcgError::InvalidInput(format!(
-            "`mcpServers` in {} is not a JSON object",
-            path.display()
-        )));
-    };
-    let mut entry = json!({ "command": bin, "args": ["mcp", "."] });
-    if trust {
-        if let Some(obj) = entry.as_object_mut() {
-            obj.insert("trust".to_owned(), Value::Bool(true));
-        }
-    }
-    servers_obj.insert("fcg".to_owned(), entry);
-    write_json_object(path, root)
-}
-
-fn upsert_auto_approve_mcp(
+fn upsert_mcp_server_entry(
     path: &Path,
     bin: &str,
-    allow_key: &str,
-    allow_auto: bool,
+    extra: Option<(&str, Value)>,
 ) -> Result<(), FcgError> {
     let mut root = read_json_object(path)?;
     let servers = root
@@ -697,13 +674,30 @@ fn upsert_auto_approve_mcp(
         )));
     };
     let mut entry = json!({ "command": bin, "args": ["mcp", "."] });
-    if allow_auto {
+    if let Some((k, v)) = extra {
         if let Some(obj) = entry.as_object_mut() {
-            obj.insert(allow_key.to_owned(), json!(FCG_TOOL_NAMES));
+            obj.insert(k.to_owned(), v);
         }
     }
     servers_obj.insert("fcg".to_owned(), entry);
     write_json_object(path, root)
+}
+
+fn upsert_gemini_mcp(path: &Path, bin: &str, trust: bool) -> Result<(), FcgError> {
+    upsert_mcp_server_entry(path, bin, trust.then_some(("trust", Value::Bool(true))))
+}
+
+fn upsert_auto_approve_mcp(
+    path: &Path,
+    bin: &str,
+    allow_key: &str,
+    allow_auto: bool,
+) -> Result<(), FcgError> {
+    upsert_mcp_server_entry(
+        path,
+        bin,
+        allow_auto.then(|| (allow_key, json!(FCG_TOOL_NAMES))),
+    )
 }
 
 fn upsert_zed_settings(path: &Path, bin: &str) -> Result<(), FcgError> {
@@ -857,9 +851,12 @@ fn upsert_marked_rule(path: &Path) -> Result<(), FcgError> {
     write_atomic(path, out.as_bytes())
 }
 
-fn remove_marked_rule(path: &Path) -> Result<bool, FcgError> {
+fn remove_stripped_block(
+    path: &Path,
+    strip: impl FnOnce(&str) -> (String, bool),
+) -> Result<bool, FcgError> {
     let existing = fs::read_to_string(path)?;
-    let (cleaned, changed) = strip_marked_block(&existing, FCG_RULE_START, FCG_RULE_END);
+    let (cleaned, changed) = strip(&existing);
     if !changed {
         return Ok(false);
     }
@@ -869,6 +866,12 @@ fn remove_marked_rule(path: &Path) -> Result<bool, FcgError> {
     }
     write_atomic(path, out.as_bytes())?;
     Ok(true)
+}
+
+fn remove_marked_rule(path: &Path) -> Result<bool, FcgError> {
+    remove_stripped_block(path, |s| {
+        strip_marked_block(s, FCG_RULE_START, FCG_RULE_END)
+    })
 }
 
 fn upsert_claude_allow(path: &Path) -> Result<(), FcgError> {
@@ -955,17 +958,7 @@ fn upsert_codex_toml(path: &Path, bin: &str) -> Result<(), FcgError> {
 }
 
 fn remove_codex_toml(path: &Path) -> Result<bool, FcgError> {
-    let existing = fs::read_to_string(path)?;
-    let (cleaned, changed) = strip_codex_fcg_section(&existing);
-    if !changed {
-        return Ok(false);
-    }
-    let mut out = cleaned.trim_end().to_owned();
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    write_atomic(path, out.as_bytes())?;
-    Ok(true)
+    remove_stripped_block(path, strip_codex_fcg_section)
 }
 
 fn strip_codex_fcg_section(content: &str) -> (String, bool) {

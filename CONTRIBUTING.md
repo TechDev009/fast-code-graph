@@ -6,12 +6,24 @@ Thank you for your interest in contributing!
 
 Requirements:
 - Rust `1.90+` (`rustup update stable`)
+- Python `3.10+` (used by anti-slop/clone ratchets and benchmarks)
 - Git (used by multi-worktree integration tests)
+
+Enable the repository git hooks once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Full local verification (mirrors CI):
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --lib --locked -- -A warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::unreachable
+python3 scripts/check_rust_anti_slop.py
+python3 scripts/check_rust_clones.py
+cargo test --workspace --locked
 cargo build --release
 ```
 

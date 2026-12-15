@@ -42,7 +42,31 @@ pub fn detect_repo_root(start: &Path) -> Result<PathBuf, FcgError> {
         }
     }
 
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .and_then(|p| fs::canonicalize(p).ok());
+    validate_fallback_root(&search_dir, home.as_deref())?;
+
     Ok(search_dir)
+}
+
+fn validate_fallback_root(dir: &Path, home: Option<&Path>) -> Result<(), FcgError> {
+    if dir.parent().is_none() {
+        return Err(FcgError::InvalidInput(format!(
+            "refusing to index filesystem root '{}'; run `fcg` inside a repository or project directory",
+            dir.display()
+        )));
+    }
+    if let Some(home_dir) = home {
+        if dir == home_dir {
+            return Err(FcgError::InvalidInput(format!(
+                "refusing to index home directory '{}'; run `fcg` inside a repository or project directory (or add `.fcg.toml` to override)",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Resolves the shared lock-free CAS directory (`<git-common-dir>/fcg/cas/`) and
@@ -190,5 +214,21 @@ mod tests {
         assert_eq!(detect_repo_root(&pkg_b).expect("detect pkg_b"), canon_pkg_b);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn refuses_home_and_filesystem_root_fallback() {
+        let root = if cfg!(windows) {
+            Path::new("C:\\")
+        } else {
+            Path::new("/")
+        };
+        assert!(validate_fallback_root(root, None).is_err());
+
+        let fake_home = Path::new("/Users/example");
+        assert!(validate_fallback_root(fake_home, Some(fake_home)).is_err());
+        assert!(
+            validate_fallback_root(Path::new("/Users/example/project"), Some(fake_home)).is_ok()
+        );
     }
 }

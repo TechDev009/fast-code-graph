@@ -253,9 +253,38 @@ impl std::ops::Deref for IndexBacking {
     }
 }
 
-/// Maps an immutable, atomically swapped index file read-only on Unix, falling back to a
-/// bounded heap read on non-Unix platforms (Windows) where renaming over open mappings can fail.
-pub(crate) fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
+pub(crate) fn load_checked_header<'a>(
+    backing: &'a IndexBacking,
+    header_len: usize,
+    magic: &[u8; 8],
+    label: &str,
+) -> Result<&'a [u8], FcgError> {
+    let bytes: &[u8] = backing;
+    if bytes.len() < header_len || &bytes[..8] != magic {
+        return Err(FcgError::CorruptIndex(format!("invalid {label} magic")));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), FcgError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_path = unique_tmp_path(path);
+    {
+        let file = File::create(&tmp_path)?;
+        let mut w = BufWriter::new(file);
+        w.write_all(bytes)?;
+        w.flush()?;
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn open_checked_regular_file(path: &Path) -> Result<(File, u64), FcgError> {
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
@@ -263,13 +292,20 @@ pub(crate) fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
             "index path is not a regular file".into(),
         ));
     }
-    if meta.len() > MAX_INDEX_FILE_BYTES {
+    let len = meta.len();
+    if len > MAX_INDEX_FILE_BYTES {
         return Err(FcgError::CorruptIndex(format!(
-            "index file exceeds safety cap ({} bytes)",
-            meta.len()
+            "index file exceeds safety cap ({len} bytes)"
         )));
     }
-    if meta.len() == 0 {
+    Ok((file, len))
+}
+
+/// Maps an immutable, atomically swapped index file read-only on Unix, falling back to a
+/// bounded heap read on non-Unix platforms (Windows) where renaming over open mappings can fail.
+pub(crate) fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
+    let (file, len) = open_checked_regular_file(path)?;
+    if len == 0 {
         return Ok(IndexBacking::Owned(Vec::new()));
     }
     #[cfg(unix)]
@@ -288,20 +324,8 @@ pub(crate) fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
 }
 
 pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>, FcgError> {
-    let file = File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(FcgError::CorruptIndex(
-            "index path is not a regular file".into(),
-        ));
-    }
-    if meta.len() > MAX_INDEX_FILE_BYTES {
-        return Err(FcgError::CorruptIndex(format!(
-            "index file exceeds safety cap ({} bytes)",
-            meta.len()
-        )));
-    }
-    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let (file, len) = open_checked_regular_file(path)?;
+    let mut buf = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
     file.take(MAX_INDEX_FILE_BYTES + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX_INDEX_FILE_BYTES {
         return Err(FcgError::CorruptIndex(format!(

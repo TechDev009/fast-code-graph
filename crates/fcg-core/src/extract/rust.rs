@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use tree_sitter::{Language, Node, Parser};
 
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawReexport, RawSymbol, RawTypeRef,
-    SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST, SYM_FLAG_TAURI_CMD,
+    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawReexport, RawTypeRef, SymbolKind,
+    SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST, SYM_FLAG_TAURI_CMD,
 };
 
 pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
@@ -38,21 +38,15 @@ struct RustExtractCtx<'a> {
 
 impl<'a> RustExtractCtx<'a> {
     fn text(&self, node: Node<'_>) -> &'a str {
-        node.utf8_text(self.src).unwrap_or("")
+        super::node_text(self.src, node)
     }
 
     fn line_start(node: Node<'_>) -> u32 {
-        u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX)
-    }
-
-    fn line_end(node: Node<'_>) -> u32 {
-        u32::try_from(node.end_position().row + 1).unwrap_or(u32::MAX)
+        super::node_line_start(node)
     }
 
     fn sig_before_body(&self, node: Node<'_>) -> String {
-        let raw = self.text(node);
-        let head = raw.split('{').next().unwrap_or(raw);
-        compact_signature(head, 150)
+        super::sig_before_brace(self.src, node)
     }
 
     fn has_pub_visibility(&self, node: Node<'_>) -> bool {
@@ -291,17 +285,7 @@ impl<'a> RustExtractCtx<'a> {
         signature: String,
         flags: u8,
     ) -> u32 {
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        self.parsed.symbols.push(RawSymbol {
-            name,
-            parent,
-            kind,
-            line_start: Self::line_start(node),
-            line_end: Self::line_end(node),
-            signature,
-            flags,
-        });
-        idx
+        super::push_raw_symbol(self.parsed, name, parent, kind, node, signature, flags)
     }
 
     fn handle_use(&mut self, node: Node<'_>, is_pub_use: bool) {

@@ -591,6 +591,21 @@ impl Engine {
         let q_bytes = q_lower.as_bytes();
         let mut hits: Vec<FindHit> = Vec::new();
         let mut seen: HashSet<(String, u32)> = HashSet::new();
+        let push_sym = |seen: &mut HashSet<(String, u32)>,
+                        hits: &mut Vec<FindHit>,
+                        score: f32,
+                        sym: &crate::graph::SymbolView<'_>,
+                        path: &str| {
+            if seen.insert((path.to_owned(), sym.line_start)) {
+                hits.push(FindHit {
+                    score,
+                    kind: sym.kind.as_str().to_owned(),
+                    path: path.to_owned(),
+                    line: sym.line_start,
+                    label: sym.signature.to_owned(),
+                });
+            }
+        };
 
         // 0. O(log N) exact/case-insensitive symbol fast-path via sorted `name_index`.
         // When an identifier or exact route symbol matches, skip the linear symbol scan and
@@ -606,15 +621,7 @@ impl Engine {
                     }
                 }
                 let score = if sym.name == query { 1.0 } else { 0.98 };
-                if seen.insert((path.to_owned(), sym.line_start)) {
-                    hits.push(FindHit {
-                        score,
-                        kind: sym.kind.as_str().to_owned(),
-                        path: path.to_owned(),
-                        line: sym.line_start,
-                        label: sym.signature.to_owned(),
-                    });
-                }
+                push_sym(&mut seen, &mut hits, score, &sym, path);
             }
             if !hits.is_empty() && (is_identifier_like(query) || query.starts_with('/')) {
                 hits.sort_by(|a, b| {
@@ -652,15 +659,7 @@ impl Engine {
                 } else {
                     continue;
                 };
-                if seen.insert((path.to_owned(), sym.line_start)) {
-                    hits.push(FindHit {
-                        score,
-                        kind: sym.kind.as_str().to_owned(),
-                        path: path.to_owned(),
-                        line: sym.line_start,
-                        label: sym.signature.to_owned(),
-                    });
-                }
+                push_sym(&mut seen, &mut hits, score, &sym, path);
             }
         }
 

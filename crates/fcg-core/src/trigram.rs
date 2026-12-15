@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use roaring::RoaringBitmap;
@@ -192,29 +190,13 @@ impl TrigramIndex {
 
     /// Atomically writes `trigram.idx` via a temp file + `rename()`.
     pub fn save_atomic(&self, path: &Path) -> Result<(), FcgError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = crate::cas::unique_tmp_path(path);
-        {
-            let file = File::create(&tmp_path)?;
-            let mut w = BufWriter::new(file);
-            w.write_all(&self.backing)?;
-            w.flush()?;
-        }
-        if let Err(err) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err.into());
-        }
-        Ok(())
+        crate::cas::write_atomic_bytes(path, &self.backing)
     }
 
     pub fn load(path: &Path) -> Result<Self, FcgError> {
         let backing = map_readonly(path)?;
-        let bytes: &[u8] = &backing;
-        if bytes.len() < HEADER_LEN || &bytes[..8] != TRIGRAM_MAGIC {
-            return Err(FcgError::CorruptIndex("invalid trigram.idx magic".into()));
-        }
+        let bytes =
+            crate::cas::load_checked_header(&backing, HEADER_LEN, TRIGRAM_MAGIC, "trigram.idx")?;
         let total_files = read_u32_le(bytes, 8)
             .ok_or_else(|| FcgError::CorruptIndex("truncated trigram header".into()))?;
         let count = read_u32_le(bytes, 12)

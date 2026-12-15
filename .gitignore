@@ -4,3 +4,5 @@
 .DS_Store
 node_modules/
 editors/vscode/out/
+__pycache__/
+*.pyc

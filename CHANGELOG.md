@@ -2,6 +2,16 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.1] - 2026-12-15
+
+### Added
+- **Strict CI & supply-chain workflows**: Hardened `ci.yml` and `release.yml` with SHA-pinned actions, least-privilege permissions, `persist-credentials: false`, Windows test matrix, MSRV (`1.90`) check, release overflow checks, AddressSanitizer (`fcg-core`), `--lib` panic-site ban, OSV scanning, `zizmor`, `CodeQL`, and OpenSSF `Scorecard`.
+- **Rust quality ratchets & git hooks**: Added Python `check_rust_anti_slop.py` and `check_rust_clones.py` ratchets (`rust-anti-slop-baseline.json`, `rust-clones-baseline.json`) and `.githooks/` (`pre-commit`, `commit-msg`, `pre-push`).
+
+### Fixed & Refactored
+- **Repo root safety guard**: `detect_repo_root` now refuses to fall back to the user's home directory or filesystem root (`validate_fallback_root`).
+- **Deduplication**: Consolidated duplicated helpers across `fcg-mcp`, `fcg-cli`, and `fcg-core` (`cas`, `bm25`, `trigram`, `graph`, `resolve`, `walker`, `extract`, `lib`), reducing cloned tokens from `5,290` to `2,072` (`0` in `fcg-cli` and `fcg-mcp`) and `0` anti-slop findings.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

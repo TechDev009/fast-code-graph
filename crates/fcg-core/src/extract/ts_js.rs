@@ -251,21 +251,15 @@ struct ExtractCtx<'a> {
 
 impl<'a> ExtractCtx<'a> {
     fn text(&self, node: Node<'_>) -> &'a str {
-        node.utf8_text(self.src).unwrap_or("")
+        super::node_text(self.src, node)
     }
 
     fn line_start(node: Node<'_>) -> u32 {
-        u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX)
-    }
-
-    fn line_end(node: Node<'_>) -> u32 {
-        u32::try_from(node.end_position().row + 1).unwrap_or(u32::MAX)
+        super::node_line_start(node)
     }
 
     fn sig_before_body(&self, node: Node<'_>) -> String {
-        let raw = self.text(node);
-        let head = raw.split('{').next().unwrap_or(raw);
-        compact_signature(head, 150)
+        super::sig_before_brace(self.src, node)
     }
 
     fn walk_node(
@@ -464,17 +458,42 @@ impl<'a> ExtractCtx<'a> {
         signature: String,
         flags: u8,
     ) -> u32 {
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        self.parsed.symbols.push(RawSymbol {
-            name,
-            parent,
-            kind,
-            line_start: Self::line_start(node),
-            line_end: Self::line_end(node),
-            signature,
-            flags,
-        });
-        idx
+        super::push_raw_symbol(self.parsed, name, parent, kind, node, signature, flags)
+    }
+
+    fn extract_handler_target(&self, node: Node<'_>) -> Option<(Option<String>, String)> {
+        match node.kind() {
+            "identifier" => {
+                let name = self.text(node);
+                (!matches!(name, "undefined" | "null" | "true" | "false"))
+                    .then(|| (None, name.to_owned()))
+            }
+            "member_expression" => {
+                let prop = node.child_by_field_name("property")?;
+                let recv = node
+                    .child_by_field_name("object")
+                    .and_then(|o| (o.kind() == "identifier").then(|| self.text(o).to_owned()));
+                Some((recv, self.text(prop).to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn record_call_arg_handlers(&mut self, call_node: Node<'_>, route_idx: u32, line: u32) {
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut cursor = args.walk();
+        for arg in args.children(&mut cursor) {
+            if let Some((receiver, callee)) = self.extract_handler_target(arg) {
+                self.parsed.calls.push(RawCall {
+                    caller_sym_idx: Some(route_idx),
+                    receiver,
+                    callee,
+                    line,
+                });
+            }
+        }
     }
 
     fn handle_export(
@@ -1230,38 +1249,7 @@ impl<'a> ExtractCtx<'a> {
             compact_signature(&format!("EVENT_LISTENER {ev}"), 150),
             SYM_FLAG_EXPORTED,
         );
-        if let Some(args) = call_node.child_by_field_name("arguments") {
-            let mut cursor = args.walk();
-            for arg in args.children(&mut cursor) {
-                match arg.kind() {
-                    "identifier" => {
-                        let name = self.text(arg);
-                        if !matches!(name, "undefined" | "null" | "true" | "false") {
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: Some(route_idx),
-                                receiver: None,
-                                callee: name.to_owned(),
-                                line,
-                            });
-                        }
-                    }
-                    "member_expression" => {
-                        if let Some(prop) = arg.child_by_field_name("property") {
-                            let recv = arg.child_by_field_name("object").and_then(|o| {
-                                (o.kind() == "identifier").then(|| self.text(o).to_owned())
-                            });
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: Some(route_idx),
-                                receiver: recv,
-                                callee: self.text(prop).to_owned(),
-                                line,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.record_call_arg_handlers(call_node, route_idx, line);
         Some(route_idx)
     }
 
@@ -1571,38 +1559,7 @@ impl<'a> ExtractCtx<'a> {
                     ),
                     SYM_FLAG_EXPORTED,
                 );
-                if let Some(args) = val_node.child_by_field_name("arguments") {
-                    let mut acur = args.walk();
-                    for arg in args.children(&mut acur) {
-                        match arg.kind() {
-                            "identifier" => {
-                                let name = self.text(arg);
-                                if !matches!(name, "undefined" | "null" | "true" | "false") {
-                                    self.parsed.calls.push(RawCall {
-                                        caller_sym_idx: Some(route_idx),
-                                        receiver: None,
-                                        callee: name.to_owned(),
-                                        line,
-                                    });
-                                }
-                            }
-                            "member_expression" => {
-                                if let Some(prop) = arg.child_by_field_name("property") {
-                                    let recv = arg.child_by_field_name("object").and_then(|o| {
-                                        (o.kind() == "identifier").then(|| self.text(o).to_owned())
-                                    });
-                                    self.parsed.calls.push(RawCall {
-                                        caller_sym_idx: Some(route_idx),
-                                        receiver: recv,
-                                        callee: self.text(prop).to_owned(),
-                                        line,
-                                    });
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                self.record_call_arg_handlers(val_node, route_idx, line);
                 self.walk_node(val_node, Some(route_idx), parent_name, inherited_flags);
                 let _ = enclosing_sym;
                 return true;
@@ -1911,19 +1868,8 @@ impl<'a> ExtractCtx<'a> {
                     cap_name = Some(s.to_owned());
                 }
             } else if matches!(key, "execute" | "predict" | "reconcile") {
-                match v.kind() {
-                    "identifier" => {
-                        handlers.push((None, self.text(v).to_owned()));
-                    }
-                    "member_expression" => {
-                        if let Some(prop) = v.child_by_field_name("property") {
-                            let recv = v.child_by_field_name("object").and_then(|o| {
-                                (o.kind() == "identifier").then(|| self.text(o).to_owned())
-                            });
-                            handlers.push((recv, self.text(prop).to_owned()));
-                        }
-                    }
-                    _ => {}
+                if let Some((receiver, callee)) = self.extract_handler_target(v) {
+                    handlers.push((receiver, callee));
                 }
             }
         }
@@ -2381,14 +2327,7 @@ impl<'a> ExtractCtx<'a> {
 
     /// `@grpc/grpc-js` server registration: `server.addService(BillingServiceService, { chargeCard: handleCharge })`
     fn maybe_record_grpc_add_service(&mut self, call_node: Node<'_>, line: u32) {
-        let Some(args) = call_node.child_by_field_name("arguments") else {
-            return;
-        };
-        let mut cursor = args.walk();
-        let positional: Vec<Node<'_>> = args
-            .children(&mut cursor)
-            .filter(|c| !matches!(c.kind(), "(" | ")" | ","))
-            .collect();
+        let positional = super::call_positional_args(call_node);
         let (Some(svc_node), Some(impl_node)) = (positional.first(), positional.get(1)) else {
             return;
         };

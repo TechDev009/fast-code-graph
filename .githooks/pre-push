@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+local_hook="$(git rev-parse --git-common-dir)/hooks/pre-push-local"
+if [ -x "$local_hook" ]; then
+  "$local_hook" "$@"
+fi

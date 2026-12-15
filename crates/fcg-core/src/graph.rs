@@ -1,7 +1,5 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -1079,27 +1077,14 @@ impl CodeGraph {
                     continue;
                 }
 
-                let base_w: u32 = match edge.confidence {
-                    CONF_EXACT => 10,
-                    CONF_RESOLVED => 14,
-                    _ => 24,
-                };
-                let kind_w: u32 = match edge.kind {
-                    EdgeKind::Calls | EdgeKind::TestedBy => 0,
-                    EdgeKind::Implements | EdgeKind::Inherits => 2,
-                    EdgeKind::Imports | EdgeKind::References => 4,
-                    EdgeKind::ImportsType | EdgeKind::Contains => 8,
-                };
+                let weight = edge_trace_weight(edge);
                 let pen_w: u32 =
                     if penalized_nodes.contains(&edge.target) && !to_set.contains(&edge.target) {
                         12
                     } else {
                         0
                     };
-                let next_cost = cost
-                    .saturating_add(base_w)
-                    .saturating_add(kind_w)
-                    .saturating_add(pen_w);
+                let next_cost = cost.saturating_add(weight).saturating_add(pen_w);
                 let prev_best = best_cost.get(&edge.target).copied().unwrap_or(u32::MAX);
                 if next_cost < prev_best {
                     best_cost.insert(edge.target, next_cost);
@@ -1137,18 +1122,7 @@ impl CodeGraph {
             let sym = self.symbol(sym_id)?;
             let file_path = self.file_path(sym.file_id).unwrap_or_default().to_owned();
             let (edge_kind, confidence, call_line) = if let Some(edge) = edge_opt {
-                let base_w: u32 = match edge.confidence {
-                    CONF_EXACT => 10,
-                    CONF_RESOLVED => 14,
-                    _ => 24,
-                };
-                let kind_w: u32 = match edge.kind {
-                    EdgeKind::Calls | EdgeKind::TestedBy => 0,
-                    EdgeKind::Implements | EdgeKind::Inherits => 2,
-                    EdgeKind::Imports | EdgeKind::References => 4,
-                    EdgeKind::ImportsType | EdgeKind::Contains => 8,
-                };
-                total_cost = total_cost.saturating_add(base_w).saturating_add(kind_w);
+                total_cost = total_cost.saturating_add(edge_trace_weight(edge));
                 let conf_str = match edge.confidence {
                     CONF_EXACT => "exact",
                     CONF_RESOLVED => "resolved",
@@ -1437,21 +1411,7 @@ impl CodeGraph {
     }
 
     pub fn save_atomic(&self, path: &Path) -> Result<(), FcgError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = crate::cas::unique_tmp_path(path);
-        {
-            let file = File::create(&tmp_path)?;
-            let mut w = BufWriter::new(file);
-            w.write_all(&self.backing)?;
-            w.flush()?;
-        }
-        if let Err(err) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err.into());
-        }
-        Ok(())
+        crate::cas::write_atomic_bytes(path, &self.backing)
     }
 
     pub fn load(path: &Path) -> Result<Self, FcgError> {
@@ -1461,6 +1421,22 @@ impl CodeGraph {
     }
 }
 
+fn edge_trace_weight(edge: PackedEdge) -> u32 {
+    let base_w: u32 = match edge.confidence {
+        CONF_EXACT => 10,
+        CONF_RESOLVED => 14,
+        _ => 24,
+    };
+    let kind_w: u32 = match edge.kind {
+        EdgeKind::Calls | EdgeKind::TestedBy => 0,
+        EdgeKind::Implements | EdgeKind::Inherits => 2,
+        EdgeKind::Imports | EdgeKind::References => 4,
+        EdgeKind::ImportsType | EdgeKind::Contains => 8,
+    };
+    base_w.saturating_add(kind_w)
+}
+
+// Internal CSR binary encoder taking pre-built graph slices directly without extra wrapper allocation.
 #[allow(clippy::too_many_arguments)]
 fn encode_fcgcsr03(
     files: &[String],
@@ -1600,29 +1576,26 @@ fn encode_fcgcsr03(
         buf.extend_from_slice(&sym_id.to_le_bytes());
     }
     buf.resize(fwd_offsets_off, 0);
+    let encode_edges = |buf: &mut Vec<u8>, edges: &[PackedEdge]| {
+        for e in edges {
+            buf.extend_from_slice(&e.target.to_le_bytes());
+            buf.extend_from_slice(&e.line.to_le_bytes());
+            buf.push(e.kind as u8);
+            buf.push(e.confidence);
+            buf.extend_from_slice(&e.flags.to_le_bytes());
+        }
+    };
     for &o in fwd_offsets {
         buf.extend_from_slice(&o.to_le_bytes());
     }
     buf.resize(fwd_edges_off, 0);
-    for e in fwd_edges {
-        buf.extend_from_slice(&e.target.to_le_bytes());
-        buf.extend_from_slice(&e.line.to_le_bytes());
-        buf.push(e.kind as u8);
-        buf.push(e.confidence);
-        buf.extend_from_slice(&e.flags.to_le_bytes());
-    }
+    encode_edges(&mut buf, fwd_edges);
     buf.resize(rev_offsets_off, 0);
     for &o in rev_offsets {
         buf.extend_from_slice(&o.to_le_bytes());
     }
     buf.resize(rev_edges_off, 0);
-    for e in rev_edges {
-        buf.extend_from_slice(&e.target.to_le_bytes());
-        buf.extend_from_slice(&e.line.to_le_bytes());
-        buf.push(e.kind as u8);
-        buf.push(e.confidence);
-        buf.extend_from_slice(&e.flags.to_le_bytes());
-    }
+    encode_edges(&mut buf, rev_edges);
 
     let layout = SectionLayout {
         num_files,

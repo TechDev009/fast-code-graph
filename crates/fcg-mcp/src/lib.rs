@@ -1291,6 +1291,26 @@ fn format_slices_json_budgeted(
     finalize_budgeted_json(base, max_tokens)
 }
 
+fn init_budgeted_envelope(
+    extra: &[(&str, Value)],
+    hidden_tests: usize,
+    total_items: usize,
+    fresh_val: Value,
+    max_bytes: usize,
+) -> (serde_json::Map<String, Value>, usize) {
+    let mut base = serde_json::Map::new();
+    for (k, v) in extra {
+        base.insert((*k).to_owned(), v.clone());
+    }
+    base.insert("hidden_tests".to_owned(), json!(hidden_tests));
+    base.insert("truncated".to_owned(), Value::Bool(true));
+    base.insert("omitted".to_owned(), json!(total_items));
+    base.insert("freshness".to_owned(), fresh_val);
+    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
+    let avail = max_bytes.saturating_sub(overhead);
+    (base, avail)
+}
+
 fn format_impact_bundle_json_budgeted(
     target: &str,
     slices: &[SliceEntry],
@@ -1304,18 +1324,18 @@ fn format_impact_bundle_json_budgeted(
     let (target_fit, target_clipped) = clip_json_text_field(target, (max_bytes / 4).min(160));
     let total_items = slices.len().saturating_add(hits.len());
 
-    let mut base = serde_json::Map::new();
-    base.insert("target".to_owned(), Value::String(target_fit));
-    base.insert("slices".to_owned(), Value::Array(Vec::new()));
-    base.insert("hits".to_owned(), Value::Array(Vec::new()));
-    base.insert("total".to_owned(), json!(hits.len()));
-    base.insert("hidden_tests".to_owned(), json!(hidden_tests));
-    base.insert("truncated".to_owned(), Value::Bool(true));
-    base.insert("omitted".to_owned(), json!(total_items));
-    base.insert("freshness".to_owned(), fresh_val);
-
-    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
-    let avail = max_bytes.saturating_sub(overhead);
+    let (mut base, avail) = init_budgeted_envelope(
+        &[
+            ("target", Value::String(target_fit)),
+            ("slices", Value::Array(Vec::new())),
+            ("hits", Value::Array(Vec::new())),
+            ("total", json!(hits.len())),
+        ],
+        hidden_tests,
+        total_items,
+        fresh_val,
+        max_bytes,
+    );
     let slice_budget = avail * 55 / 100;
     let (kept_slices, omitted_slices, slice_clipped) = budget_json_slices(slices, slice_budget);
     let slices_used = serde_json::to_string(&kept_slices).map_or(2, |s| s.len().saturating_sub(2));
@@ -1350,18 +1370,18 @@ fn format_explore_json_budgeted(
         .saturating_add(result.slices.len())
         .saturating_add(result.related.len());
 
-    let mut base = serde_json::Map::new();
-    base.insert("query".to_owned(), Value::String(query_fit));
-    base.insert("entries".to_owned(), Value::Array(Vec::new()));
-    base.insert("slices".to_owned(), Value::Array(Vec::new()));
-    base.insert("related".to_owned(), Value::Array(Vec::new()));
-    base.insert("hidden_tests".to_owned(), json!(result.hidden_tests));
-    base.insert("truncated".to_owned(), Value::Bool(true));
-    base.insert("omitted".to_owned(), json!(total_items));
-    base.insert("freshness".to_owned(), fresh_val);
-
-    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
-    let avail = max_bytes.saturating_sub(overhead);
+    let (mut base, avail) = init_budgeted_envelope(
+        &[
+            ("query", Value::String(query_fit)),
+            ("entries", Value::Array(Vec::new())),
+            ("slices", Value::Array(Vec::new())),
+            ("related", Value::Array(Vec::new())),
+        ],
+        result.hidden_tests,
+        total_items,
+        fresh_val,
+        max_bytes,
+    );
 
     let entry_budget = avail * 30 / 100;
     let (kept_entries, omitted_entries) = budget_json_items(&result.entries, entry_budget);

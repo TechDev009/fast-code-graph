@@ -9,6 +9,57 @@ use crate::ir::{
     compact_signature, Lang, ParsedFile, RawCall, RawSymbol, SymbolKind, SYM_FLAG_DEFAULT_EXPORT,
     SYM_FLAG_EXPORTED,
 };
+use tree_sitter::Node;
+
+pub(super) fn node_text<'a>(src: &'a [u8], node: Node<'_>) -> &'a str {
+    node.utf8_text(src).unwrap_or("")
+}
+
+pub(super) fn node_line_start(node: Node<'_>) -> u32 {
+    u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX)
+}
+
+pub(super) fn node_line_end(node: Node<'_>) -> u32 {
+    u32::try_from(node.end_position().row + 1).unwrap_or(u32::MAX)
+}
+
+pub(super) fn sig_before_brace(src: &[u8], node: Node<'_>) -> String {
+    let raw = node_text(src, node);
+    let head = raw.split('{').next().unwrap_or(raw);
+    compact_signature(head, 150)
+}
+
+pub(super) fn call_positional_args(call_node: Node<'_>) -> Vec<Node<'_>> {
+    let Some(args) = call_node.child_by_field_name("arguments") else {
+        return Vec::new();
+    };
+    let mut cursor = args.walk();
+    args.children(&mut cursor)
+        .filter(|c| !matches!(c.kind(), "(" | ")" | ","))
+        .collect()
+}
+
+pub(super) fn push_raw_symbol(
+    parsed: &mut ParsedFile,
+    name: String,
+    parent: Option<String>,
+    kind: SymbolKind,
+    node: Node<'_>,
+    signature: String,
+    flags: u8,
+) -> u32 {
+    let idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+    parsed.symbols.push(RawSymbol {
+        name,
+        parent,
+        kind,
+        line_start: node_line_start(node),
+        line_end: node_line_end(node),
+        signature,
+        flags,
+    });
+    idx
+}
 
 /// Dispatches extraction for any non-binary file based on its language and `ast_eligible` flag.
 pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedFile {

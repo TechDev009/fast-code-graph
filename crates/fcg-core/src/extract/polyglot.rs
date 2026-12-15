@@ -64,15 +64,15 @@ struct PolyCtx<'a> {
 
 impl<'a> PolyCtx<'a> {
     fn text(&self, node: Node<'_>) -> &'a str {
-        node.utf8_text(self.src).unwrap_or("")
+        super::node_text(self.src, node)
     }
 
     fn line_start(node: Node<'_>) -> u32 {
-        u32::try_from(node.start_position().row + 1).unwrap_or(u32::MAX)
+        super::node_line_start(node)
     }
 
     fn line_end(node: Node<'_>) -> u32 {
-        u32::try_from(node.end_position().row + 1).unwrap_or(u32::MAX)
+        super::node_line_end(node)
     }
 
     fn sig_head(&self, node: Node<'_>) -> String {
@@ -921,14 +921,7 @@ impl<'a> PolyCtx<'a> {
         if !matches!(leaf, "path" | "re_path" | "url") {
             return;
         }
-        let Some(args) = call_node.child_by_field_name("arguments") else {
-            return;
-        };
-        let mut cursor = args.walk();
-        let positional: Vec<Node<'_>> = args
-            .children(&mut cursor)
-            .filter(|c| !matches!(c.kind(), "(" | ")" | ","))
-            .collect();
+        let positional = super::call_positional_args(call_node);
         let Some(arg0) = positional.first().copied() else {
             return;
         };
@@ -1058,14 +1051,7 @@ impl<'a> PolyCtx<'a> {
         ) {
             return;
         }
-        let Some(args) = call_node.child_by_field_name("arguments") else {
-            return;
-        };
-        let mut cursor = args.walk();
-        let positional: Vec<Node<'_>> = args
-            .children(&mut cursor)
-            .filter(|c| !matches!(c.kind(), "(" | ")" | ","))
-            .collect();
+        let positional = super::call_positional_args(call_node);
         let Some(arg0) = positional.first().copied() else {
             return;
         };
