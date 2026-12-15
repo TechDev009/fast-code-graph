@@ -871,7 +871,7 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
     let mcp = &engine.config().mcp;
     let explore_tool = json!({
         "name": "fcg_explore",
-        "description": "Single-call code exploration: takes a natural-language question, concept, or symbol name and returns ranked entry points, session-deduped code snippets, and related callers/callees in one token-budgeted response.",
+        "description": "Single-call code exploration: takes a natural-language question, concept, or symbol name and returns ranked entry points, session-deduped code snippets, and related callers/callees in one token-budgeted response. maxTokens is a ceiling (unused budget costs 0 tokens); raise maxTokens (up to 32000) if any span is truncated or omitted.",
         "annotations": ann,
         "inputSchema": {
             "type": "object",
@@ -881,7 +881,7 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
                 "maxEntries": { "type": "integer", "default": 4, "minimum": 1, "maximum": 8 },
                 "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
                 "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
-                "maxTokens": { "type": "integer", "default": mcp.default_explore_tokens },
+                "maxTokens": { "type": "integer", "default": mcp.default_explore_tokens, "minimum": 64, "maximum": 32000, "description": "Upper token ceiling (only used as needed; raise up to 32000 for larger function bodies or more spans)." },
                 "json": { "type": "boolean", "default": false }
             },
             "required": ["query"]
@@ -1025,7 +1025,7 @@ fn format_slice_deduped(
         out.push_str(&block);
     }
     if omitted > 0 {
-        let note = format!("# omitted: {omitted} spans (raise maxTokens)\n");
+        let note = format!("# omitted: {omitted} spans (raise --max-tokens / maxTokens)\n");
         if estimate_tokens(&out) + estimate_tokens(&note) <= max_tokens {
             out.push_str(&note);
         }

@@ -12,15 +12,13 @@ const DIR_ENTRY_LEN: usize = 16;
 const POSTING_LEN: usize = 6;
 const MAX_TERMS_PER_DOC: usize = 96;
 
-/// Splits file paths, camelCase/PascalCase identifiers, snake_case, and signatures into
-/// lowercase ASCII conceptual search tokens (`len >= 2`, stopwords filtered).
-pub fn split_identifiers(input: &str) -> Vec<String> {
+fn split_identifier_parts_raw(input: &str) -> Vec<String> {
     let bytes = input.as_bytes();
     let mut tokens: Vec<String> = Vec::new();
     let mut cur = String::new();
 
     let flush = |cur: &mut String, out: &mut Vec<String>| {
-        if cur.len() >= 2 && !is_stopword(cur) {
+        if cur.len() >= 2 {
             out.push(std::mem::take(cur));
         } else {
             cur.clear();
@@ -48,6 +46,15 @@ pub fn split_identifiers(input: &str) -> Vec<String> {
     }
     flush(&mut cur, &mut tokens);
     tokens
+}
+
+/// Splits file paths, camelCase/PascalCase identifiers, snake_case, and signatures into
+/// lowercase ASCII conceptual search tokens (`len >= 2`, stopwords filtered).
+pub fn split_identifiers(input: &str) -> Vec<String> {
+    split_identifier_parts_raw(input)
+        .into_iter()
+        .filter(|tok| !is_stopword(tok))
+        .collect()
 }
 
 fn is_stopword(tok: &str) -> bool {
@@ -195,15 +202,32 @@ impl Bm25Index {
             let mut tf_map: HashMap<u64, u16> = HashMap::new();
             let mut count = 0usize;
 
-            // Weight symbol name tokens 2x, path and signature tokens 1x.
-            for tok in split_identifiers(sym_name) {
+            // Weight symbol name tokens 2x, plus glued adjacent pairs (e.g. `re_export` -> `reexport`)
+            // at 1x so compound queries without underscores/hyphens still match symbol definitions.
+            let raw_name_parts = split_identifier_parts_raw(sym_name);
+            for tok in &raw_name_parts {
                 if count >= MAX_TERMS_PER_DOC {
                     break;
                 }
-                let h = fnv1a_64_lower(&tok);
+                if is_stopword(tok) {
+                    continue;
+                }
+                let h = fnv1a_64_lower(tok);
                 let e = tf_map.entry(h).or_insert(0);
                 *e = e.saturating_add(2);
                 count += 1;
+            }
+            for pair in raw_name_parts.windows(2) {
+                if count >= MAX_TERMS_PER_DOC {
+                    break;
+                }
+                if pair[0].len() + pair[1].len() <= 24 {
+                    let glued = format!("{}{}", pair[0], pair[1]);
+                    let h = fnv1a_64_lower(&glued);
+                    let e = tf_map.entry(h).or_insert(0);
+                    *e = e.saturating_add(1);
+                    count += 1;
+                }
             }
             for tok in split_identifiers(rel_path) {
                 if count >= MAX_TERMS_PER_DOC {

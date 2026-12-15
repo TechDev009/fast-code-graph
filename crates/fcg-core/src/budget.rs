@@ -104,9 +104,13 @@ pub fn format_slice_block_truncated(
     let dropped = lines.len().saturating_sub(kept);
     if dropped > 0 || line_clipped {
         let specific = if line_clipped {
-            format!("# ... (line truncated; {dropped} lines omitted)\n")
+            format!(
+                "# ... (line truncated; {dropped} lines omitted; raise --max-tokens / maxTokens)\n"
+            )
         } else {
-            format!("# ... ({dropped} lines truncated; slice span for full body)\n")
+            format!(
+                "# ... ({dropped} lines truncated; raise --max-tokens / maxTokens or slice span)\n"
+            )
         };
         if out.len().saturating_add(specific.len()) <= max_bytes {
             out.push_str(&specific);

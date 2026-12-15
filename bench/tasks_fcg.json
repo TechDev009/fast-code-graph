@@ -1,19 +1,19 @@
 [
   {
-    "id": "T01_root_detection",
-    "category": "exact_symbol",
-    "prompt": "Where is `detect_repo_root` defined, and which files call it?",
+    "id": "T01_worktree_storage",
+    "category": "architecture",
+    "prompt": "How does fcg isolate index files per git worktree while sharing parsed AST blobs across worktrees? Name the key files and functions involved.",
     "fcg_queries": [
-      {"tool": "find", "args": ["detect_repo_root"]},
-      {"tool": "impact", "args": ["detect_repo_root", "--hops", "2"]}
+      {"tool": "find", "args": ["resolve_storage_paths"]},
+      {"tool": "find", "args": ["CasStore"]}
     ],
-    "baseline_grep": "detect_repo_root",
-    "must_contain": ["git_worktree.rs", "crates/fcg-core/src/lib.rs", "crates/fcg-cli/src/main.rs"]
+    "baseline_grep": "resolve_storage_paths",
+    "must_contain": ["git_worktree.rs", "cas.rs", "resolve_storage_paths"]
   },
   {
-    "id": "T02_confined_read",
-    "category": "security_impact",
-    "prompt": "Find `read_confined_text`, explain what security checks it enforces, and list its callers.",
+    "id": "T02_slice_security",
+    "category": "security_audit",
+    "prompt": "What security checks prevent fcg slice from reading .env secrets, escaping the repository root via symlinks, or OOMing on huge files?",
     "fcg_queries": [
       {"tool": "slice", "args": ["read_confined_text"]},
       {"tool": "impact", "args": ["read_confined_text", "--hops", "1"]}
@@ -22,64 +22,63 @@
     "must_contain": ["crates/fcg-core/src/lib.rs", "canonicalize", "max_bytes"]
   },
   {
-    "id": "T03_git_ref_validation",
+    "id": "T03_git_ref_hardening",
     "category": "security_audit",
-    "prompt": "Where is `is_safe_git_ref` implemented and what input patterns does it reject?",
+    "prompt": "How does fcg validate git refs passed to impact or affected commands, and how does it handle Unicode or spaced filenames from git diff?",
     "fcg_queries": [
       {"tool": "slice", "args": ["is_safe_git_ref"]},
-      {"tool": "impact", "args": ["is_safe_git_ref", "--hops", "1"]}
+      {"tool": "slice", "args": ["git_changed_files"]}
     ],
     "baseline_grep": "is_safe_git_ref",
-    "must_contain": ["crates/fcg-core/src/lib.rs", "git_changed_files"]
+    "must_contain": ["crates/fcg-core/src/lib.rs", "is_safe_git_ref", "-z"]
   },
   {
-    "id": "T04_rpc_line_cap",
+    "id": "T04_mcp_line_and_token_caps",
     "category": "security_audit",
-    "prompt": "Where is `MAX_RPC_LINE_BYTES` defined and what function enforces it?",
+    "prompt": "How does the MCP stdio server guard against oversized JSON-RPC input lines and enforce hard token budgets on responses?",
     "fcg_queries": [
       {"tool": "find", "args": ["MAX_RPC_LINE_BYTES"]},
       {"tool": "slice", "args": ["read_bounded_line"]}
     ],
     "baseline_grep": "MAX_RPC_LINE_BYTES",
-    "must_contain": ["crates/fcg-mcp/src/lib.rs", "read_bounded_line"]
+    "must_contain": ["crates/fcg-mcp/src/lib.rs", "MAX_RPC_LINE_BYTES", "read_bounded_line"]
   },
   {
-    "id": "T05_reexport_resolution",
+    "id": "T05_barrel_reexports",
     "category": "blast_radius",
-    "prompt": "Where is `resolve_exported_symbol` defined and how deep does barrel re-export resolution go?",
+    "prompt": "How does the graph resolver follow TypeScript/JavaScript barrel re-exports (export * from), and what prevents infinite recursion cycles?",
     "fcg_queries": [
       {"tool": "slice", "args": ["resolve_exported_symbol"]},
       {"tool": "impact", "args": ["resolve_exported_symbol", "--hops", "1"]}
     ],
     "baseline_grep": "resolve_exported_symbol",
-    "must_contain": ["crates/fcg-core/src/graph.rs", "depth > 8"]
+    "must_contain": ["crates/fcg-core/src/graph.rs", "resolve_exported_symbol", "depth > 8"]
   },
   {
-    "id": "T06_budget_writer",
-    "category": "blast_radius",
-    "prompt": "Find `BudgetedWriter` and list the formatting functions that depend on it.",
+    "id": "T06_incremental_sync_pipeline",
+    "category": "architecture",
+    "prompt": "Trace how incremental indexing avoids re-parsing unchanged files: how do stat checks, BLAKE3 hashing, CAS lookup, and CSR/BM25 rebuild fit together?",
     "fcg_queries": [
-      {"tool": "find", "args": ["BudgetedWriter"]},
-      {"tool": "impact", "args": ["BudgetedWriter", "--hops", "2"]}
+      {"tool": "slice", "args": ["sync_locked"]}
     ],
-    "baseline_grep": "BudgetedWriter",
-    "must_contain": ["budget.rs", "crates/fcg-core/src/lib.rs"]
+    "baseline_grep": "sync_locked",
+    "must_contain": ["crates/fcg-core/src/lib.rs", "sync_locked", "blake3"]
   },
   {
-    "id": "T07_nextjs_bridge",
+    "id": "T07_nextjs_app_router_bridge",
     "category": "framework_bridge",
-    "prompt": "Where is `attach_nextjs_app_route` defined and which file invokes it?",
+    "prompt": "How does fcg infer Next.js App Router HTTP route paths from filesystem layout and connect frontend fetch calls to backend route handlers?",
     "fcg_queries": [
       {"tool": "find", "args": ["attach_nextjs_app_route"]},
       {"tool": "impact", "args": ["attach_nextjs_app_route", "--hops", "1"]}
     ],
     "baseline_grep": "attach_nextjs_app_route",
-    "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "crates/fcg-core/src/extract/mod.rs"]
+    "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "attach_nextjs_app_route"]
   },
   {
-    "id": "T08_nifra_bridge",
+    "id": "T08_nifra_typed_client_bridge",
     "category": "framework_bridge",
-    "prompt": "How does `fcg` connect Nifra typed client calls like `api.users({ id }).get()` to server routes?",
+    "prompt": "How does fcg connect Nifra typed client calls like api.users({ id }).get() to server route handlers across files?",
     "fcg_queries": [
       {"tool": "slice", "args": ["maybe_record_nifra_client_call"]}
     ],
@@ -87,43 +86,45 @@
     "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "maybe_record_nifra_client_call"]
   },
   {
-    "id": "T09_laravel_bridge",
+    "id": "T09_laravel_route_patterns",
     "category": "framework_bridge",
-    "prompt": "Where is `parse_laravel_route` defined and what two Laravel route handler patterns does it support?",
+    "prompt": "How does fcg extract Laravel PHP route definitions and what two controller/handler registration patterns does it support?",
     "fcg_queries": [
       {"tool": "slice", "args": ["parse_laravel_route"]}
     ],
     "baseline_grep": "parse_laravel_route",
-    "must_contain": ["crates/fcg-core/src/extract/polyglot.rs", "::class"]
+    "must_contain": ["crates/fcg-core/src/extract/polyglot.rs", "parse_laravel_route", "::class"]
   },
   {
-    "id": "T10_type_dispatch",
+    "id": "T10_rust_wrapper_type_dispatch",
     "category": "type_dispatch",
-    "prompt": "Where is `unwrap_rust_type_name` defined and which wrapper types does it strip?",
+    "prompt": "When resolving Rust method call targets, how does fcg unwrap smart-pointer and wrapper types like Arc<Mutex<T>> or Box<T>?",
     "fcg_queries": [
       {"tool": "slice", "args": ["unwrap_rust_type_name"]}
     ],
     "baseline_grep": "unwrap_rust_type_name",
-    "must_contain": ["crates/fcg-core/src/extract/rust.rs", "Arc", "Box"]
+    "must_contain": ["crates/fcg-core/src/extract/rust.rs", "unwrap_rust_type_name", "Arc"]
   },
   {
-    "id": "T11_noncode_cargo",
-    "category": "non_code",
-    "prompt": "What minimum Rust version (`rust-version`) is configured for the workspace?",
+    "id": "T11_affected_test_selection",
+    "category": "ci_impact",
+    "prompt": "How does fcg compute transitive affected tests for changed files, and how does it signal incomplete results when target or git-ref limits are hit?",
     "fcg_queries": [
-      {"tool": "find", "args": ["rust-version", "--kind", "text"]}
+      {"tool": "slice", "args": ["affected"]},
+      {"tool": "slice", "args": ["affected_tests"]}
     ],
-    "baseline_grep": "rust-version",
-    "must_contain": ["Cargo.toml", "1.90"]
+    "baseline_grep": "input_truncated",
+    "must_contain": ["crates/fcg-core/src/lib.rs", "crates/fcg-core/src/graph.rs", "input_truncated"]
   },
   {
-    "id": "T12_noncode_vscode",
+    "id": "T12_noncode_workspace_and_vscode",
     "category": "non_code",
-    "prompt": "What MCP server provider ID is registered in the VS Code extension manifest?",
+    "prompt": "What minimum Rust version is configured for this workspace, and what MCP server provider ID is registered in the VS Code extension manifest?",
     "fcg_queries": [
+      {"tool": "find", "args": ["rust-version", "--kind", "text"]},
       {"tool": "find", "args": ["fcg.mcpServerProvider", "--kind", "text"]}
     ],
     "baseline_grep": "fcg.mcpServerProvider",
-    "must_contain": ["editors/vscode/package.json", "fcg.mcpServerProvider"]
+    "must_contain": ["Cargo.toml", "1.90", "editors/vscode/package.json", "fcg.mcpServerProvider"]
   }
 ]

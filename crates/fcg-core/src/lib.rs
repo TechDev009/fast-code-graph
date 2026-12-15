@@ -1334,7 +1334,7 @@ impl Engine {
             out.push_str(&block);
         }
         if omitted > 0 {
-            let note = format!("# omitted: {omitted} spans (raise maxTokens)\n");
+            let note = format!("# omitted: {omitted} spans (raise --max-tokens / maxTokens)\n");
             if estimate_tokens(&out) + estimate_tokens(&note) <= max_tokens {
                 out.push_str(&note);
             }
@@ -1389,19 +1389,23 @@ impl Engine {
         }
 
         // 2. Per-token exact/CI symbol lookup for multi-word queries mentioning specific code
-        // identifiers (snake_case, kebab-case, camelCase, dotted keys, or route paths). Plain
-        // English words are left to BM25 so generic words like "path" or "id" don't outrank
-        // multi-term conceptual matches.
+        // identifiers (snake_case, kebab-case, camelCase/PascalCase with internal uppercase,
+        // dotted keys, or route paths). Plain English words and capitalized proper nouns
+        // (e.g. "Vite", "React", "Server") are left to BM25 so they don't hijack results by
+        // matching `package.json` keys or single-word symbols.
+        let config_intent = query_targets_config(trimmed);
         for raw_tok in trimmed.split(|c: char| {
             !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '/' | '-' | '.'))
         }) {
             let tok = raw_tok.trim_matches(|c: char| matches!(c, '/' | '-' | '.'));
+            let has_internal_upper = tok.len() >= 3
+                && tok.as_bytes()[1..].iter().any(|b| b.is_ascii_uppercase())
+                && tok.bytes().any(|b| b.is_ascii_lowercase());
             let looks_like_code_ident = tok.contains('_')
                 || tok.contains('-')
                 || tok.contains('/')
                 || tok.contains('.')
-                || (tok.bytes().any(|b| b.is_ascii_lowercase())
-                    && tok.bytes().any(|b| b.is_ascii_uppercase()));
+                || has_internal_upper;
             if tok.len() < 3
                 || !looks_like_code_ident
                 || crate::bm25::is_query_stopword(&tok.to_ascii_lowercase())
@@ -1410,6 +1414,13 @@ impl Engine {
             }
             for sym in graph.lookup_symbols_by_name_ci(tok) {
                 if matches!(sym.kind, SymbolKind::File | SymbolKind::Heading) {
+                    continue;
+                }
+                if sym.kind == SymbolKind::ConfigKey
+                    && !config_intent
+                    && !tok.contains('.')
+                    && !tok.contains('-')
+                {
                     continue;
                 }
                 let base = if sym.name == tok { 0.94 } else { 0.88 };
@@ -1429,7 +1440,8 @@ impl Engine {
         }
 
         // Filter by path_prefix, boost exported symbols, prefer code definitions over incidental
-        // doc headings/data keys when BM25 scores are close, and downrank tests when !include_tests.
+        // doc headings/data keys when BM25 scores are close (unless the query explicitly targets
+        // config/manifest files), and downrank tests when !include_tests.
         let mut scored: Vec<(u32, f32)> = cand_scores
             .into_iter()
             .filter_map(|(sym_id, mut score)| {
@@ -1446,7 +1458,12 @@ impl Engine {
                 if score < 0.85 {
                     match sym.kind {
                         SymbolKind::Heading => score *= 0.55,
-                        SymbolKind::ConfigKey => score *= 0.65,
+                        SymbolKind::ConfigKey if !config_intent => {
+                            let is_fixture_or_bench = path.starts_with("bench/")
+                                || path.contains("/bench/")
+                                || path.contains("/fixtures/");
+                            score *= if is_fixture_or_bench { 0.45 } else { 0.85 };
+                        }
                         _ => {}
                     }
                 }
@@ -1751,6 +1768,41 @@ fn is_identifier_like(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+}
+
+fn query_targets_config(query: &str) -> bool {
+    let lower = query.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.')
+        .any(|tok| {
+            matches!(
+                tok,
+                "config"
+                    | "configuration"
+                    | "manifest"
+                    | "package"
+                    | "package.json"
+                    | "cargo.toml"
+                    | "toml"
+                    | "json"
+                    | "yaml"
+                    | "yml"
+                    | "version"
+                    | "rust-version"
+                    | "setting"
+                    | "settings"
+                    | "extension"
+                    | "provider"
+                    | "script"
+                    | "scripts"
+                    | "dependency"
+                    | "dependencies"
+                    | "workspace"
+                    | "workflow"
+                    | "env"
+                    | "dotenv"
+            )
+        })
 }
 
 fn is_test_path(path: &str) -> bool {

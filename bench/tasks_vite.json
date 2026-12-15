@@ -1,0 +1,62 @@
+[
+  {
+    "id": "V01_ssr_transform_blast_radius",
+    "category": "blast_radius",
+    "prompt": "If we change the signature of `ssrTransform`, list all direct (hop-1) and indirect (hop-2) non-test caller functions across Vite's codebase along with their source files.",
+    "baseline_grep": "ssrTransform",
+    "fcg_queries": [
+      { "tool": "impact", "args": ["ssrTransform", "--hops", "2"] }
+    ],
+    "must_contain": ["loadAndTransform", "fetchBundledModule", "transformBundledPayload", "doTransform", "fetchModule"]
+  },
+  {
+    "id": "V02_static_affected_tests",
+    "category": "ci_impact",
+    "prompt": "If we modify `packages/vite/src/node/server/middlewares/static.ts`, which direct (hop-1) test files AND key transitive (hop-2) test files are affected? List the 3 direct spec files and key transitive spec files (including HMR and transformRequest tests).",
+    "baseline_grep": "middlewares/static",
+    "fcg_queries": [
+      { "tool": "affected", "args": ["packages/vite/src/node/server/middlewares/static.ts"] }
+    ],
+    "must_contain": ["dev.spec.ts", "indexHtml.spec.ts", "static.spec.ts", "hmr.spec.ts", "transformRequest.spec.ts"]
+  },
+  {
+    "id": "V03_create_server_to_merge_config_trace",
+    "category": "call_trace",
+    "prompt": "Trace the exact function call chain from `createServer` to `mergeConfig` across files. Name every intermediate function and source file along the call path.",
+    "baseline_grep": "createServer",
+    "fcg_queries": [
+      { "tool": "trace", "args": ["createServer", "mergeConfig"] }
+    ],
+    "must_contain": ["_createServer", "resolveConfig", "config.ts", "utils.ts"]
+  },
+  {
+    "id": "V04_merge_config_impact",
+    "category": "blast_radius",
+    "prompt": "Before refactoring `mergeConfig`, find its non-test callers across Vite's core node modules (config, server, build, ssr). Name the key caller functions and their source files.",
+    "baseline_grep": "mergeConfig",
+    "fcg_queries": [
+      { "tool": "impact", "args": ["mergeConfig", "--hops", "2"] }
+    ],
+    "must_contain": ["resolveConfig", "runConfigHook", "restartServer", "runnerImport"]
+  },
+  {
+    "id": "V05_ssr_affected_tests",
+    "category": "ci_impact",
+    "prompt": "If we modify `packages/vite/src/node/ssr/ssrTransform.ts`, which direct test files directly test it and which transitive server test files are impacted? Name both direct spec files and key transitive server spec files.",
+    "baseline_grep": "ssrTransform",
+    "fcg_queries": [
+      { "tool": "affected", "args": ["packages/vite/src/node/ssr/ssrTransform.ts"] }
+    ],
+    "must_contain": ["ssrLoadModule.spec.ts", "ssrTransform.spec.ts", "transformRequest.spec.ts", "hmr.spec.ts"]
+  },
+  {
+    "id": "V06_monorepo_engines_and_ci",
+    "category": "non_code",
+    "prompt": "From the root Vite monorepo `package.json`, what Node.js `engines.node` version range is required, what package manager is enforced by `preinstall`, and which tools are configured for the `lint` and `format` scripts?",
+    "baseline_grep": "only-allow",
+    "fcg_queries": [
+      { "tool": "explore", "args": ["package.json engines node preinstall lint format scripts"] }
+    ],
+    "must_contain": ["^20.19.0", "pnpm", "oxlint", "oxfmt"]
+  }
+]

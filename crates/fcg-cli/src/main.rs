@@ -99,7 +99,8 @@ enum Command {
         hops: u8,
         #[arg(long)]
         include_tests: bool,
-        #[arg(long, default_value_t = 650)]
+        /// Token ceiling (only used as needed; raise up to 32000 for larger bodies).
+        #[arg(long, default_value_t = 3000)]
         max_tokens: usize,
         #[arg(long)]
         json: bool,

@@ -9,22 +9,26 @@ const FCG_RULE_START: &str = "<!-- fcg:start -->";
 const FCG_RULE_END: &str = "<!-- fcg:end -->";
 const FCG_AGENT_RULE: &str = "\
 <!-- fcg:start -->
-## Code Navigation (`fcg` MCP)
-- Use `fcg_find`, `fcg_impact`, `fcg_outline`, and `fcg_slice` before `grep`/`find` or full-file reads.
-- Use `fcg_impact` before refactoring or deleting symbols to trace callers, callees, HTTP routes, and Tauri IPC edges.
-- Call `fcg_slice` with `SymbolName`, `path#SymbolName`, or `path:start-end` instead of reading whole files.
+## Code Navigation (`fcg`)
+- **Use `fcg` for multi-file and graph work:**
+  - `fcg_impact` (`fcg impact`): blast radius, multi-hop callers/callees, and cross-boundary bridges (HTTP, gRPC, Tauri, frameworks) before refactoring.
+  - `fcg_explore` (`fcg explore`): unfamiliar subsystems or conceptual questions across files (raise `maxTokens` / `--max-tokens` if output is truncated).
+  - `fcg trace` / `fcg affected`: multi-hop execution paths and direct/transitive affected test selection.
+  - `fcg_outline` / `fcg_slice`: skeletons or exact spans (`SymbolName`, `path#SymbolName`, `path:start-end`) in large files.
+- **Skip `fcg` for trivial lookups:** if you already know the exact file path and only need a quick single-file read, edit, or local grep, read it directly instead of adding an extra tool turn.
 <!-- fcg:end -->";
 
 const FCG_CURSOR_MDC: &str = "\
 ---
-description: Prefer fast-code-graph (fcg) MCP tools for codebase discovery, impact analysis, and targeted reading
+description: Use fast-code-graph (fcg) for multi-file discovery, blast-radius impact, and targeted slicing; skip for trivial single-file reads
 alwaysApply: true
 ---
-Use `fcg_find`, `fcg_impact`, `fcg_outline`, and `fcg_slice` before grep/find or full-file reads.
-Call `fcg_slice` with `SymbolName`, `path#SymbolName`, or `path:start-end` instead of reading entire files.
+- Use `fcg_impact`, `fcg_explore`, `fcg_find`, `fcg_outline`, and `fcg_slice` for multi-file exploration, multi-hop callers/blast radius, cross-boundary bridges, and large-file slicing (raise `maxTokens` if truncated).
+- Skip `fcg` when you already know the exact file path for a trivial single-file read or edit.
 ";
 
 const FCG_TOOL_NAMES: &[&str] = &[
+    "fcg_explore",
     "fcg_find",
     "fcg_outline",
     "fcg_impact",
@@ -1391,19 +1395,24 @@ mod tests {
         let cfg = dir.0.join(".claude.json");
         let repo = dir.0.join("my_repo");
         fs::create_dir_all(&repo).expect("create repo");
-        fs::write(
-            &cfg,
-            format!(
-                r#"{{"mcpServers":{{"global_other":{{"command":"node"}}}},"projects":{{"{}":{{"allowedTools":["Read"],"mcpServers":{{"other":{{"command":"uvx"}}}}}},"/other/repo":{{"mcpServers":{{"x":{{"command":"y"}}}}}}}}}}"#,
-                repo.display()
-            ),
-        )
-        .expect("seed");
+        let repo_key = repo.to_string_lossy().into_owned();
+        let seed = json!({
+            "mcpServers": { "global_other": { "command": "node" } },
+            "projects": {
+                &repo_key: {
+                    "allowedTools": ["Read"],
+                    "mcpServers": { "other": { "command": "uvx" } }
+                },
+                "/other/repo": {
+                    "mcpServers": { "x": { "command": "y" } }
+                }
+            }
+        });
+        fs::write(&cfg, serde_json::to_string(&seed).expect("seed json")).expect("seed");
 
         upsert_claude_local_mcp(&cfg, &repo, "/Users/a2/.local/bin/fcg").expect("local install");
         let v: Value =
             serde_json::from_str(&fs::read_to_string(&cfg).expect("read")).expect("json");
-        let repo_key = repo.to_string_lossy().into_owned();
         assert_eq!(v["mcpServers"]["global_other"]["command"], "node");
         assert_eq!(
             v["projects"]["/other/repo"]["mcpServers"]["x"]["command"],

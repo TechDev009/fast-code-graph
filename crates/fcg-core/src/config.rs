@@ -134,7 +134,7 @@ impl Default for McpConfig {
             default_outline_tokens: 800,
             default_impact_tokens: 1000,
             default_slice_tokens: 1200,
-            default_explore_tokens: 650,
+            default_explore_tokens: 3000,
             include_tests_by_default: false,
         }
     }

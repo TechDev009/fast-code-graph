@@ -82,7 +82,37 @@ fcg update --check                          # Check for newer releases
   <img src="docs/assets/benchmark-charts.svg" alt="fcg Benchmark Charts: 96.1% fewer tokens, 12x smaller disk, 7.6x leaner MCP schema" width="100%" />
 </p>
 
-### 1. Head-to-Head vs. 6 Code-Graph MCP Competitors
+### 1. Live AI Coding Agent Benchmark on `vitejs/vite` (3,046 files)
+
+Measured end-to-end with **Codex CLI** (`gpt-6-luna`, `effort=low`) on a real 3,046-file TypeScript monorepo (`vitejs/vite`; `fcg` indexes 2,857 files, 13,512 symbols, 20,616 edges, and 88,845 trigrams in **1,265 ms**). To keep the evaluation strictly apples-to-apples, all three arms ran **CLI-only** (MCP servers disabled) with identical prompts and symmetric smart-routing rules ([raw data](bench/vite/AGENT_EVAL.md)).
+
+| Metric | Baseline (`rg` + shell) | **`fcg` CLI** | CodeGraph CLI |
+| :--- | ---: | ---: | ---: |
+| **Ground-Truth Pass Rate** | 3 / 6 (50%) | **5 / 6 (83%)** | 2 / 6 (33%) |
+| **Median Latency** | 22.0 s | **13.9 s (-37%)** | 15.9 s (-28%) |
+| **Total Context Tokens** | 703,424 | **593,640 (-15.6%)** | 624,226 (-11.3%) |
+| **Shell Tool Calls** | 17 | **16** | 17 |
+
+<details open>
+<summary><strong>Per-task breakdown (Total vs. New/Uncached Tokens &amp; Pass/Recall)</strong></summary>
+
+| Task | Category | Total Tok (`Base / fcg / CG`) | New Tok (`Base / fcg / CG`) | Recall (`Base / fcg / CG`) | Result (`Base / fcg / CG`) |
+| :--- | :--- | :--- | :--- | :---: | :---: |
+| `V01_ssr_transform_blast_radius` | Blast radius | 116.7k / **55.1k** / 164.4k | 9.4k / **5.7k** / 4.6k | 40% / 0% / 0% | FAIL / FAIL / FAIL |
+| `V02_static_affected_tests` | CI impact | 194.5k / **80.7k** / 78.7k | 8.1k / **4.2k** / 4.0k | 100% / **100%** / 0% | PASS / **PASS** / FAIL |
+| `V03_create_server_to_merge_config_trace` | Call trace | 109.9k / **77.4k** / 201.7k | 7.0k / 26.6k / 11.8k | 75% / **100%** / 100% | FAIL / **PASS** / PASS |
+| `V04_merge_config_impact` | Blast radius | 141.0k / 218.7k / 77.4k | 7.6k / **6.8k** / 26.5k | 100% / **100%** / 0% | PASS / **PASS** / **FAIL (quit)** |
+| `V05_ssr_affected_tests` | CI impact | 90.1k / 110.8k / 51.1k | 13.0k / **5.7k** / 1.8k | 50% / **100%** / 0% | **FAIL** / **PASS** / **FAIL (quit)** |
+| `V06_monorepo_engines_and_ci` | Non-code config | 51.2k / **50.9k** / 50.9k | 2.9k / **1.5k** / 1.5k | 100% / **100%** / 100% | PASS / **PASS** / PASS |
+
+> **Why `V04` and `V05` show higher *total* tokens for `fcg` even though `fcg` used *fewer* new tokens:**
+> - **On `V05`, Baseline and CodeGraph both failed/gave up:** CodeGraph quit after **1 shell call (`0%` recall, FAIL)** and Baseline stopped early at **`50%` recall (FAIL)** while burning **2.3× more new tokens** than `fcg` (`12,967` vs. `5,653`). **`fcg` was the only arm to pass (`100%` recall)** while using **56% fewer new tokens than Baseline**.
+> - **On `V04`, CodeGraph gave up (`0%` recall, FAIL) after burning 3.9× more new tokens (`26,503` vs. `6,846`):** `fcg` passed (`100%` recall) slightly faster than Baseline (`29.8s` vs. `30.5s`) and with **10% fewer new tokens** (`6,846` vs. `7,619`). Its `218.7k` total came purely from Codex making 7 small sequential shell calls instead of batching them into 3, replaying ~28k of cached system/prompt prefix on each extra turn.
+> - **Smart routing (`V06`):** On a trivial known-path read of root `package.json`, `fcg`'s steering rules skipped the graph completely (`1` shell call, `100%` recall, zero wasted overhead).
+
+</details>
+
+### 2. Head-to-Head vs. 6 Code-Graph MCP Competitors
 
 Measured on a real **4,690-file** polyglot TypeScript/Rust/TOML/JSON/Markdown/YAML monorepo (`nifra`), targeting symbol `withToolMeta` (`2,569` tokens full file). Latencies are medians of 5 warm MCP `tools/call` round-trips; reproduce anytime with [`bench/head_to_head.py`](bench/head_to_head.py) (raw data: [`bench/HEAD_TO_HEAD.md`](bench/HEAD_TO_HEAD.md)).
 
@@ -96,14 +126,14 @@ Measured on a real **4,690-file** polyglot TypeScript/Rust/TOML/JSON/Markdown/YA
 | **`CodeGraphContext`** | Timeout (>180 s) | — | 0.04 MB | 522.55 ms | 29 / 3,728 tok | 3.71 ms *(empty)* | 1.87 ms *(empty)* | No slice tool | 0/4 |
 | **`codegraph`** | Failed | — | — | 284.83 ms | 1 / 495 tok | Failed | Failed | Failed | 0/4 |
 
-### 2. Multi-Repo Scale & Live MCP Latency ([`bench/multi_repo.py`](bench/multi_repo.py))
+### 3. Multi-Repo Scale & Live MCP Latency ([`bench/multi_repo.py`](bench/multi_repo.py))
 
 | Repository | Files | Symbols | Edges | Cold Index | Warm Sync | 1-File Edit | Disk | MCP Init | Find p50/p95 | Impact p50/p95 | Slice p50 | Avg Token Savings |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `fast-code-graph` | 62 | 891 | 1,666 | 73.5 ms | 7.6 ms | 6.8 ms | 1.62 MB | 5.64 ms | **0.05** / 1.48 ms | **0.05** / 0.07 ms | **0.11 ms** | **97.5%** |
 | `nifra` | 4,690 | 50,068 | 233,871 | 2,485.0 ms | 218.9 ms | 171.5 ms | 60.64 MB | 5.59 ms | **0.08** / 74.42 ms | **0.18** / 0.47 ms | **0.68 ms** | **76.9%** |
 
-### 3. 12-Task Retrieval & Token-Savings Evaluation ([`bench/agent_eval.py`](bench/agent_eval.py))
+### 4. 12-Task Retrieval & Token-Savings Evaluation ([`bench/agent_eval.py`](bench/agent_eval.py))
 
 Comparing baseline `git grep` + full-file reads (up to 8 files) against `fcg` (`find` / `impact` / `slice`) on 12 ground-truth engineering tasks ([`bench/tasks_fcg.json`](bench/tasks_fcg.json)):
 
@@ -137,7 +167,7 @@ Comparing baseline `git grep` + full-file reads (up to 8 files) against `fcg` (`
 
 ### Launch Demo
 
-[Watch the 85-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
+[Watch the 28-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
 
 ### 1. Surgical 3-Step Agent Loop (`812 tok` total vs. `2,569+ tok` per file read)
 
@@ -241,7 +271,7 @@ Prefer a native editor integration? [`editors/vscode/`](editors/vscode/) ships a
 
 | Tool | Purpose | Key Parameters | Default Budget |
 | :--- | :--- | :--- | ---: |
-| `fcg_explore` | Single-call code exploration: ranked entry points, session-deduped source slices, and related callers/callees for natural-language or symbol queries | `query`, `pathPrefix`, `maxEntries` (1–8), `hops` (1–3), `includeTests`, `maxTokens`, `json` | 650 tok |
+| `fcg_explore` | Single-call code exploration: ranked entry points, session-deduped source slices, and related callers/callees for natural-language or symbol queries | `query`, `pathPrefix`, `maxEntries` (1–8), `hops` (1–3), `includeTests`, `maxTokens` (up to 32,000), `json` | 3,000 tok |
 | `fcg_find` | Hybrid O(log N) symbol + BM25 + trigram full-text search across all indexed files | `query`, `kind` (`all\|symbol\|file\|text`), `pathPrefix`, `maxTokens`, `json` | 1,200 tok |
 | `fcg_outline` | Compact file skeletons (signatures & line ranges, no bodies) for 1–10 files | `paths`, `depth` (`1\|2`), `maxTokens`, `json` | 1,500 tok |
 | `fcg_impact` | Ranked blast radius (callers/callees/importers) for symbol, file, or `git:<ref>`; optional single-call Context Bundle | `target`, `direction` (`callers\|callees\|both`), `hops` (1–4), `includeTests`, `bundle`, `maxTokens`, `json` | 1,200 tok |
