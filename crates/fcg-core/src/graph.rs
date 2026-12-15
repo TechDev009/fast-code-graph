@@ -1199,15 +1199,17 @@ impl CodeGraph {
                 let path_str = path.to_owned();
                 changed_files.push(path_str.clone());
                 if Lang::is_test_path(path) {
-                    by_test_file.entry(path_str.clone()).or_insert(AffectedTest {
-                        file_path: path_str.clone(),
-                        hop: 0,
-                        direct: true,
-                        edge_kind: "CHANGED".to_owned(),
-                        test_symbol: path_str.clone(),
-                        via_symbol: path_str,
-                        line_start: 1,
-                    });
+                    by_test_file
+                        .entry(path_str.clone())
+                        .or_insert(AffectedTest {
+                            file_path: path_str.clone(),
+                            hop: 0,
+                            direct: true,
+                            edge_kind: "CHANGED".to_owned(),
+                            test_symbol: path_str.clone(),
+                            via_symbol: path_str,
+                            line_start: 1,
+                        });
                 }
             }
             for sym_id in self.file_symbol_ids(fid) {
@@ -1297,8 +1299,16 @@ impl CodeGraph {
                 transitive.push(test);
             }
         }
-        direct.sort_by(|a, b| a.hop.cmp(&b.hop).then_with(|| a.file_path.cmp(&b.file_path)));
-        transitive.sort_by(|a, b| a.hop.cmp(&b.hop).then_with(|| a.file_path.cmp(&b.file_path)));
+        direct.sort_by(|a, b| {
+            a.hop
+                .cmp(&b.hop)
+                .then_with(|| a.file_path.cmp(&b.file_path))
+        });
+        transitive.sort_by(|a, b| {
+            a.hop
+                .cmp(&b.hop)
+                .then_with(|| a.file_path.cmp(&b.file_path))
+        });
 
         AffectedTestsResult {
             changed_files,

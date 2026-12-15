@@ -107,7 +107,8 @@ fn is_stopword(tok: &str) -> bool {
 pub fn is_query_stopword(tok: &str) -> bool {
     matches!(
         tok,
-        "how" | "does"
+        "how"
+            | "does"
             | "do"
             | "did"
             | "what"

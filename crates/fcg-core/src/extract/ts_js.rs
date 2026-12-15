@@ -135,7 +135,13 @@ pub fn attach_nextjs_middleware_routes(rel_path: &str, parsed: &mut ParsedFile, 
             matches!(s.name.as_str(), "middleware" | "proxy")
                 && matches!(s.kind, SymbolKind::Function | SymbolKind::Const)
         })
-        .map(|(i, s)| (u32::try_from(i).unwrap_or(u32::MAX), s.name.clone(), s.line_start));
+        .map(|(i, s)| {
+            (
+                u32::try_from(i).unwrap_or(u32::MAX),
+                s.name.clone(),
+                s.line_start,
+            )
+        });
     let Some((_, mw_name, mw_line)) = mw_sym else {
         return;
     };
@@ -756,10 +762,8 @@ impl<'a> ExtractCtx<'a> {
                         }
                     } else if let Some(fn_name) = parent_name {
                         if let Some(arg0_ident) = self.first_ident_arg(node) {
-                            if let Some(pidx) = self
-                                .current_fn_params
-                                .iter()
-                                .position(|p| p == &arg0_ident)
+                            if let Some(pidx) =
+                                self.current_fn_params.iter().position(|p| p == &arg0_ident)
                             {
                                 self.tauri_wrappers.insert(fn_name.to_owned(), pidx);
                             }
@@ -963,8 +967,16 @@ impl<'a> ExtractCtx<'a> {
                             let skip_non_http = receiver.as_deref().is_some_and(|r| {
                                 matches!(
                                     r.to_ascii_lowercase().as_str(),
-                                    "react" | "vue" | "pinia" | "chai" | "dayjs" | "moment"
-                                        | "i18next" | "unified" | "remark" | "rehype"
+                                    "react"
+                                        | "vue"
+                                        | "pinia"
+                                        | "chai"
+                                        | "dayjs"
+                                        | "moment"
+                                        | "i18next"
+                                        | "unified"
+                                        | "remark"
+                                        | "rehype"
                                 )
                             });
                             if !skip_non_http {
@@ -975,7 +987,8 @@ impl<'a> ExtractCtx<'a> {
                                     route_enclosing = Some(ridx);
                                 }
                             }
-                        } else if let Some(ridx) = self.maybe_record_http_route(node, prop_name, line)
+                        } else if let Some(ridx) =
+                            self.maybe_record_http_route(node, prop_name, line)
                         {
                             route_enclosing = Some(ridx);
                         } else if matches!(
@@ -1161,14 +1174,16 @@ impl<'a> ExtractCtx<'a> {
                 "identifier" => {
                     let name = self.text(arg);
                     if !matches!(name, "undefined" | "null" | "true" | "false") {
-                        self.file_middlewares.push((prefix.clone(), name.to_owned()));
+                        self.file_middlewares
+                            .push((prefix.clone(), name.to_owned()));
                     }
                 }
                 "member_expression" => {
                     if let Some(prop) = arg.child_by_field_name("property") {
                         let name = self.text(prop);
                         if !name.is_empty() {
-                            self.file_middlewares.push((prefix.clone(), name.to_owned()));
+                            self.file_middlewares
+                                .push((prefix.clone(), name.to_owned()));
                         }
                     }
                 }
@@ -2200,10 +2215,7 @@ impl<'a> ExtractCtx<'a> {
             return;
         };
         let line = Self::line_start(obj_node);
-        let sig = compact_signature(
-            &format!("ROUTE {raw_path} -> {}", targets.join(", ")),
-            150,
-        );
+        let sig = compact_signature(&format!("ROUTE {raw_path} -> {}", targets.join(", ")), 150);
         let route_idx = self.push_symbol(
             nav_key,
             None,

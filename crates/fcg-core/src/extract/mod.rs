@@ -204,9 +204,9 @@ fn derive_file_based_nav_path(rel_path: &str) -> Option<String> {
         if leaf.starts_with('_') || matches!(leaf, "404" | "500") {
             return None;
         }
-        let stripped = stem
-            .strip_suffix("/index")
-            .unwrap_or(if stem == "index" { "" } else { stem });
+        let stripped =
+            stem.strip_suffix("/index")
+                .unwrap_or(if stem == "index" { "" } else { stem });
         return Some(format_clean_route_segments(stripped));
     }
 
@@ -216,10 +216,7 @@ fn derive_file_based_nav_path(rel_path: &str) -> Option<String> {
 fn format_clean_route_segments(raw_dir: &str) -> String {
     let mut segs: Vec<&str> = Vec::new();
     for seg in raw_dir.split('/') {
-        if seg.is_empty()
-            || (seg.starts_with('(') && seg.ends_with(')'))
-            || seg.starts_with('@')
-        {
+        if seg.is_empty() || (seg.starts_with('(') && seg.ends_with(')')) || seg.starts_with('@') {
             continue;
         }
         segs.push(seg);

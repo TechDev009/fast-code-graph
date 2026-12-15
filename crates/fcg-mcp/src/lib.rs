@@ -621,12 +621,9 @@ fn handle_tool_call(
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: query".to_owned()))?;
             let path_prefix = args.get("pathPrefix").and_then(Value::as_str);
-            let max_entries = usize::try_from(
-                args.get("maxEntries")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(4),
-            )
-            .unwrap_or(4);
+            let max_entries =
+                usize::try_from(args.get("maxEntries").and_then(Value::as_u64).unwrap_or(4))
+                    .unwrap_or(4);
             let hops =
                 u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(2)).unwrap_or(2);
             let include_tests = args
@@ -771,8 +768,7 @@ fn handle_tool_call(
                     } else {
                         let slice_budget = (body_budget * 55 / 100).min(body_budget);
                         let slice_txt = format_slice_deduped(&slices, slice_budget, seen_slices);
-                        let impact_budget =
-                            body_budget.saturating_sub(estimate_tokens(&slice_txt));
+                        let impact_budget = body_budget.saturating_sub(estimate_tokens(&slice_txt));
                         if impact_budget > 24 {
                             let impact_txt = engine.format_impact(
                                 target,
@@ -1151,7 +1147,10 @@ fn truncate_slice_entry_for_json(slice: &SliceEntry, max_item_bytes: usize) -> O
     }
     // Binary search for the largest UTF-8 prefix of `slice.content` whose JSON serialization fits.
     let mut lo = 0usize;
-    let mut hi = slice.content.len().min(max_item_bytes.saturating_sub(base_len));
+    let mut hi = slice
+        .content
+        .len()
+        .min(max_item_bytes.saturating_sub(base_len));
     let mut best = String::new();
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
@@ -1209,7 +1208,11 @@ fn budget_json_slices(
             if let Some(clipped) = truncate_slice_entry_for_json(slice, budget_bytes) {
                 kept.push(clipped);
                 content_truncated = true;
-                return (kept, slices.len().saturating_sub(idx + 1), content_truncated);
+                return (
+                    kept,
+                    slices.len().saturating_sub(idx + 1),
+                    content_truncated,
+                );
             }
         }
         return (kept, slices.len().saturating_sub(idx), content_truncated);
@@ -1569,10 +1572,7 @@ mod tests {
             .as_str()
             .expect("text1");
         assert!(text1.contains("# fcg_explore"), "text1={text1}");
-        assert!(
-            text1.contains("validate_session_token"),
-            "text1={text1}"
-        );
+        assert!(text1.contains("validate_session_token"), "text1={text1}");
         assert!(text1.contains("authenticate_request"), "text1={text1}");
 
         // Second identical call deduplicates already-shown code spans
@@ -1640,7 +1640,9 @@ mod tests {
         });
         let jresp = handle_request(&engine, &freshness, false, &mut cache, &json_slice_req)
             .expect("json slice resp");
-        let jtext = jresp["result"]["content"][0]["text"].as_str().expect("jtext");
+        let jtext = jresp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("jtext");
         assert!(
             estimate_tokens(jtext) <= 128,
             "expected JSON <= 128 tokens, got {} tokens: {jtext}",
@@ -1653,8 +1655,14 @@ mod tests {
 
         // 3. fcg_find / fcg_explore JSON responses also carry structured freshness and obey maxTokens
         for (tool, args) in [
-            ("fcg_find", json!({ "query": "target_fn", "maxTokens": 128, "json": true })),
-            ("fcg_explore", json!({ "query": "validate_session_token", "maxTokens": 256, "json": true })),
+            (
+                "fcg_find",
+                json!({ "query": "target_fn", "maxTokens": 128, "json": true }),
+            ),
+            (
+                "fcg_explore",
+                json!({ "query": "validate_session_token", "maxTokens": 256, "json": true }),
+            ),
         ] {
             let req = json!({
                 "jsonrpc": "2.0",
@@ -1680,9 +1688,18 @@ mod tests {
         // 4. Tight 64-token budget and 128-token long-query budget in fcg_explore / fcg_find JSON mode
         let long_query = format!("validate_session_token {}", "context ".repeat(120));
         for (tool, args) in [
-            ("fcg_explore", json!({ "query": "validate_session_token", "maxTokens": 64, "json": true })),
-            ("fcg_explore", json!({ "query": long_query, "maxTokens": 128, "json": true })),
-            ("fcg_find", json!({ "query": long_query, "maxTokens": 64, "json": true })),
+            (
+                "fcg_explore",
+                json!({ "query": "validate_session_token", "maxTokens": 64, "json": true }),
+            ),
+            (
+                "fcg_explore",
+                json!({ "query": long_query, "maxTokens": 128, "json": true }),
+            ),
+            (
+                "fcg_find",
+                json!({ "query": long_query, "maxTokens": 64, "json": true }),
+            ),
         ] {
             let req = json!({
                 "jsonrpc": "2.0",

@@ -1367,7 +1367,11 @@ fn affected_tests_finds_direct_and_deep_transitive_tests() {
     let dir = TempDir::new().expect("tempdir");
     let root = dir.path();
 
-    write(root, "src/core.ts", "export function coreFn() { return 1; }\n");
+    write(
+        root,
+        "src/core.ts",
+        "export function coreFn() { return 1; }\n",
+    );
     write(
         root,
         "src/svc1.ts",
@@ -1580,11 +1584,15 @@ export async function fetchGpuCrossFile() {
         .impact("notifyBilling", ImpactDirection::Callers, 2, false)
         .expect("event emitter callers");
     assert!(
-        billing_callers.iter().any(|h| h.symbol == "event:order:paid"),
+        billing_callers
+            .iter()
+            .any(|h| h.symbol == "event:order:paid"),
         "expected event:order:paid route caller for notifyBilling, got: {billing_callers:?}"
     );
     assert!(
-        billing_callers.iter().any(|h| h.symbol == "completeCheckout"),
+        billing_callers
+            .iter()
+            .any(|h| h.symbol == "completeCheckout"),
         "expected completeCheckout emitter in notifyBilling callers, got: {billing_callers:?}"
     );
 
@@ -1653,7 +1661,6 @@ export async function fetchGpuCrossFile() {
     );
 }
 
-
 #[test]
 fn invalid_git_ref_returns_explicit_error_in_affected_and_impact() {
     let dir = TempDir::new().expect("tempdir");
@@ -1667,7 +1674,11 @@ fn invalid_git_ref_returns_explicit_error_in_affected_and_impact() {
         .expect("git init");
     assert!(status.success(), "git init failed");
 
-    write(root, "src/app.ts", "export function runApp() { return 1; }\n");
+    write(
+        root,
+        "src/app.ts",
+        "export function runApp() { return 1; }\n",
+    );
     let _ = std::process::Command::new("git")
         .current_dir(root)
         .args(["add", "."])
@@ -1698,7 +1709,12 @@ fn invalid_git_ref_returns_explicit_error_in_affected_and_impact() {
     );
 
     let err_impact = engine
-        .impact("git:nonexistent_ref_xyz", ImpactDirection::Callers, 2, false)
+        .impact(
+            "git:nonexistent_ref_xyz",
+            ImpactDirection::Callers,
+            2,
+            false,
+        )
         .expect_err("invalid git ref must error in impact()");
     assert!(
         matches!(err_impact, fcg_core::FcgError::InvalidInput(_)),
@@ -1758,7 +1774,10 @@ fn format_slice_enforces_token_budget_on_huge_single_line_utf8_file() {
     let slices = engine
         .slice(&["src/bundle.js:1".to_owned()], 0)
         .expect("slice");
-    assert!(!slices.is_empty(), "expected non-empty slice for src/bundle.js");
+    assert!(
+        !slices.is_empty(),
+        "expected non-empty slice for src/bundle.js"
+    );
     let out = engine.format_slice(&slices, 128);
     let toks = fcg_core::budget::estimate_tokens(&out);
     assert!(
@@ -1770,7 +1789,6 @@ fn format_slice_enforces_token_budget_on_huge_single_line_utf8_file() {
         "expected truncation notice in output:\n{out}"
     );
 }
-
 
 #[test]
 fn git_affected_handles_unicode_and_spaced_filenames() {

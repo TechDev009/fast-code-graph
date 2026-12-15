@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::bm25::Bm25Index;
-use crate::budget::{enforce_token_budget, estimate_tokens, format_slice_block_truncated, BudgetedWriter};
+use crate::budget::{
+    enforce_token_budget, estimate_tokens, format_slice_block_truncated, BudgetedWriter,
+};
 use crate::cas::{
     CasStore, ManifestData, ManifestEntry, NewCasBlob, WorktreeManifest, FLAG_AST_ELIGIBLE,
     FLAG_BINARY,
@@ -1391,9 +1393,9 @@ impl Engine {
         // identifiers (snake_case, kebab-case, camelCase, dotted keys, or route paths). Plain
         // English words are left to BM25 so generic words like "path" or "id" don't outrank
         // multi-term conceptual matches.
-        for raw_tok in trimmed
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '/' | '-' | '.')))
-        {
+        for raw_tok in trimmed.split(|c: char| {
+            !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '/' | '-' | '.'))
+        }) {
             let tok = raw_tok.trim_matches(|c: char| matches!(c, '/' | '-' | '.'));
             let looks_like_code_ident = tok.contains('_')
                 || tok.contains('-')

@@ -97,7 +97,16 @@ pub fn extract_web_sfc(lang: Lang, bytes: &[u8]) -> ParsedFile {
             }
         }
 
-        for attr in [" href=\"", " href='", "\thref=\"", "\thref='", " to=\"", " to='", "\tto=\"", "\tto='"] {
+        for attr in [
+            " href=\"",
+            " href='",
+            "\thref=\"",
+            "\thref='",
+            " to=\"",
+            " to='",
+            "\tto=\"",
+            "\tto='",
+        ] {
             let quote = attr.as_bytes()[attr.len() - 1] as char;
             let mut scan = line;
             while let Some(pos) = scan.find(attr) {
