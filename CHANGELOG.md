@@ -2,6 +2,17 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.3] - 2026-12-16
+
+### Added
+- **Vite Codex agent benchmark**: Added `bench/tasks_vite.json` and `bench/vite/` (`AGENT_EVAL.md`, `agent_eval.json`) plus updated `bench/agent_eval.py` and `README.md` with multi-repo Codex evaluation results.
+
+### Changed
+- **Explore budget & smart routing**: Raised the default `fcg explore` / `fcg_explore` token ceiling from `650` to `3000` (configurable up to `32000` via `--max-tokens` / `maxTokens`), improved truncation hints, updated BM25 config-intent scoring (`query_targets_config`) so manifest/config queries preserve `ConfigKey` ranking while downranking benchmark/fixture configs, and refined `fcg install` agent rules (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/fcg.mdc`) to route multi-file graph tasks to `fcg` while skipping trivial single-file reads.
+
+### Fixed
+- **Windows JSON test**: Fixed `upsert_claude_local_mcp` test serialization in `crates/fcg-cli/src/install.rs` to use `serde_json::json!` so Windows backslash paths are escaped properly.
+
 ## [0.3.2] - 2026-12-15
 
 ### Added
