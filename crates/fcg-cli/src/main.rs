@@ -259,9 +259,12 @@ enum Command {
         #[arg(long)]
         target: Option<String>,
         /// Write a repo-local project config (e.g. `.mcp.json`) instead of global user config.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "local")]
         project: bool,
-        /// Repository root used when `--project` is set.
+        /// Write a Claude local per-repo config in `~/.claude.json` (`projects.<repo>.mcpServers`) without modifying repo files.
+        #[arg(long, conflicts_with = "project")]
+        local: bool,
+        /// Repository root used when `--project` or `--local` is set.
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Override the `fcg` binary path written to agent configs.
@@ -285,9 +288,12 @@ enum Command {
         #[arg(long)]
         target: Option<String>,
         /// Remove from repo-local project config (e.g. `.mcp.json`) instead of global user config.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "local")]
         project: bool,
-        /// Repository root used when `--project` is set.
+        /// Remove Claude local per-repo config from `~/.claude.json` (`projects.<repo>.mcpServers`).
+        #[arg(long, conflicts_with = "project")]
+        local: bool,
+        /// Repository root used when `--project` or `--local` is set.
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Show which configs would be modified without writing to disk.
@@ -437,6 +443,7 @@ fn main() -> ExitCode {
             list,
             target,
             project,
+            local,
             path,
             bin,
             no_rules,
@@ -445,16 +452,18 @@ fn main() -> ExitCode {
             if list {
                 install::print_agent_status()
             } else {
-                install::run_install(
-                    &targets,
-                    all,
-                    target.as_deref(),
-                    project,
-                    &path,
-                    bin.as_deref(),
-                    no_rules,
-                    dry_run,
-                )
+                install::InstallScope::from_flags(project, local).and_then(|scope| {
+                    install::run_install(
+                        &targets,
+                        all,
+                        target.as_deref(),
+                        scope,
+                        &path,
+                        bin.as_deref(),
+                        no_rules,
+                        dry_run,
+                    )
+                })
             }
         }
         Command::Uninstall {
@@ -462,9 +471,12 @@ fn main() -> ExitCode {
             all,
             target,
             project,
+            local,
             path,
             dry_run,
-        } => install::run_uninstall(&targets, all, target.as_deref(), project, &path, dry_run),
+        } => install::InstallScope::from_flags(project, local).and_then(|scope| {
+            install::run_uninstall(&targets, all, target.as_deref(), scope, &path, dry_run)
+        }),
     };
 
     match res {

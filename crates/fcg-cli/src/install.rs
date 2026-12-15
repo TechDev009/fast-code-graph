@@ -33,6 +33,34 @@ const FCG_TOOL_NAMES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallScope {
+    Global,
+    Project,
+    Local,
+}
+
+impl InstallScope {
+    pub fn from_flags(project: bool, local: bool) -> Result<Self, FcgError> {
+        match (project, local) {
+            (true, true) => Err(FcgError::InvalidInput(
+                "--project and --local cannot be used together".into(),
+            )),
+            (true, false) => Ok(Self::Project),
+            (false, true) => Ok(Self::Local),
+            (false, false) => Ok(Self::Global),
+        }
+    }
+    pub fn resolve_root(self, repo_path: &Path) -> Option<PathBuf> {
+        match self {
+            Self::Global => None,
+            Self::Project | Self::Local => {
+                Some(fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentTarget {
     Claude,
     ClaudeDesktop,
@@ -219,7 +247,7 @@ fn resolve_target_selection(
     all: bool,
     target_flag: Option<&str>,
     home: &Path,
-    project: bool,
+    scope: InstallScope,
 ) -> Result<Vec<AgentTarget>, FcgError> {
     if all {
         return Ok(ALL_TARGETS.to_vec());
@@ -227,7 +255,7 @@ fn resolve_target_selection(
     if !positional.is_empty() {
         let mut out = Vec::new();
         for item in positional {
-            for parsed in resolve_targets(item, home, project)? {
+            for parsed in resolve_targets(item, home, scope)? {
                 if !out.contains(&parsed) {
                     out.push(parsed);
                 }
@@ -235,7 +263,38 @@ fn resolve_target_selection(
         }
         return Ok(out);
     }
-    resolve_targets(target_flag.unwrap_or("auto"), home, project)
+    resolve_targets(target_flag.unwrap_or("auto"), home, scope)
+}
+
+struct InstallContext {
+    home: PathBuf,
+    scoped_root: Option<PathBuf>,
+    targets: Vec<AgentTarget>,
+}
+
+impl InstallContext {
+    fn project_root(&self, scope: InstallScope) -> Option<&Path> {
+        (scope == InstallScope::Project)
+            .then_some(self.scoped_root.as_deref())
+            .flatten()
+    }
+}
+
+fn prepare_install_context(
+    positional_targets: &[String],
+    all: bool,
+    target_flag: Option<&str>,
+    scope: InstallScope,
+    repo_path: &Path,
+) -> Result<InstallContext, FcgError> {
+    let home = home_dir()?;
+    let scoped_root = scope.resolve_root(repo_path);
+    let targets = resolve_target_selection(positional_targets, all, target_flag, &home, scope)?;
+    Ok(InstallContext {
+        home,
+        scoped_root,
+        targets,
+    })
 }
 
 // 1:1 mapping from CLI install subcommand flags.
@@ -244,22 +303,16 @@ pub fn run_install(
     positional_targets: &[String],
     all: bool,
     target_flag: Option<&str>,
-    project: bool,
+    scope: InstallScope,
     repo_path: &Path,
     bin_override: Option<&str>,
     no_rules: bool,
     dry_run: bool,
 ) -> Result<(), FcgError> {
-    let bin = resolve_bin_path(bin_override);
-    let home = home_dir()?;
-    let project_root = if project {
-        Some(fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()))
-    } else {
-        None
-    };
-
-    let targets = resolve_target_selection(positional_targets, all, target_flag, &home, project)?;
-    if targets.is_empty() {
+    let bin = resolve_bin_path(bin_override, scope);
+    let ctx = prepare_install_context(positional_targets, all, target_flag, scope, repo_path)?;
+    let project_root = ctx.project_root(scope);
+    if ctx.targets.is_empty() {
         println!(
             "No supported coding agent config directories detected.\n\
              Run `fcg install --list` to see all 14 supported agents, pass targets like `fcg install claude cursor`, \
@@ -270,24 +323,51 @@ pub fn run_install(
 
     let mut updated = 0usize;
     let allow_auto = !no_rules;
+    let skip_tracked_project_rules =
+        scope == InstallScope::Project && project_root.is_some_and(has_tracked_rule_files);
 
-    for agent in targets {
-        let Some(cfg_path) = agent.config_path(&home, project_root.as_deref()) else {
+    for &agent in &ctx.targets {
+        if scope == InstallScope::Local && agent != AgentTarget::Claude {
+            continue;
+        }
+        let Some(cfg_path) = agent.config_path(&ctx.home, project_root) else {
             continue;
         };
         if dry_run {
-            println!(
-                "[dry-run] would configure {} -> {} (command: {} mcp .)",
-                agent.name(),
-                cfg_path.display(),
-                bin
-            );
+            if scope == InstallScope::Local {
+                let repo_key = ctx
+                    .scoped_root
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                println!(
+                    "[dry-run] would configure {} (local) -> {} (projects[\"{}\"].mcpServers.fcg, command: {} mcp .)",
+                    agent.name(),
+                    cfg_path.display(),
+                    repo_key,
+                    bin
+                );
+            } else {
+                println!(
+                    "[dry-run] would configure {} -> {} (command: {} mcp .)",
+                    agent.name(),
+                    cfg_path.display(),
+                    bin
+                );
+            }
             updated += 1;
             continue;
         }
+        let is_project = scope == InstallScope::Project;
         match agent {
+            AgentTarget::Claude if scope == InstallScope::Local => {
+                let root = ctx.scoped_root.as_deref().ok_or_else(|| {
+                    FcgError::InvalidInput("missing repository root for --local".into())
+                })?;
+                upsert_claude_local_mcp(&cfg_path, root, &bin)?;
+            }
             AgentTarget::Codex => upsert_codex_toml(&cfg_path, &bin)?,
-            AgentTarget::Copilot if project => upsert_vscode_mcp(&cfg_path, &bin)?,
+            AgentTarget::Copilot if is_project => upsert_vscode_mcp(&cfg_path, &bin)?,
             AgentTarget::Opencode => upsert_opencode_json(&cfg_path, &bin)?,
             AgentTarget::Zed => upsert_zed_settings(&cfg_path, &bin)?,
             AgentTarget::Gemini => upsert_gemini_mcp(&cfg_path, &bin, allow_auto)?,
@@ -298,16 +378,42 @@ pub fn run_install(
                 upsert_auto_approve_mcp(&cfg_path, &bin, "alwaysAllow", allow_auto)?;
             }
             AgentTarget::Amp => upsert_json_key_mcp(&cfg_path, "amp.mcpServers", &bin)?,
-            AgentTarget::Continue if project => upsert_continue_project_mcp(&cfg_path, &bin)?,
+            AgentTarget::Continue if is_project => upsert_continue_project_mcp(&cfg_path, &bin)?,
             AgentTarget::Continue => upsert_continue_global_config(&cfg_path, &bin)?,
             _ => upsert_json_mcp(&cfg_path, &bin)?,
         }
-        println!("configured {} -> {}", agent.name(), cfg_path.display());
+        if scope == InstallScope::Local {
+            let repo_key = ctx
+                .scoped_root
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            println!(
+                "configured {} (local for {}) -> {}",
+                agent.name(),
+                repo_key,
+                cfg_path.display()
+            );
+        } else {
+            println!("configured {} -> {}", agent.name(), cfg_path.display());
+        }
 
-        if !no_rules {
-            install_agent_rules(agent, &home, project_root.as_deref())?;
+        if !no_rules && scope != InstallScope::Local && !skip_tracked_project_rules {
+            install_agent_rules(agent, &ctx.home, project_root)?;
         }
         updated += 1;
+    }
+
+    if updated == 0 && scope == InstallScope::Local {
+        return Err(FcgError::InvalidInput(
+            "--local is only supported for `claude`".into(),
+        ));
+    }
+
+    if skip_tracked_project_rules && !no_rules && !dry_run && updated > 0 {
+        println!(
+            "skipped updating steering rules (`CLAUDE.md`/`AGENTS.md` is tracked by git; use `--local` for untracked personal setup)."
+        );
     }
 
     if updated > 0 && !dry_run {
@@ -322,22 +428,19 @@ pub fn run_uninstall(
     positional_targets: &[String],
     all: bool,
     target_flag: Option<&str>,
-    project: bool,
+    scope: InstallScope,
     repo_path: &Path,
     dry_run: bool,
 ) -> Result<(), FcgError> {
-    let home = home_dir()?;
-    let project_root = if project {
-        Some(fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf()))
-    } else {
-        None
-    };
-
-    let targets = resolve_target_selection(positional_targets, all, target_flag, &home, project)?;
+    let ctx = prepare_install_context(positional_targets, all, target_flag, scope, repo_path)?;
+    let project_root = ctx.project_root(scope);
     let mut removed = 0usize;
 
-    for agent in targets {
-        let Some(cfg_path) = agent.config_path(&home, project_root.as_deref()) else {
+    for &agent in &ctx.targets {
+        if scope == InstallScope::Local && agent != AgentTarget::Claude {
+            continue;
+        }
+        let Some(cfg_path) = agent.config_path(&ctx.home, project_root) else {
             continue;
         };
         if cfg_path.is_file() {
@@ -349,13 +452,22 @@ pub fn run_uninstall(
                 );
                 removed += 1;
             } else {
+                let is_project = scope == InstallScope::Project;
                 let changed = match agent {
+                    AgentTarget::Claude if scope == InstallScope::Local => {
+                        let root = ctx.scoped_root.as_deref().ok_or_else(|| {
+                            FcgError::InvalidInput("missing repository root for --local".into())
+                        })?;
+                        remove_claude_local_mcp(&cfg_path, root)?
+                    }
                     AgentTarget::Codex => remove_codex_toml(&cfg_path)?,
-                    AgentTarget::Copilot if project => remove_json_key_mcp(&cfg_path, "servers")?,
+                    AgentTarget::Copilot if is_project => {
+                        remove_json_key_mcp(&cfg_path, "servers")?
+                    }
                     AgentTarget::Opencode => remove_json_key_mcp(&cfg_path, "mcp")?,
                     AgentTarget::Zed => remove_json_key_mcp(&cfg_path, "context_servers")?,
                     AgentTarget::Amp => remove_json_key_mcp(&cfg_path, "amp.mcpServers")?,
-                    AgentTarget::Continue if project => {
+                    AgentTarget::Continue if is_project => {
                         fs::remove_file(&cfg_path)?;
                         true
                     }
@@ -373,8 +485,8 @@ pub fn run_uninstall(
             }
         }
 
-        if !dry_run {
-            uninstall_agent_rules(agent, &home, project_root.as_deref())?;
+        if !dry_run && scope != InstallScope::Local {
+            uninstall_agent_rules(agent, &ctx.home, project_root)?;
         }
     }
 
@@ -406,7 +518,11 @@ fn install_agent_rules(
     match agent {
         AgentTarget::Claude => {
             let (claude_md, settings) = claude_rule_paths(home, project_root);
-            upsert_marked_rule(&claude_md)?;
+            let skip_new_claude_md = project_root
+                .is_some_and(|root| !claude_md.exists() && root.join("AGENTS.md").exists());
+            if !skip_new_claude_md {
+                upsert_marked_rule(&claude_md)?;
+            }
             upsert_claude_allow(&settings)?;
         }
         AgentTarget::Cursor => {
@@ -531,9 +647,13 @@ fn uninstall_agent_rules(
     Ok(())
 }
 
-fn resolve_targets(target: &str, home: &Path, project: bool) -> Result<Vec<AgentTarget>, FcgError> {
+fn resolve_targets(
+    target: &str,
+    home: &Path,
+    scope: InstallScope,
+) -> Result<Vec<AgentTarget>, FcgError> {
     if target.eq_ignore_ascii_case("auto") {
-        if project {
+        if scope != InstallScope::Global {
             return Ok(vec![AgentTarget::Claude]);
         }
         Ok(ALL_TARGETS
@@ -544,6 +664,18 @@ fn resolve_targets(target: &str, home: &Path, project: bool) -> Result<Vec<Agent
     } else {
         AgentTarget::parse(target)
     }
+}
+
+fn has_tracked_rule_files(project_root: &Path) -> bool {
+    let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(project_root)
+        .args(["ls-files", "--", "CLAUDE.md", "AGENTS.md"])
+        .output()
+    else {
+        return false;
+    };
+    output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
 }
 
 fn app_support_dir(home: &Path) -> PathBuf {
@@ -584,9 +716,12 @@ fn zed_config_dir(home: &Path) -> PathBuf {
     }
 }
 
-fn resolve_bin_path(bin_override: Option<&str>) -> String {
+fn resolve_bin_path(bin_override: Option<&str>, scope: InstallScope) -> String {
     if let Some(b) = bin_override {
         return b.to_owned();
+    }
+    if scope == InstallScope::Project {
+        return "fcg".to_owned();
     }
     std::env::current_exe()
         .ok()
@@ -638,6 +773,61 @@ fn write_json_object(path: &Path, root: Map<String, Value>) -> Result<(), FcgErr
 
 fn upsert_json_mcp(path: &Path, bin: &str) -> Result<(), FcgError> {
     upsert_json_key_mcp(path, "mcpServers", bin)
+}
+
+fn upsert_claude_local_mcp(path: &Path, repo_root: &Path, bin: &str) -> Result<(), FcgError> {
+    let mut root = read_json_object(path)?;
+    let projects = root
+        .entry("projects".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(projects_obj) = projects.as_object_mut() else {
+        return Err(FcgError::InvalidInput(format!(
+            "`projects` in {} is not a JSON object",
+            path.display()
+        )));
+    };
+    let repo_key = repo_root.to_string_lossy().into_owned();
+    let project_entry = projects_obj
+        .entry(repo_key.clone())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(project_obj) = project_entry.as_object_mut() else {
+        return Err(FcgError::InvalidInput(format!(
+            "`projects.{repo_key}` in {} is not a JSON object",
+            path.display()
+        )));
+    };
+    let servers = project_obj
+        .entry("mcpServers".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(servers_obj) = servers.as_object_mut() else {
+        return Err(FcgError::InvalidInput(format!(
+            "`projects.{repo_key}.mcpServers` in {} is not a JSON object",
+            path.display()
+        )));
+    };
+    servers_obj.insert(
+        "fcg".to_owned(),
+        json!({ "command": bin, "args": ["mcp", "."] }),
+    );
+    write_json_object(path, root)
+}
+
+fn remove_claude_local_mcp(path: &Path, repo_root: &Path) -> Result<bool, FcgError> {
+    let mut root = read_json_object(path)?;
+    let repo_key = repo_root.to_string_lossy().into_owned();
+    let removed = root
+        .get_mut("projects")
+        .and_then(Value::as_object_mut)
+        .and_then(|projects| projects.get_mut(&repo_key))
+        .and_then(Value::as_object_mut)
+        .and_then(|proj| proj.get_mut("mcpServers"))
+        .and_then(Value::as_object_mut)
+        .is_some_and(|servers| servers.remove("fcg").is_some());
+    if !removed {
+        return Ok(false);
+    }
+    write_json_object(path, root)?;
+    Ok(true)
 }
 
 fn upsert_json_key_mcp(path: &Path, top_key: &str, bin: &str) -> Result<(), FcgError> {
@@ -1181,5 +1371,108 @@ mod tests {
         assert!(s2.contains("[mcp_servers.other]"));
         assert!(!s2.contains("[mcp_servers.fcg]"));
         assert!(!remove_codex_toml(&cfg).expect("idempotent uninstall"));
+    }
+
+    #[test]
+    fn project_scope_uses_portable_fcg_bin_by_default() {
+        assert_eq!(resolve_bin_path(None, InstallScope::Project), "fcg");
+        assert_eq!(
+            resolve_bin_path(Some("/custom/fcg"), InstallScope::Project),
+            "/custom/fcg"
+        );
+        assert_ne!(resolve_bin_path(None, InstallScope::Global), "");
+        assert_ne!(resolve_bin_path(None, InstallScope::Local), "");
+        assert!(InstallScope::from_flags(true, true).is_err());
+    }
+
+    #[test]
+    fn claude_local_mcp_roundtrip_preserves_other_projects_and_keys() {
+        let dir = TestDir::new("claude_local");
+        let cfg = dir.0.join(".claude.json");
+        let repo = dir.0.join("my_repo");
+        fs::create_dir_all(&repo).expect("create repo");
+        fs::write(
+            &cfg,
+            format!(
+                r#"{{"mcpServers":{{"global_other":{{"command":"node"}}}},"projects":{{"{}":{{"allowedTools":["Read"],"mcpServers":{{"other":{{"command":"uvx"}}}}}},"/other/repo":{{"mcpServers":{{"x":{{"command":"y"}}}}}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .expect("seed");
+
+        upsert_claude_local_mcp(&cfg, &repo, "/Users/a2/.local/bin/fcg").expect("local install");
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg).expect("read")).expect("json");
+        let repo_key = repo.to_string_lossy().into_owned();
+        assert_eq!(v["mcpServers"]["global_other"]["command"], "node");
+        assert_eq!(
+            v["projects"]["/other/repo"]["mcpServers"]["x"]["command"],
+            "y"
+        );
+        assert_eq!(v["projects"][&repo_key]["allowedTools"], json!(["Read"]));
+        assert_eq!(
+            v["projects"][&repo_key]["mcpServers"]["other"]["command"],
+            "uvx"
+        );
+        assert_eq!(
+            v["projects"][&repo_key]["mcpServers"]["fcg"]["command"],
+            "/Users/a2/.local/bin/fcg"
+        );
+        assert_eq!(
+            v["projects"][&repo_key]["mcpServers"]["fcg"]["args"],
+            json!(["mcp", "."])
+        );
+
+        assert!(remove_claude_local_mcp(&cfg, &repo).expect("local uninstall"));
+        let v2: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg).expect("read2")).expect("json2");
+        assert!(v2["projects"][&repo_key]["mcpServers"].get("fcg").is_none());
+        assert_eq!(
+            v2["projects"][&repo_key]["mcpServers"]["other"]["command"],
+            "uvx"
+        );
+        assert!(!remove_claude_local_mcp(&cfg, &repo).expect("idempotent"));
+    }
+
+    #[test]
+    fn project_rules_skip_creating_claude_md_when_agents_md_exists() {
+        let dir = TestDir::new("agents_exists");
+        let home = dir.0.join("home");
+        let repo = dir.0.join("repo");
+        fs::create_dir_all(&home).expect("home");
+        fs::create_dir_all(&repo).expect("repo");
+        fs::write(repo.join("AGENTS.md"), "# Existing AGENTS\n").expect("agents");
+
+        install_agent_rules(AgentTarget::Claude, &home, Some(&repo)).expect("rules");
+        assert!(!repo.join("CLAUDE.md").exists());
+        assert!(repo.join(".claude").join("settings.local.json").is_file());
+    }
+
+    #[test]
+    fn detects_git_tracked_rule_files() {
+        let dir = TestDir::new("git_tracked_rules");
+        let repo = dir.0.join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        assert!(!has_tracked_rule_files(&repo));
+
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .arg("init")
+            .output()
+            .expect("git init");
+        assert!(init.status.success());
+
+        fs::write(repo.join("AGENTS.md"), "# Agents\n").expect("write agents");
+        assert!(!has_tracked_rule_files(&repo));
+
+        let add = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["add", "AGENTS.md"])
+            .output()
+            .expect("git add");
+        assert!(add.status.success());
+        assert!(has_tracked_rule_files(&repo));
     }
 }

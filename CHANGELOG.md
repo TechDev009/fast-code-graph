@@ -2,6 +2,15 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.2] - 2026-12-15
+
+### Added
+- **Claude `--local` install/uninstall mode**: `fcg install --local` and `fcg uninstall --local` write/remove per-repo entries in `~/.claude.json` under `projects["<canonical_repo_root>"].mcpServers.fcg` without modifying `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, or `.claude/settings.local.json`.
+
+### Fixed
+- **Portable `--project` binary path**: `fcg install --project` now defaults `command` to `"fcg"` (unless `--bin` is passed) so tracked `.mcp.json` configs are portable across machines.
+- **Avoid tracked rule-file git noise in `--project` mode**: `fcg install --project` no longer creates `CLAUDE.md` from scratch when `AGENTS.md` exists, and skips modifying steering rules when `CLAUDE.md` or `AGENTS.md` is tracked by git.
+
 ## [0.3.1] - 2026-12-15
 
 ### Added
