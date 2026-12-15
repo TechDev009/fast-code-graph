@@ -30,7 +30,7 @@ ignore = "0.4"
 memchr = "2.8"
 memmap2 = "0.9"
 notify = "8"
-postcard = { version = "1.1", features = ["use-std"] }
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 rayon = "1.12"
 roaring = "0.12"
 serde = { version = "1.0", features = ["derive"] }
