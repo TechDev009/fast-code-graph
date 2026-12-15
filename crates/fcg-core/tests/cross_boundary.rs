@@ -1024,3 +1024,825 @@ public class SpringOrderController {
         "expected ledgerService.recordSpringPayment() to resolve strictly to SpringLedgerService.recordSpringPayment, got: {spring_callees:?}"
     );
 }
+
+#[test]
+fn frontend_navigation_routes_connect_links_routers_and_pages() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // 1. Next.js App Router pages (with route group + dynamic segment)
+    write(
+        root,
+        "src/app/(dashboard)/settings/page.tsx",
+        r#"
+export default function SettingsPage() {
+    return <div>Settings</div>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/app/users/[id]/page.tsx",
+        r#"
+export default function UserProfilePage() {
+    return <div>Profile</div>;
+}
+"#,
+    );
+
+    // 2. React Router declarative <Route> + object config + JSX/imperative navigators
+    write(
+        root,
+        "src/pages/BillingPage.tsx",
+        r#"
+export function BillingPage() {
+    return <div>Billing</div>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/pages/ReportsView.tsx",
+        r#"
+export function ReportsView() {
+    return <div>Reports</div>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/AppRouter.tsx",
+        r#"
+import { BillingPage } from "./pages/BillingPage";
+import { ReportsView } from "./pages/ReportsView";
+
+export const routes = [
+    { path: "/reports", component: ReportsView },
+];
+
+export function AppRouter() {
+    return <Route path="/billing" element={<BillingPage />} />;
+}
+"#,
+    );
+
+    write(
+        root,
+        "src/components/Navbar.tsx",
+        r#"
+export function Navbar({ router, userId }: any) {
+    function openUser() {
+        router.push(`/users/${userId}`);
+    }
+    function goReports() {
+        navigate("/reports");
+    }
+    return (
+        <nav>
+            <Link href="/settings">Settings</Link>
+            <NavLink to="/billing">Billing</NavLink>
+            <button onClick={openUser}>User</button>
+            <button onClick={goReports}>Reports</button>
+        </nav>
+    );
+}
+"#,
+    );
+
+    // 3. SvelteKit page + template link
+    write(
+        root,
+        "src/routes/pricing/+page.svelte",
+        r#"<script lang="ts">
+export function loadPricing() {
+    return 99;
+}
+</script>
+<h1>Pricing</h1>
+"#,
+    );
+    write(
+        root,
+        "src/components/Footer.svelte",
+        r#"<footer><a href="/pricing">Pricing</a></footer>"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // Next.js App Router `<Link href="/settings">` -> `nav:/settings` -> `SettingsPage`
+    let (settings_callers, _) = engine
+        .impact("SettingsPage", ImpactDirection::Callers, 2, false)
+        .expect("settings callers");
+    assert!(
+        settings_callers.iter().any(|h| h.symbol == "nav:/settings"),
+        "expected nav:/settings route caller for SettingsPage, got: {settings_callers:?}"
+    );
+    assert!(
+        settings_callers
+            .iter()
+            .any(|h| h.symbol == "Navbar" && h.file_path == "src/components/Navbar.tsx"),
+        "expected Navbar caller for SettingsPage via <Link href=\"/settings\">, got: {settings_callers:?}"
+    );
+
+    // Dynamic template literal `router.push(\`/users/${userId}\`)` -> `nav:/users/:*` -> `UserProfilePage`
+    let (user_callers, _) = engine
+        .impact("UserProfilePage", ImpactDirection::Callers, 2, false)
+        .expect("user profile callers");
+    assert!(
+        user_callers.iter().any(|h| h.symbol == "nav:/users/:*"),
+        "expected nav:/users/:* route caller for UserProfilePage, got: {user_callers:?}"
+    );
+    assert!(
+        user_callers.iter().any(|h| h.symbol == "openUser"),
+        "expected openUser caller for UserProfilePage via router.push template literal, got: {user_callers:?}"
+    );
+
+    // React Router `<Route path="/billing" element={<BillingPage />} />` <- `<NavLink to="/billing">`
+    let (billing_callers, _) = engine
+        .impact("BillingPage", ImpactDirection::Callers, 2, false)
+        .expect("billing callers");
+    assert!(
+        billing_callers.iter().any(|h| h.symbol == "Navbar"),
+        "expected Navbar caller for BillingPage via <NavLink to=\"/billing\">, got: {billing_callers:?}"
+    );
+
+    // Route config object `{ path: "/reports", component: ReportsView }` <- `navigate("/reports")`
+    let (reports_callers, _) = engine
+        .impact("ReportsView", ImpactDirection::Callers, 2, false)
+        .expect("reports callers");
+    assert!(
+        reports_callers.iter().any(|h| h.symbol == "goReports"),
+        "expected goReports caller for ReportsView via navigate(\"/reports\"), got: {reports_callers:?}"
+    );
+
+    // SvelteKit `src/routes/pricing/+page.svelte` <- `<a href="/pricing">` in `Footer.svelte`
+    let (pricing_callers, _) = engine
+        .impact("nav:/pricing", ImpactDirection::Callers, 1, false)
+        .expect("pricing callers");
+    assert!(
+        pricing_callers
+            .iter()
+            .any(|h| h.file_path == "src/components/Footer.svelte"),
+        "expected Footer.svelte caller for nav:/pricing, got: {pricing_callers:?}"
+    );
+}
+
+#[test]
+fn nested_config_keys_in_json_toml_and_yaml_are_explorable() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write(
+        root,
+        "Cargo.toml",
+        r#"[workspace.package]
+edition = "2021"
+rust-version = "1.90"
+"#,
+    );
+
+    write(
+        root,
+        "editors/vscode/package.json",
+        r#"{
+  "name": "fast-code-graph",
+  "contributes": {
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "fcg.mcpServerProvider",
+        "label": "Fast Code Graph (fcg)"
+      }
+    ]
+  }
+}
+"#,
+    );
+
+    write(
+        root,
+        "config/app.yaml",
+        r#"server:
+  auth:
+    session_timeout: 3600
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let cargo_res = engine
+        .explore(
+            "What minimum Rust version (`rust-version`) is configured for the workspace?",
+            None,
+            4,
+            1,
+            false,
+        )
+        .expect("explore cargo");
+    let cargo_out = engine.format_explore(&cargo_res, 1000);
+    assert!(
+        cargo_out.contains("Cargo.toml") && cargo_out.contains("1.90"),
+        "expected Cargo.toml + 1.90 in explore output, got:\n{cargo_out}"
+    );
+
+    let vscode_res = engine
+        .explore(
+            "What MCP server provider ID is registered in the VS Code extension manifest?",
+            None,
+            4,
+            1,
+            false,
+        )
+        .expect("explore vscode");
+    let vscode_out = engine.format_explore(&vscode_res, 1000);
+    assert!(
+        vscode_out.contains("editors/vscode/package.json")
+            && vscode_out.contains("fcg.mcpServerProvider"),
+        "expected editors/vscode/package.json + fcg.mcpServerProvider in explore output, got:\n{vscode_out}"
+    );
+
+    let yaml_res = engine
+        .explore("Where is session_timeout configured?", None, 4, 1, false)
+        .expect("explore yaml");
+    let yaml_out = engine.format_explore(&yaml_res, 1000);
+    assert!(
+        yaml_out.contains("config/app.yaml") && yaml_out.contains("3600"),
+        "expected config/app.yaml + 3600 in explore output, got:\n{yaml_out}"
+    );
+}
+
+#[test]
+fn trace_finds_shortest_and_alternative_cross_bridge_paths() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write(
+        root,
+        "web/LoginButton.tsx",
+        r#"
+export function LoginButton() {
+    handleSubmit();
+    fallbackSubmit();
+}
+
+export function handleSubmit() {
+    return fetch("/api/auth/sign-in", { method: "POST" });
+}
+
+export function fallbackSubmit() {
+    return retrySignIn();
+}
+
+export function retrySignIn() {
+    return fetch("/api/auth/sign-in", { method: "POST" });
+}
+"#,
+    );
+
+    write(
+        root,
+        "server/auth.ts",
+        r#"
+export function createSession(userId: string) {
+    return { token: userId };
+}
+
+export function signInHandler() {
+    return createSession("u1");
+}
+
+export function registerAuthRoutes(app: any) {
+    app.post("/api/auth/sign-in", signInHandler);
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let trace = engine
+        .trace("LoginButton", "createSession", 8, 3, false)
+        .expect("trace");
+    assert!(
+        trace.paths.len() >= 2,
+        "expected shortest + alternative cross-bridge paths, got: {trace:?}"
+    );
+    let shortest_syms: Vec<&str> = trace.paths[0]
+        .steps
+        .iter()
+        .map(|s| s.symbol.as_str())
+        .collect();
+    assert_eq!(
+        shortest_syms,
+        vec![
+            "LoginButton",
+            "handleSubmit",
+            "/api/auth/sign-in",
+            "signInHandler",
+            "createSession"
+        ],
+        "expected shortest cross-bridge path through /api/auth/sign-in, got: {shortest_syms:?}"
+    );
+    assert!(
+        trace.paths[1]
+            .steps
+            .iter()
+            .any(|s| s.symbol == "fallbackSubmit"),
+        "expected alternative path via fallbackSubmit, got: {:?}",
+        trace.paths[1]
+    );
+
+    let formatted = engine.format_trace(&trace, 800);
+    assert!(
+        formatted.contains("# path 1")
+            && formatted.contains("/api/auth/sign-in")
+            && formatted.contains("createSession"),
+        "expected formatted trace output, got:\n{formatted}"
+    );
+}
+
+#[test]
+fn affected_tests_finds_direct_and_deep_transitive_tests() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write(root, "src/core.ts", "export function coreFn() { return 1; }\n");
+    write(
+        root,
+        "src/svc1.ts",
+        "import { coreFn } from \"./core\";\nexport function s1() { return coreFn(); }\n",
+    );
+    write(
+        root,
+        "src/svc2.ts",
+        "import { s1 } from \"./svc1\";\nexport function s2() { return s1(); }\n",
+    );
+    write(
+        root,
+        "src/svc3.ts",
+        "import { s2 } from \"./svc2\";\nexport function s3() { return s2(); }\n",
+    );
+    write(
+        root,
+        "src/svc4.ts",
+        "import { s3 } from \"./svc3\";\nexport function s4() { return s3(); }\n",
+    );
+    write(
+        root,
+        "src/svc5.ts",
+        "import { s4 } from \"./svc4\";\nexport function s5() { return s4(); }\n",
+    );
+    write(
+        root,
+        "src/core.test.ts",
+        "import { coreFn } from \"./core\";\nexport function testCore() { return coreFn(); }\n",
+    );
+    write(
+        root,
+        "tests/deep.test.ts",
+        "import { s5 } from \"../src/svc5\";\nexport function testDeep() { return s5(); }\n",
+    );
+    write(
+        root,
+        "tests/unrelated.test.ts",
+        "export function testUnrelated() { return 0; }\n",
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let affected = engine
+        .affected(&["src/core.ts".to_owned()], 12)
+        .expect("affected");
+    assert!(
+        affected
+            .direct
+            .iter()
+            .any(|t| t.file_path == "src/core.test.ts" && t.hop == 1),
+        "expected src/core.test.ts as direct hop-1 test, got: {affected:?}"
+    );
+    assert!(
+        affected
+            .transitive
+            .iter()
+            .any(|t| t.file_path == "tests/deep.test.ts" && t.hop >= 5),
+        "expected tests/deep.test.ts as deep transitive test (>4 hops), got: {affected:?}"
+    );
+    assert!(
+        !affected
+            .direct
+            .iter()
+            .chain(affected.transitive.iter())
+            .any(|t| t.file_path == "tests/unrelated.test.ts"),
+        "did not expect unrelated.test.ts in affected tests, got: {affected:?}"
+    );
+
+    let formatted = engine.format_affected(&affected, 1000);
+    assert!(
+        formatted.contains("# direct")
+            && formatted.contains("src/core.test.ts")
+            && formatted.contains("# transitive")
+            && formatted.contains("tests/deep.test.ts"),
+        "expected grouped direct/transitive output, got:\n{formatted}"
+    );
+}
+
+#[test]
+fn js_event_emitters_middleware_chains_and_tauri_wrappers_connect() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // 1. JS/TS EventEmitter & CustomEvent pub/sub
+    write(
+        root,
+        "src/events/billing.ts",
+        r#"
+export function notifyBilling(orderId: string) {
+    return orderId;
+}
+
+export function refreshCart() {
+    return true;
+}
+
+export function registerEventListeners(bus: any, target: any) {
+    bus.on("order:paid", notifyBilling);
+    target.addEventListener("cart:updated", refreshCart);
+}
+"#,
+    );
+    write(
+        root,
+        "src/events/checkout.ts",
+        r#"
+export function completeCheckout(bus: any, target: any) {
+    bus.emit("order:paid", "ord_1");
+    target.dispatchEvent(new CustomEvent("cart:updated"));
+}
+"#,
+    );
+
+    // 2. Express middleware chains (`app.use` global + prefix) & Next.js `middleware.ts`
+    write(
+        root,
+        "server/admin.ts",
+        r#"
+export function requestLogger(req: any, res: any, next: any) {
+    return next();
+}
+
+export function requireAdmin(req: any, res: any, next: any) {
+    return next();
+}
+
+export function validateBody(req: any, res: any, next: any) {
+    return next();
+}
+
+export function createAdminUser(req: any, res: any) {
+    return res.json({ ok: true });
+}
+
+export function mountAdminApp(app: any) {
+    app.use(requestLogger);
+    app.use("/api/admin", requireAdmin);
+    app.post("/api/admin/users", validateBody, createAdminUser);
+}
+"#,
+    );
+    write(
+        root,
+        "src/middleware.ts",
+        r#"
+export function middleware(req: any) {
+    return req;
+}
+
+export const config = {
+    matcher: ["/dashboard/:path*"],
+};
+"#,
+    );
+    write(
+        root,
+        "src/app/dashboard/page.tsx",
+        r#"
+export default function DashboardPage() {
+    return <div>Dashboard</div>;
+}
+"#,
+    );
+
+    // 3. Custom Tauri invoke() wrappers (local arbitrary-name + cross-file *invoke* wrapper)
+    write(
+        root,
+        "src-tauri/src/metrics.rs",
+        r#"
+#[tauri::command]
+pub async fn get_gpu_metrics() -> Result<String, String> {
+    Ok("ok".into())
+}
+"#,
+    );
+    write(
+        root,
+        "src/ipc/localWrapper.ts",
+        r#"
+import { invoke } from "@tauri-apps/api/core";
+
+export function runBackend(cmd: string, args?: any) {
+    return invoke(cmd, args);
+}
+
+export async function fetchGpuLocal() {
+    return runBackend("get_gpu_metrics");
+}
+"#,
+    );
+    write(
+        root,
+        "src/ipc/crossFileCaller.ts",
+        r#"
+import { safeInvoke } from "./bridge";
+
+export async function fetchGpuCrossFile() {
+    return safeInvoke("get_gpu_metrics");
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // 1a. EventEmitter `bus.emit("order:paid")` -> `event:order:paid` -> `notifyBilling`
+    let (billing_callers, _) = engine
+        .impact("notifyBilling", ImpactDirection::Callers, 2, false)
+        .expect("event emitter callers");
+    assert!(
+        billing_callers.iter().any(|h| h.symbol == "event:order:paid"),
+        "expected event:order:paid route caller for notifyBilling, got: {billing_callers:?}"
+    );
+    assert!(
+        billing_callers.iter().any(|h| h.symbol == "completeCheckout"),
+        "expected completeCheckout emitter in notifyBilling callers, got: {billing_callers:?}"
+    );
+
+    // 1b. CustomEvent `dispatchEvent(new CustomEvent("cart:updated"))` -> `event:cart:updated` -> `refreshCart`
+    let (cart_callers, _) = engine
+        .impact("refreshCart", ImpactDirection::Callers, 2, false)
+        .expect("custom event callers");
+    assert!(
+        cart_callers.iter().any(|h| h.symbol == "completeCheckout"),
+        "expected completeCheckout CustomEvent emitter in refreshCart callers, got: {cart_callers:?}"
+    );
+
+    // 1c. `fcg trace` traverses event bridge end-to-end
+    let ev_trace = engine
+        .trace("completeCheckout", "notifyBilling", 6, 1, false)
+        .expect("event trace");
+    assert!(
+        !ev_trace.paths.is_empty()
+            && ev_trace.paths[0]
+                .steps
+                .iter()
+                .any(|s| s.symbol == "event:order:paid"),
+        "expected trace through event:order:paid, got: {ev_trace:?}"
+    );
+
+    // 2a. Express middleware chain: `/api/admin/users` connects to requestLogger, requireAdmin, validateBody, and createAdminUser
+    let (route_callees, _) = engine
+        .impact("/api/admin/users", ImpactDirection::Callees, 1, false)
+        .expect("express route callees");
+    for expected in [
+        "requestLogger",
+        "requireAdmin",
+        "validateBody",
+        "createAdminUser",
+    ] {
+        assert!(
+            route_callees.iter().any(|h| h.symbol == expected),
+            "expected Express middleware/handler {expected} on /api/admin/users, got: {route_callees:?}"
+        );
+    }
+
+    // 2b. Next.js `middleware.ts` `config.matcher: ["/dashboard/:path*"]` connects to `nav:/dashboard`
+    let (mw_callees, _) = engine
+        .impact("nav:/dashboard", ImpactDirection::Callees, 1, false)
+        .expect("nextjs middleware callees");
+    assert!(
+        mw_callees.iter().any(|h| h.symbol == "middleware"),
+        "expected Next.js middleware attached to nav:/dashboard, got: {mw_callees:?}"
+    );
+
+    // 3. Custom Tauri invoke() wrappers (both local arbitrary-name and cross-file *invoke*)
+    let (gpu_callers, _) = engine
+        .impact("get_gpu_metrics", ImpactDirection::Callers, 2, false)
+        .expect("tauri wrapper callers");
+    assert!(
+        gpu_callers
+            .iter()
+            .any(|h| h.symbol == "fetchGpuLocal" && h.file_path == "src/ipc/localWrapper.ts"),
+        "expected local Tauri wrapper caller fetchGpuLocal, got: {gpu_callers:?}"
+    );
+    assert!(
+        gpu_callers
+            .iter()
+            .any(|h| h.symbol == "fetchGpuCrossFile" && h.file_path == "src/ipc/crossFileCaller.ts"),
+        "expected cross-file Tauri wrapper caller fetchGpuCrossFile, got: {gpu_callers:?}"
+    );
+}
+
+
+#[test]
+fn invalid_git_ref_returns_explicit_error_in_affected_and_impact() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // Initialize a real git repo with one commit so git runs and rejects a bogus ref.
+    let status = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init failed");
+
+    write(root, "src/app.ts", "export function runApp() { return 1; }\n");
+    let _ = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["add", "."])
+        .status();
+    let _ = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=fcg-test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ])
+        .status();
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let err_affected = engine
+        .affected(&["git:nonexistent_ref_xyz".to_owned()], 8)
+        .expect_err("invalid git ref must error in affected()");
+    assert!(
+        matches!(err_affected, fcg_core::FcgError::InvalidInput(_)),
+        "expected InvalidInput, got: {err_affected:?}"
+    );
+
+    let err_impact = engine
+        .impact("git:nonexistent_ref_xyz", ImpactDirection::Callers, 2, false)
+        .expect_err("invalid git ref must error in impact()");
+    assert!(
+        matches!(err_impact, fcg_core::FcgError::InvalidInput(_)),
+        "expected InvalidInput, got: {err_impact:?}"
+    );
+}
+
+#[test]
+fn affected_reports_incomplete_result_when_input_limits_exceeded() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write(root, "src/a.ts", "export function a() { return 1; }\n");
+    write(
+        root,
+        "src/a.test.ts",
+        "import { a } from \"./a\";\nexport function testA() { return a(); }\n",
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // > 4,096 targets must mark truncated + input_truncated + reason
+    let mut many_targets: Vec<String> = (0..4_100).map(|i| format!("src/missing_{i}.ts")).collect();
+    many_targets[0] = "src/a.ts".to_owned();
+    let res = engine.affected(&many_targets, 8).expect("affected");
+    assert!(res.truncated, "expected truncated=true");
+    assert!(res.input_truncated, "expected input_truncated=true");
+    let reason = res
+        .truncation_reason
+        .as_deref()
+        .expect("expected truncation_reason");
+    assert!(
+        reason.contains("4096"),
+        "expected limit in reason, got: {reason}"
+    );
+
+    let text = engine.format_affected(&res, 1000);
+    assert!(
+        text.contains("INCOMPLETE RESULT"),
+        "expected prominent incomplete warning in formatted output:\n{text}"
+    );
+}
+
+#[test]
+fn format_slice_enforces_token_budget_on_huge_single_line_utf8_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    // Mix multi-byte UTF-8 chars and ASCII in a single >10KB line.
+    let long_line = format!("export const DATA = \"{}\";\n", "αβγδ1234".repeat(1_000));
+    write(root, "src/bundle.js", &long_line);
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let slices = engine
+        .slice(&["src/bundle.js:1".to_owned()], 0)
+        .expect("slice");
+    assert!(!slices.is_empty(), "expected non-empty slice for src/bundle.js");
+    let out = engine.format_slice(&slices, 128);
+    let toks = fcg_core::budget::estimate_tokens(&out);
+    assert!(
+        toks <= 128,
+        "expected format_slice <= 128 tokens, got {toks} tokens:\n{out}"
+    );
+    assert!(
+        out.contains("truncated"),
+        "expected truncation notice in output:\n{out}"
+    );
+}
+
+
+#[test]
+fn git_affected_handles_unicode_and_spaced_filenames() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    let status = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["init", "-q"])
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init failed");
+
+    write(
+        root,
+        "café.test.ts",
+        "export function testCafe() { return 1; }\n",
+    );
+    write(
+        root,
+        "my spec.test.ts",
+        "export function testSpaced() { return 2; }\n",
+    );
+    let _ = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["add", "."])
+        .status();
+    let _ = std::process::Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=fcg-test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ])
+        .status();
+
+    // Modify both files so `git diff --name-only -z HEAD --` reports them.
+    write(
+        root,
+        "café.test.ts",
+        "export function testCafe() { return 42; }\n",
+    );
+    write(
+        root,
+        "my spec.test.ts",
+        "export function testSpaced() { return 99; }\n",
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let res = engine
+        .affected(&["git:HEAD".to_owned()], 8)
+        .expect("affected git:HEAD");
+    assert!(
+        res.changed_files.iter().any(|f| f == "café.test.ts"),
+        "expected café.test.ts in changed_files, got: {:?}",
+        res.changed_files
+    );
+    assert!(
+        res.changed_files.iter().any(|f| f == "my spec.test.ts"),
+        "expected my spec.test.ts in changed_files, got: {:?}",
+        res.changed_files
+    );
+    assert!(
+        res.direct.iter().any(|t| t.file_path == "café.test.ts"),
+        "expected café.test.ts in direct affected tests, got: {:?}",
+        res.direct
+    );
+}

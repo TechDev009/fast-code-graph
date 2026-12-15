@@ -1,0 +1,145 @@
+{
+  "repo": "/Users/a2/Desktop/apps/fast code graph",
+  "symbol": "read_confined_text",
+  "target_file": "crates/fcg-core/src/lib.rs",
+  "full_file_bytes": 62531,
+  "full_file_tokens": 15633,
+  "results": [
+    {
+      "tool": "fcg",
+      "version": "v0.2.1 (Rust)",
+      "installed": true,
+      "index_cold_ms": 742.06,
+      "index_warm_ms": 21.17,
+      "disk_mb": 2.01,
+      "mcp_init_ms": 22.6,
+      "mcp_tool_count": 6,
+      "mcp_schema_tokens": 959,
+      "find": {
+        "ok": true,
+        "median_ms": 0.12,
+        "tokens": 55,
+        "sample_preview": "# fcg_find query=read_confined_text total=1 # fmt: score | kind | path:line | match 1.00 | fn | crates/fcg-core/src/lib.rs:1606 | fn read_confined_text(repo_root: &Path, rel_path: "
+      },
+      "impact": {
+        "ok": true,
+        "median_ms": 0.16,
+        "tokens": 402,
+        "sample_preview": "# fcg_impact target=read_confined_text hops=2 hits=8 # fmt: hop | score | edge | path:lines | symbol | sig 1 | 0.86 | CALLS | crates/fcg-core/src/lib.rs:578-778 | find | pub fn fin"
+      },
+      "slice": {
+        "ok": true,
+        "median_ms": 0.47,
+        "tokens": 23,
+        "sample_preview": "--- crates/fcg-core/src/lib.rs:1604-1630 (unchanged; already shown earlier in session) --- "
+      },
+      "explore": {
+        "ok": true,
+        "median_ms": 0.74,
+        "tokens": 581,
+        "sample_preview": "# fcg_explore query=read_confined_text entries=4 related=49 # entries: score | kind | path:lines | sig 1.00 | fn | crates/fcg-core/src/lib.rs:1606-1628 | fn read_confined_text(repo"
+      },
+      "non_code": {
+        "toml": {
+          "query": "rust-version",
+          "expected_file": "Cargo.toml",
+          "found_file": true,
+          "ms": 2.14,
+          "tokens": 329
+        },
+        "json": {
+          "query": "fast-code-graph",
+          "expected_file": "editors/vscode/package.json",
+          "found_file": true,
+          "ms": 3.64,
+          "tokens": 560
+        },
+        "md": {
+          "query": "Quick Start",
+          "expected_file": "README.md",
+          "found_file": true,
+          "ms": 1.05,
+          "tokens": 247
+        },
+        "yml": {
+          "query": "cargo clippy",
+          "expected_file": ".github/workflows/ci.yml",
+          "found_file": true,
+          "ms": 3.14,
+          "tokens": 284
+        },
+        "passed_count": 4,
+        "total_count": 4
+      },
+      "notes": "Includes unified fcg_explore + session slice dedup"
+    },
+    {
+      "tool": "codegraph",
+      "version": "v1.6.7 (Rust kernel + Node v22.14.0)",
+      "installed": true,
+      "index_cold_ms": 3733.11,
+      "index_warm_ms": 3383.39,
+      "disk_mb": 5.52,
+      "mcp_init_ms": 329.14,
+      "mcp_tool_count": 1,
+      "mcp_schema_tokens": 492,
+      "find": {
+        "ok": true,
+        "median_ms": 28.5,
+        "tokens": 503,
+        "sample_preview": "\u26a0\ufe0f CodeGraph auto-sync is DISABLED \u2014 live file watching stopped, so the index is frozen and any file edited since then is stale here. Read files directly to confirm current content"
+      },
+      "impact": {
+        "ok": true,
+        "median_ms": 28.5,
+        "tokens": 503,
+        "sample_preview": "\u26a0\ufe0f CodeGraph auto-sync is DISABLED \u2014 live file watching stopped, so the index is frozen and any file edited since then is stale here. Read files directly to confirm current content"
+      },
+      "slice": {
+        "ok": true,
+        "median_ms": 28.5,
+        "tokens": 503,
+        "sample_preview": "\u26a0\ufe0f CodeGraph auto-sync is DISABLED \u2014 live file watching stopped, so the index is frozen and any file edited since then is stale here. Read files directly to confirm current content"
+      },
+      "explore": {
+        "ok": true,
+        "median_ms": 28.5,
+        "tokens": 503,
+        "sample_preview": "\u26a0\ufe0f CodeGraph auto-sync is DISABLED \u2014 live file watching stopped, so the index is frozen and any file edited since then is stale here. Read files directly to confirm current content"
+      },
+      "non_code": {
+        "toml": {
+          "query": "rust-version",
+          "expected_file": "Cargo.toml",
+          "found_file": true,
+          "ms": 249.05,
+          "tokens": 4095
+        },
+        "json": {
+          "query": "fast-code-graph",
+          "expected_file": "editors/vscode/package.json",
+          "found_file": false,
+          "ms": 79.47,
+          "tokens": 4150
+        },
+        "md": {
+          "query": "Quick Start",
+          "expected_file": "README.md",
+          "found_file": false,
+          "ms": 114.47,
+          "tokens": 4097
+        },
+        "yml": {
+          "query": "cargo clippy",
+          "expected_file": ".github/workflows/ci.yml",
+          "found_file": false,
+          "ms": 18.6,
+          "tokens": 44
+        },
+        "passed_count": 1,
+        "total_count": 4
+      },
+      "notes": "Single unified codegraph_explore tool; run on supported Node v22.14.0"
+    }
+  ]
+}

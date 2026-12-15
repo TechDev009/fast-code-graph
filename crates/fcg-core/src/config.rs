@@ -58,6 +58,7 @@ pub struct McpConfig {
     pub default_outline_tokens: usize,
     pub default_impact_tokens: usize,
     pub default_slice_tokens: usize,
+    pub default_explore_tokens: usize,
     pub include_tests_by_default: bool,
 }
 
@@ -133,6 +134,7 @@ impl Default for McpConfig {
             default_outline_tokens: 800,
             default_impact_tokens: 1000,
             default_slice_tokens: 1200,
+            default_explore_tokens: 650,
             include_tests_by_default: false,
         }
     }

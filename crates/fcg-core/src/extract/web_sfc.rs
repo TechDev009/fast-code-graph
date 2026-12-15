@@ -2,8 +2,9 @@ use crate::extract::ts_js::extract_ts_js;
 use crate::ir::{Lang, ParsedFile, RawCall};
 
 /// Extracts `<script ...>...</script>` blocks from `.svelte` and `.vue` SFCs, delegates them
-/// to the TS/JS Tree-sitter extractor with exact line-offset shifting, and scans template
-/// PascalCase component tags (`<ComponentName`) as references.
+/// to the TS/JS Tree-sitter extractor with exact line-offset shifting, scans template
+/// PascalCase component tags (`<ComponentName`) as references, and extracts frontend navigation
+/// links (`href="/..."`, `to="/..."`) from template markup.
 pub fn extract_web_sfc(lang: Lang, bytes: &[u8]) -> ParsedFile {
     let mut parsed = ParsedFile::empty(lang, bytes);
     let Ok(text) = std::str::from_utf8(bytes) else {
@@ -62,8 +63,20 @@ pub fn extract_web_sfc(lang: Lang, bytes: &[u8]) -> ParsedFile {
         search_from = body_end + "</script>".len();
     }
 
-    // Lightweight scan for PascalCase component tags in the template.
+    // Lightweight scan for PascalCase component tags and internal navigation links in template markup.
+    let mut in_script_or_style = false;
     for (idx, line) in text.lines().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("<script") || lower.contains("<style") {
+            in_script_or_style = true;
+        }
+        if in_script_or_style {
+            if lower.contains("</script>") || lower.contains("</style>") {
+                in_script_or_style = false;
+            }
+            continue;
+        }
+        let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
         let mut rest = line;
         while let Some(pos) = rest.find('<') {
             rest = &rest[pos + 1..];
@@ -78,9 +91,30 @@ pub fn extract_web_sfc(lang: Lang, bytes: &[u8]) -> ParsedFile {
                         caller_sym_idx: None,
                         receiver: None,
                         callee: tag,
-                        line: u32::try_from(idx + 1).unwrap_or(u32::MAX),
+                        line: line_no,
                     });
                 }
+            }
+        }
+
+        for attr in [" href=\"", " href='", "\thref=\"", "\thref='", " to=\"", " to='", "\tto=\"", "\tto='"] {
+            let quote = attr.as_bytes()[attr.len() - 1] as char;
+            let mut scan = line;
+            while let Some(pos) = scan.find(attr) {
+                let after = &scan[pos + attr.len()..];
+                let Some(end) = after.find(quote) else {
+                    break;
+                };
+                let raw_path = &after[..end];
+                if let Some(nav_key) = crate::extract::normalize_nav_route(raw_path) {
+                    parsed.calls.push(RawCall {
+                        caller_sym_idx: None,
+                        receiver: None,
+                        callee: nav_key,
+                        line: line_no,
+                    });
+                }
+                scan = &after[end + 1..];
             }
         }
     }

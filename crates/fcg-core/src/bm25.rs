@@ -102,6 +102,66 @@ fn is_stopword(tok: &str) -> bool {
     )
 }
 
+/// Natural-language question/filler words stripped at BM25 query time so conceptual queries
+/// like "how does authentication work" focus on domain terms without breaking index compat.
+pub fn is_query_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "how" | "does"
+            | "do"
+            | "did"
+            | "what"
+            | "where"
+            | "when"
+            | "why"
+            | "which"
+            | "who"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "the"
+            | "an"
+            | "and"
+            | "or"
+            | "of"
+            | "to"
+            | "in"
+            | "on"
+            | "at"
+            | "for"
+            | "with"
+            | "by"
+            | "into"
+            | "about"
+            | "that"
+            | "it"
+            | "its"
+            | "as"
+            | "if"
+            | "can"
+            | "could"
+            | "should"
+            | "would"
+            | "work"
+            | "works"
+            | "happen"
+            | "happens"
+            | "used"
+            | "use"
+            | "using"
+            | "find"
+            | "show"
+            | "explain"
+            | "code"
+            | "file"
+            | "files"
+    )
+}
+
 /// Zero-copy `mmap`-backed identifier-split BM25 index (`FCGBM251`) over symbols and paths.
 /// Opening validates only header and section bounds (<0.1 ms); queries binary-search only the
 /// 2-6 terms present in the search string.
@@ -251,10 +311,15 @@ impl Bm25Index {
         if self.num_docs == 0 || self.term_count == 0 || limit == 0 {
             return Vec::new();
         }
-        let mut q_hashes: Vec<u64> = split_identifiers(query_str)
+        let all_terms = split_identifiers(query_str);
+        let mut q_hashes: Vec<u64> = all_terms
             .iter()
+            .filter(|t| !is_query_stopword(t))
             .map(|t| fnv1a_64_lower(t))
             .collect();
+        if q_hashes.is_empty() {
+            q_hashes = all_terms.iter().map(|t| fnv1a_64_lower(t)).collect();
+        }
         q_hashes.sort_unstable();
         q_hashes.dedup();
         if q_hashes.is_empty() {
@@ -303,12 +368,13 @@ impl Bm25Index {
             return Vec::new();
         }
 
-        // Require at least 2 matching terms for multi-term queries to prevent single-word noise.
+        // Prefer multi-term matches when 2+ query terms exist, falling back to 1-term
+        // matches so natural-language questions with one key domain term still return hits.
         let min_terms = if q_hashes.len() >= 2 { 2 } else { 1 };
         let q_len = q_hashes.len() as f32;
         let mut ranked: Vec<(u32, f32)> = scores
-            .into_iter()
-            .filter_map(|(sym_id, raw)| {
+            .iter()
+            .filter_map(|(&sym_id, &raw)| {
                 let matched = matched_terms.get(&sym_id).copied().unwrap_or(0);
                 if matched < min_terms {
                     return None;
@@ -317,6 +383,17 @@ impl Bm25Index {
                 Some((sym_id, raw * (0.7 + 0.3 * cov)))
             })
             .collect();
+
+        if ranked.is_empty() && min_terms > 1 {
+            ranked = scores
+                .into_iter()
+                .map(|(sym_id, raw)| {
+                    let matched = matched_terms.get(&sym_id).copied().unwrap_or(1);
+                    let cov = matched as f32 / q_len;
+                    (sym_id, raw * (0.7 + 0.3 * cov))
+                })
+                .collect();
+        }
 
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         ranked.truncate(limit);

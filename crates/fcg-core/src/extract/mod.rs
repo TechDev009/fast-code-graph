@@ -5,7 +5,10 @@ pub mod structured;
 pub mod ts_js;
 pub mod web_sfc;
 
-use crate::ir::{Lang, ParsedFile};
+use crate::ir::{
+    compact_signature, Lang, ParsedFile, RawCall, RawSymbol, SymbolKind, SYM_FLAG_DEFAULT_EXPORT,
+    SYM_FLAG_EXPORTED,
+};
 
 /// Dispatches extraction for any non-binary file based on its language and `ast_eligible` flag.
 pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedFile {
@@ -18,10 +21,16 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
             let mut pf = ts_js::extract_ts_js(lang, bytes);
             ts_js::attach_nextjs_app_route(rel_path, &mut pf);
+            ts_js::attach_nextjs_middleware_routes(rel_path, &mut pf, bytes);
+            attach_frontend_page_route(rel_path, &mut pf);
             pf
         }
         Lang::Rust => rust::extract_rust(bytes),
-        Lang::Svelte | Lang::Vue => web_sfc::extract_web_sfc(lang, bytes),
+        Lang::Svelte | Lang::Vue => {
+            let mut pf = web_sfc::extract_web_sfc(lang, bytes);
+            attach_frontend_page_route(rel_path, &mut pf);
+            pf
+        }
         Lang::Python
         | Lang::Go
         | Lang::Java
@@ -36,6 +45,189 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         }
         Lang::GenericCode => generic::extract_generic_code(bytes),
         Lang::Text => ParsedFile::empty(lang, bytes),
+    }
+}
+
+/// Canonicalizes a frontend navigation route path into `nav:<normalized_path>`.
+/// Dynamic segments (`[id]`, `[...slug]`, `:id`, `$id`, `${expr}`) normalize to `:*`,
+/// route groups `(group)` and slots `@slot` are stripped, and external/API/asset URLs are ignored.
+pub(crate) fn normalize_nav_route(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() > 256 || !trimmed.starts_with('/') || trimmed.starts_with("//") {
+        return None;
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed).trim();
+    if without_query.is_empty() || without_query == "/api" || without_query.starts_with("/api/") {
+        return None;
+    }
+
+    // Ignore static asset paths (images, stylesheets, icons, etc.).
+    let lower = without_query.to_ascii_lowercase();
+    const ASSET_EXTS: &[&str] = &[
+        ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".css", ".js", ".mjs",
+        ".json", ".xml", ".txt", ".pdf", ".woff", ".woff2", ".ttf", ".map",
+    ];
+    if ASSET_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+        return None;
+    }
+
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in without_query.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        // Strip Next.js / Expo / SvelteKit route groups `(auth)` and parallel slots `@modal`.
+        if (seg.starts_with('(') && seg.ends_with(')')) || seg.starts_with('@') {
+            continue;
+        }
+        if (seg.starts_with('[') && seg.ends_with(']'))
+            || seg.starts_with(':')
+            || seg.starts_with('$')
+            || (seg.contains("${") && seg.contains('}'))
+            || seg == "*"
+        {
+            segs.push(":*");
+        } else {
+            segs.push(seg);
+        }
+    }
+
+    if segs.is_empty() {
+        Some("nav:/".to_owned())
+    } else {
+        Some(format!("nav:/{}", segs.join("/")))
+    }
+}
+
+/// Emits a `SymbolKind::Route` (`nav:<path>`) for file-based frontend page routers:
+/// - Next.js App Router & Expo Router: `(src/)?app/**/page.{tsx,ts,jsx,js}`
+/// - Next.js Pages Router: `(src/)?pages/**/*.{tsx,ts,jsx,js}` (excluding `api/` and `_app`/`_document`)
+/// - SvelteKit: `(src/)?routes/**/+page.svelte`
+/// - Nuxt / Vue Pages: `(src/)?pages/**/*.vue`
+pub(crate) fn attach_frontend_page_route(rel_path: &str, parsed: &mut ParsedFile) {
+    let Some(display_path) = derive_file_based_nav_path(rel_path) else {
+        return;
+    };
+    let Some(nav_key) = normalize_nav_route(&display_path) else {
+        return;
+    };
+
+    // Find the primary page component symbol (prefer default export, else first exported fn/class/const).
+    let target_sym = parsed
+        .symbols
+        .iter()
+        .find(|s| (s.flags & SYM_FLAG_DEFAULT_EXPORT) != 0 && s.kind != SymbolKind::Route)
+        .or_else(|| {
+            parsed.symbols.iter().find(|s| {
+                (s.flags & SYM_FLAG_EXPORTED) != 0
+                    && matches!(
+                        s.kind,
+                        SymbolKind::Function | SymbolKind::Class | SymbolKind::Const
+                    )
+            })
+        })
+        .map(|s| (s.name.clone(), s.line_start));
+
+    let line = target_sym.as_ref().map_or(1, |(_, l)| *l);
+    let sig = match &target_sym {
+        Some((name, _)) => compact_signature(&format!("NAV_PAGE {display_path} -> {name}"), 150),
+        None => compact_signature(&format!("NAV_PAGE {display_path}"), 150),
+    };
+    let route_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+    parsed.symbols.push(RawSymbol {
+        name: nav_key,
+        parent: None,
+        kind: SymbolKind::Route,
+        line_start: line,
+        line_end: line,
+        signature: sig,
+        flags: SYM_FLAG_EXPORTED,
+    });
+    if let Some((name, hline)) = target_sym {
+        parsed.calls.push(RawCall {
+            caller_sym_idx: Some(route_idx),
+            receiver: None,
+            callee: name,
+            line: hline,
+        });
+    }
+}
+
+fn derive_file_based_nav_path(rel_path: &str) -> Option<String> {
+    let norm = rel_path.trim_start_matches("./");
+
+    // 1. Next.js App Router / Expo Router: `(src/)?app/**/page.{tsx,ts,jsx,js}`
+    if let Some(after_app) = norm
+        .strip_prefix("src/app/")
+        .or_else(|| norm.strip_prefix("app/"))
+    {
+        for suffix in ["/page.tsx", "/page.ts", "/page.jsx", "/page.js"] {
+            if let Some(dir) = after_app.strip_suffix(suffix) {
+                return Some(format_clean_route_segments(dir));
+            }
+        }
+        if matches!(after_app, "page.tsx" | "page.ts" | "page.jsx" | "page.js") {
+            return Some("/".to_owned());
+        }
+        return None;
+    }
+
+    // 2. SvelteKit: `(src/)?routes/**/+page.svelte`
+    if let Some(after_routes) = norm
+        .strip_prefix("src/routes/")
+        .or_else(|| norm.strip_prefix("routes/"))
+    {
+        if after_routes == "+page.svelte" {
+            return Some("/".to_owned());
+        }
+        if let Some(dir) = after_routes.strip_suffix("/+page.svelte") {
+            return Some(format_clean_route_segments(dir));
+        }
+        return None;
+    }
+
+    // 3. Next.js Pages Router & Nuxt Pages: `(src/)?pages/**/*.{tsx,ts,jsx,js,vue}`
+    if let Some(after_pages) = norm
+        .strip_prefix("src/pages/")
+        .or_else(|| norm.strip_prefix("pages/"))
+    {
+        if after_pages.starts_with("api/") {
+            return None;
+        }
+        let stem = after_pages
+            .strip_suffix(".tsx")
+            .or_else(|| after_pages.strip_suffix(".ts"))
+            .or_else(|| after_pages.strip_suffix(".jsx"))
+            .or_else(|| after_pages.strip_suffix(".js"))
+            .or_else(|| after_pages.strip_suffix(".vue"))?;
+        let leaf = stem.rsplit('/').next().unwrap_or(stem);
+        if leaf.starts_with('_') || matches!(leaf, "404" | "500") {
+            return None;
+        }
+        let stripped = stem
+            .strip_suffix("/index")
+            .unwrap_or(if stem == "index" { "" } else { stem });
+        return Some(format_clean_route_segments(stripped));
+    }
+
+    None
+}
+
+fn format_clean_route_segments(raw_dir: &str) -> String {
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in raw_dir.split('/') {
+        if seg.is_empty()
+            || (seg.starts_with('(') && seg.ends_with(')'))
+            || seg.starts_with('@')
+        {
+            continue;
+        }
+        segs.push(seg);
+    }
+    if segs.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", segs.join("/"))
     }
 }
 

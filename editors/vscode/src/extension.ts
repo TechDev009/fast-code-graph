@@ -172,7 +172,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const root = getWorkspaceRoot();
             const args = root ? ["mcp", root] : ["mcp", "."];
             return [
-              new McpStdioCtor("Fast Code Graph (fcg)", getBinaryPath(), args, undefined, "0.2.1"),
+              new McpStdioCtor("Fast Code Graph (fcg)", getBinaryPath(), args, undefined, "0.3.0"),
             ];
           },
         }

@@ -10,7 +10,7 @@ categories.workspace = true
 description = "Native pure-Rust MCP stdio server for fast-code-graph."
 
 [dependencies]
-fcg-core = { version = "0.2.1", path = "../fcg-core" }
+fcg-core = { version = "0.3.0", path = "../fcg-core" }
 notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """
-Reproducible head-to-head benchmark for fcg vs. local code-graph & MCP competitors
-on a real 4,690-file polyglot TypeScript/Rust/TOML/JSON/MD/YAML monorepo (/Users/a2/Desktop/apps/nifra).
+Reproducible head-to-head benchmark for fcg vs. local code-graph & MCP competitors.
+
+Supports `--repo`, `--symbol`, `--target-file`, `--tools`, and `--node-bin` (auto-detecting
+a supported Node.js 20/22/24 runtime for CodeGraph so it never fails on Node 25/26).
 
 Outputs:
-  - bench/head_to_head.json
-  - bench/HEAD_TO_HEAD.md
+  - bench/head_to_head.json (or --out-json)
+  - bench/HEAD_TO_HEAD.md   (or --out-md)
 """
 
 from __future__ import annotations
 
+import argparse
+import glob
 import json
 import math
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -22,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-NIFRA_DIR = Path("/Users/a2/Desktop/apps/nifra")
+DEFAULT_NIFRA_DIR = Path("/Users/a2/Desktop/apps/nifra")
 OUT_JSON = REPO_ROOT / "bench" / "head_to_head.json"
 OUT_MD = REPO_ROOT / "bench" / "HEAD_TO_HEAD.md"
 
@@ -34,16 +39,27 @@ CRG_BIN = shutil.which("code-review-graph") or "/Library/Frameworks/Python.frame
 CGC_BIN = "/tmp/fcg-bench-tools/cgc-venv/bin/cgc"
 CODEGRAPH_JS = "/tmp/fcg-bench-tools/codegraph/dist/bin/codegraph.js"
 
+# Active benchmark target (overridable via CLI flags)
+TARGET_REPO = DEFAULT_NIFRA_DIR
 SYMBOL = "withToolMeta"
 TARGET_FILE = "packages/cli/src/mcp-tool-meta.ts"
 
 # Non-code queries across .toml, .json, .md, .yml
-NON_CODE_QUERIES = {
+NIFRA_NON_CODE_QUERIES = {
     "toml": ("coverageThreshold", "bunfig.toml"),
     "json": ("nifra-monorepo", "package.json"),
     "md": ("Quick start", "README.md"),
     "yml": ("cli-isolation", ".github/workflows/ci.yml"),
 }
+
+FCG_REPO_NON_CODE_QUERIES = {
+    "toml": ("rust-version", "Cargo.toml"),
+    "json": ("fast-code-graph", "editors/vscode/package.json"),
+    "md": ("Quick Start", "README.md"),
+    "yml": ("cargo clippy", ".github/workflows/ci.yml"),
+}
+
+NON_CODE_QUERIES = NIFRA_NON_CODE_QUERIES
 
 
 def tok_count(text: str) -> int:
@@ -85,6 +101,61 @@ def run_cmd(cmd: list[str], cwd: Optional[Path] = None, env: Optional[dict[str, 
     except Exception as e:
         ms = (time.perf_counter() - t0) * 1000.0
         return -2, round(ms, 2), "", str(e)
+
+
+def parse_node_major(node_bin: str) -> tuple[Optional[int], str]:
+    rc, _, out, _ = run_cmd([node_bin, "-v"], timeout=5)
+    if rc != 0:
+        return None, ""
+    ver = out.strip()
+    m = re.match(r"^v?(\d+)\.", ver)
+    return (int(m.group(1)), ver) if m else (None, ver)
+
+
+def find_supported_node(explicit: Optional[str] = None) -> tuple[Optional[str], str]:
+    """Locate a Node.js binary in the supported 20..=24 range for CodeGraph."""
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    env_node = os.environ.get("FCG_BENCH_NODE")
+    if env_node:
+        candidates.append(env_node)
+    candidates.extend([
+        "/tmp/fcg-bench-tools/node22/bin/node",
+        "/tmp/fcg-bench-tools/node24/bin/node",
+        "/opt/homebrew/opt/node@22/bin/node",
+        "/opt/homebrew/opt/node@24/bin/node",
+        "/opt/homebrew/opt/node@20/bin/node",
+        "/usr/local/opt/node@22/bin/node",
+        "/usr/local/opt/node@24/bin/node",
+    ])
+    for pattern in [
+        str(Path.home() / ".nvm/versions/node/v22.*/bin/node"),
+        str(Path.home() / ".nvm/versions/node/v24.*/bin/node"),
+        str(Path.home() / ".nvm/versions/node/v20.*/bin/node"),
+    ]:
+        candidates.extend(sorted(glob.glob(pattern), reverse=True))
+    sys_node = shutil.which("node")
+    if sys_node:
+        candidates.append(sys_node)
+
+    seen: set[str] = set()
+    for cand in candidates:
+        if not cand or cand in seen or not os.path.isfile(cand):
+            continue
+        seen.add(cand)
+        major, ver = parse_node_major(cand)
+        if major is not None and 20 <= major <= 24:
+            return cand, ver
+    return None, ""
+
+
+def detect_fcg_version() -> str:
+    rc, _, out, _ = run_cmd([FCG_BIN, "--version"], timeout=5)
+    if rc == 0 and out.strip():
+        parts = out.strip().split()
+        return f"v{parts[-1]} (Rust)" if parts else "Rust"
+    return "Rust"
 
 
 class McpClient:
@@ -209,7 +280,6 @@ def measure_mcp_init_median(cmd: list[str], cwd: Optional[Path] = None, env: Opt
 
 
 def measure_warm_tool(client: McpClient, name: str, args: dict[str, Any], runs: int = 5, timeout: float = 30.0) -> dict[str, Any]:
-    # 1 warmup call
     try:
         _, out0, is_err0 = client.call_tool(name, args, timeout=timeout)
     except Exception as e:
@@ -242,8 +312,6 @@ def check_non_code(client: McpClient, query_fn: Callable[[str], tuple[str, dict[
         tool_name, args = query_fn(needle)
         try:
             ms, out, is_err = client.call_tool(tool_name, args, timeout=20.0)
-            found = (not is_err) and (expected_file in out or needle.lower() in out.lower()) and ("no results" not in out.lower()) and ("not found" not in out.lower()) and (len(out.strip()) > 20)
-            # More strict: check expected filename or path stem appears in output
             stem = Path(expected_file).name
             found_file = (not is_err) and (stem in out)
             results[ext] = {
@@ -263,15 +331,15 @@ def check_non_code(client: McpClient, query_fn: Callable[[str], tuple[str, dict[
 
 
 def bench_fcg() -> dict[str, Any]:
-    print("[1/7] Benchmarking fcg...")
-    idx_dir = NIFRA_DIR / ".git" / "fcg"
+    print("[bench] fcg...")
+    idx_dir = TARGET_REPO / ".git" / "fcg"
     if idx_dir.exists():
         shutil.rmtree(idx_dir)
-    rc1, cold_ms, _, err1 = run_cmd([FCG_BIN, "index", str(NIFRA_DIR)])
-    rc2, warm_ms, _, err2 = run_cmd([FCG_BIN, "index", str(NIFRA_DIR)])
+    rc1, cold_ms, _, err1 = run_cmd([FCG_BIN, "index", str(TARGET_REPO)])
+    rc2, warm_ms, _, err2 = run_cmd([FCG_BIN, "index", str(TARGET_REPO)])
     disk_mb = dir_size_mb(idx_dir)
 
-    cmd = [FCG_BIN, "mcp", str(NIFRA_DIR)]
+    cmd = [FCG_BIN, "mcp", str(TARGET_REPO)]
     init_ms = measure_mcp_init_median(cmd)
     client = McpClient(cmd)
     client.start()
@@ -280,13 +348,14 @@ def bench_fcg() -> dict[str, Any]:
         find_res = measure_warm_tool(client, "fcg_find", {"query": SYMBOL})
         impact_res = measure_warm_tool(client, "fcg_impact", {"target": SYMBOL})
         slice_res = measure_warm_tool(client, "fcg_slice", {"spans": [SYMBOL]})
+        explore_res = measure_warm_tool(client, "fcg_explore", {"query": SYMBOL})
         non_code = check_non_code(client, lambda q: ("fcg_find", {"query": q}))
     finally:
         client.close()
 
     return {
         "tool": "fcg",
-        "version": "v0.2.0 (Rust)",
+        "version": detect_fcg_version(),
         "installed": True,
         "index_cold_ms": cold_ms if rc1 == 0 else None,
         "index_warm_ms": warm_ms if rc2 == 0 else None,
@@ -297,21 +366,22 @@ def bench_fcg() -> dict[str, Any]:
         "find": find_res,
         "impact": impact_res,
         "slice": slice_res,
+        "explore": explore_res,
         "non_code": non_code,
-        "notes": f"cold rc={rc1} {err1[:80]}".strip() if rc1 != 0 else "",
+        "notes": f"cold rc={rc1} {err1[:80]}".strip() if rc1 != 0 else "Includes unified fcg_explore + session slice dedup",
     }
 
 
 def bench_leangraph() -> dict[str, Any]:
-    print("[2/7] Benchmarking leangraph...")
-    idx_dir = NIFRA_DIR / ".leangraph"
+    print("[bench] leangraph...")
+    idx_dir = TARGET_REPO / ".leangraph"
     if idx_dir.exists():
         shutil.rmtree(idx_dir)
-    rc1, cold_ms, _, err1 = run_cmd([LEANGRAPH_BIN, "index", str(NIFRA_DIR)])
-    rc2, warm_ms, _, err2 = run_cmd([LEANGRAPH_BIN, "index", str(NIFRA_DIR)])
+    rc1, cold_ms, _, err1 = run_cmd([LEANGRAPH_BIN, "index", str(TARGET_REPO)])
+    rc2, warm_ms, _, err2 = run_cmd([LEANGRAPH_BIN, "index", str(TARGET_REPO)])
     disk_mb = dir_size_mb(idx_dir)
 
-    cmd = [LEANGRAPH_BIN, "serve", "--mcp", "--path", str(NIFRA_DIR)]
+    cmd = [LEANGRAPH_BIN, "serve", "--mcp", "--path", str(TARGET_REPO)]
     init_ms = measure_mcp_init_median(cmd)
     client = McpClient(cmd)
     client.start()
@@ -319,7 +389,7 @@ def bench_leangraph() -> dict[str, Any]:
         tool_count, schema_tokens, _ = client.tools_list()
         find_res = measure_warm_tool(client, "leangraph_explore", {"symbols": [SYMBOL]})
         impact_res = measure_warm_tool(client, "leangraph_node", {"symbol": SYMBOL})
-        slice_res = impact_res  # leangraph_node returns full source + edges
+        slice_res = impact_res
         non_code = check_non_code(client, lambda q: ("leangraph_explore", {"symbols": [q]}))
     finally:
         client.close()
@@ -343,17 +413,17 @@ def bench_leangraph() -> dict[str, Any]:
 
 
 def bench_canopy() -> dict[str, Any]:
-    print("[3/7] Benchmarking canopy...")
-    idx_dir = NIFRA_DIR / ".canopy"
+    print("[bench] canopy...")
+    idx_dir = TARGET_REPO / ".canopy"
     if idx_dir.exists():
         shutil.rmtree(idx_dir)
-    rc1, cold_ms, _, err1 = run_cmd([CANOPY_BIN, "index", "build", str(NIFRA_DIR)], cwd=NIFRA_DIR)
-    rc2, warm_ms, _, err2 = run_cmd([CANOPY_BIN, "index", "build", str(NIFRA_DIR)], cwd=NIFRA_DIR)
+    rc1, cold_ms, _, err1 = run_cmd([CANOPY_BIN, "index", "build", str(TARGET_REPO)], cwd=TARGET_REPO)
+    rc2, warm_ms, _, err2 = run_cmd([CANOPY_BIN, "index", "build", str(TARGET_REPO)], cwd=TARGET_REPO)
     disk_mb = dir_size_mb(idx_dir)
 
-    cmd = [CANOPY_BIN, "mcp", "--root", str(NIFRA_DIR)]
-    init_ms = measure_mcp_init_median(cmd, cwd=NIFRA_DIR)
-    client = McpClient(cmd, cwd=NIFRA_DIR)
+    cmd = [CANOPY_BIN, "mcp", "--root", str(TARGET_REPO)]
+    init_ms = measure_mcp_init_median(cmd, cwd=TARGET_REPO)
+    client = McpClient(cmd, cwd=TARGET_REPO)
     client.start()
     try:
         tool_count, schema_tokens, _ = client.tools_list()
@@ -383,22 +453,21 @@ def bench_canopy() -> dict[str, Any]:
 
 
 def bench_crg() -> dict[str, Any]:
-    print("[4/7] Benchmarking code-review-graph...")
-    idx_dir = NIFRA_DIR / ".code-review-graph"
+    print("[bench] code-review-graph...")
+    idx_dir = TARGET_REPO / ".code-review-graph"
     disk_mb = dir_size_mb(idx_dir)
-    # Leave pre-existing graph.db intact; measure warm update
-    rc2, warm_ms, _, err2 = run_cmd([CRG_BIN, "update", "--repo", str(NIFRA_DIR)], cwd=NIFRA_DIR, timeout=120)
+    rc2, warm_ms, _, err2 = run_cmd([CRG_BIN, "update", "--repo", str(TARGET_REPO)], cwd=TARGET_REPO, timeout=120)
 
     cmd = [CRG_BIN, "serve"]
-    init_ms = measure_mcp_init_median(cmd, cwd=NIFRA_DIR)
-    client = McpClient(cmd, cwd=NIFRA_DIR)
+    init_ms = measure_mcp_init_median(cmd, cwd=TARGET_REPO)
+    client = McpClient(cmd, cwd=TARGET_REPO)
     client.start()
     try:
         tool_count, schema_tokens, _ = client.tools_list()
-        find_res = measure_warm_tool(client, "semantic_search_nodes_tool", {"query": SYMBOL, "repo_root": str(NIFRA_DIR)})
-        impact_res = measure_warm_tool(client, "query_graph_tool", {"pattern": "callers_of", "target": SYMBOL, "repo_root": str(NIFRA_DIR)})
-        slice_res = measure_warm_tool(client, "get_minimal_context_tool", {"task": SYMBOL, "changed_files": [TARGET_FILE], "repo_root": str(NIFRA_DIR)})
-        non_code = check_non_code(client, lambda q: ("semantic_search_nodes_tool", {"query": q, "repo_root": str(NIFRA_DIR)}))
+        find_res = measure_warm_tool(client, "semantic_search_nodes_tool", {"query": SYMBOL, "repo_root": str(TARGET_REPO)})
+        impact_res = measure_warm_tool(client, "query_graph_tool", {"pattern": "callers_of", "target": SYMBOL, "repo_root": str(TARGET_REPO)})
+        slice_res = measure_warm_tool(client, "get_minimal_context_tool", {"task": SYMBOL, "changed_files": [TARGET_FILE], "repo_root": str(TARGET_REPO)})
+        non_code = check_non_code(client, lambda q: ("semantic_search_nodes_tool", {"query": q, "repo_root": str(TARGET_REPO)}))
     finally:
         client.close()
 
@@ -406,7 +475,7 @@ def bench_crg() -> dict[str, Any]:
         "tool": "code-review-graph",
         "version": "Python (SQLite)",
         "installed": True,
-        "index_cold_ms": None,  # pre-existing 721.9 MB DB preserved
+        "index_cold_ms": None,
         "index_warm_ms": warm_ms if rc2 == 0 else None,
         "disk_mb": disk_mb,
         "mcp_init_ms": init_ms,
@@ -416,19 +485,18 @@ def bench_crg() -> dict[str, Any]:
         "impact": impact_res,
         "slice": slice_res,
         "non_code": non_code,
-        "notes": "Pre-existing .code-review-graph/graph.db preserved (cold build skipped to avoid overwriting user DB)",
+        "notes": "Pre-existing .code-review-graph/graph.db preserved",
     }
 
 
 def bench_narsil() -> dict[str, Any]:
-    print("[5/7] Benchmarking narsil-mcp...")
+    print("[bench] narsil-mcp...")
     idx_dir = Path("/tmp/fcg-bench-tools/narsil-idx")
     if idx_dir.exists():
         shutil.rmtree(idx_dir)
     idx_dir.mkdir(parents=True, exist_ok=True)
 
-    cmd = [NARSIL_BIN, "--persist", "--index-path", str(idx_dir), "--call-graph", "--repos", str(NIFRA_DIR)]
-    # First run indexes asynchronously in the background; poll until EAGAIN clears
+    cmd = [NARSIL_BIN, "--persist", "--index-path", str(idx_dir), "--call-graph", "--repos", str(TARGET_REPO)]
     t0 = time.perf_counter()
     c1 = McpClient(cmd, startup_timeout=180.0)
     try:
@@ -436,7 +504,7 @@ def bench_narsil() -> dict[str, Any]:
         deadline = time.perf_counter() + 180.0
         indexed = False
         while time.perf_counter() < deadline:
-            _, out, is_err = c1.call_tool("find_symbols", {"pattern": SYMBOL}, timeout=30.0)
+            _, out, _ = c1.call_tool("find_symbols", {"pattern": SYMBOL}, timeout=30.0)
             if "EAGAIN" not in out and "-32001" not in out:
                 indexed = True
                 break
@@ -453,7 +521,6 @@ def bench_narsil() -> dict[str, Any]:
     client.start()
     try:
         tool_count, schema_tokens, _ = client.tools_list()
-        # Wait briefly if warm startup also checks index asynchronously
         for _ in range(60):
             _, probe_out, _ = client.call_tool("find_symbols", {"pattern": SYMBOL}, timeout=30.0)
             if "EAGAIN" not in probe_out and "-32001" not in probe_out:
@@ -471,7 +538,7 @@ def bench_narsil() -> dict[str, Any]:
         "version": "Rust",
         "installed": True,
         "index_cold_ms": cold_ms,
-        "index_warm_ms": init_ms,  # narsil-mcp loads persisted index on startup
+        "index_warm_ms": init_ms,
         "disk_mb": disk_mb,
         "mcp_init_ms": init_ms,
         "mcp_tool_count": tool_count,
@@ -485,23 +552,22 @@ def bench_narsil() -> dict[str, Any]:
 
 
 def bench_cgc() -> dict[str, Any]:
-    print("[6/7] Benchmarking CodeGraphContext (cgc)...")
-    # Clear existing cgc index for nifra if any, then index
-    run_cmd([CGC_BIN, "delete", str(NIFRA_DIR)], timeout=30)
-    rc1, cold_ms, _, err1 = run_cmd([CGC_BIN, "index", str(NIFRA_DIR)], timeout=180)
-    rc2, warm_ms, _, err2 = run_cmd([CGC_BIN, "update", str(NIFRA_DIR)], timeout=180)
+    print("[bench] CodeGraphContext (cgc)...")
+    run_cmd([CGC_BIN, "delete", str(TARGET_REPO)], timeout=30)
+    rc1, cold_ms, _, err1 = run_cmd([CGC_BIN, "index", str(TARGET_REPO)], timeout=180)
+    rc2, warm_ms, _, _ = run_cmd([CGC_BIN, "update", str(TARGET_REPO)], timeout=180)
     disk_mb = dir_size_mb(Path.home() / ".codegraphcontext")
 
     cmd = [CGC_BIN, "mcp", "start"]
-    init_ms = measure_mcp_init_median(cmd, cwd=NIFRA_DIR, startup_timeout=30.0)
-    client = McpClient(cmd, cwd=NIFRA_DIR, startup_timeout=30.0)
+    init_ms = measure_mcp_init_median(cmd, cwd=TARGET_REPO, startup_timeout=30.0)
+    client = McpClient(cmd, cwd=TARGET_REPO, startup_timeout=30.0)
     client.start()
     try:
         tool_count, schema_tokens, _ = client.tools_list()
-        find_res = measure_warm_tool(client, "find_code", {"query": SYMBOL, "repo_path": str(NIFRA_DIR)})
-        impact_res = measure_warm_tool(client, "analyze_code_relationships", {"query_type": "find_callers", "target": SYMBOL, "repo_path": str(NIFRA_DIR)})
+        find_res = measure_warm_tool(client, "find_code", {"query": SYMBOL, "repo_path": str(TARGET_REPO)})
+        impact_res = measure_warm_tool(client, "analyze_code_relationships", {"query_type": "find_callers", "target": SYMBOL, "repo_path": str(TARGET_REPO)})
         slice_res = {"ok": False, "error": "no dedicated slice tool"}
-        non_code = check_non_code(client, lambda q: ("find_code", {"query": q, "repo_path": str(NIFRA_DIR)}))
+        non_code = check_non_code(client, lambda q: ("find_code", {"query": q, "repo_path": str(TARGET_REPO)}))
     finally:
         client.close()
 
@@ -523,60 +589,76 @@ def bench_cgc() -> dict[str, Any]:
     }
 
 
-def bench_codegraph() -> dict[str, Any]:
-    print("[7/7] Benchmarking codegraph (Node)...")
-    idx_dir = NIFRA_DIR / ".codegraph"
+def bench_codegraph(node_bin: Optional[str] = None) -> dict[str, Any]:
+    print("[bench] codegraph (Node 20-24 + Rust kernel)...")
+    resolved_node, node_ver = find_supported_node(node_bin)
+    if not resolved_node:
+        return {
+            "tool": "codegraph",
+            "version": "v1.6.7 (Rust kernel + Node.js)",
+            "installed": True,
+            "skipped": True,
+            "index_cold_ms": None,
+            "index_warm_ms": None,
+            "disk_mb": None,
+            "mcp_init_ms": None,
+            "mcp_tool_count": None,
+            "mcp_schema_tokens": None,
+            "find": {"ok": False, "error": "skipped: requires Node 20-24"},
+            "impact": {"ok": False, "error": "skipped: requires Node 20-24"},
+            "slice": {"ok": False, "error": "skipped: requires Node 20-24"},
+            "non_code": {"passed_count": 0, "total_count": len(NON_CODE_QUERIES)},
+            "notes": "Skipped: no supported Node.js 20-24 runtime found (pass --node-bin or set FCG_BENCH_NODE).",
+        }
+
+    idx_dir = TARGET_REPO / ".codegraph"
     if idx_dir.exists():
         shutil.rmtree(idx_dir)
     env = os.environ.copy()
-    env["CODEGRAPH_ALLOW_UNSAFE_NODE"] = "1"
-    rc1, cold_ms, out1, err1 = run_cmd(["node", CODEGRAPH_JS, "index", "-q", str(NIFRA_DIR)], cwd=NIFRA_DIR, env=env, timeout=180)
+    env["PATH"] = f"{Path(resolved_node).parent}:{env.get('PATH', '')}"
+
+    rc1, cold_ms, out1, err1 = run_cmd(
+        [resolved_node, CODEGRAPH_JS, "init", "-y", "--local-only", str(TARGET_REPO)],
+        cwd=TARGET_REPO,
+        env=env,
+        timeout=180,
+    )
     if rc1 != 0:
-        mcp_cmd = ["node", CODEGRAPH_JS, "serve", "--mcp"]
-        init_ms = measure_mcp_init_median(mcp_cmd, cwd=NIFRA_DIR, env=env)
-        tool_count, schema_tokens = 1, None
-        try:
-            c = McpClient(mcp_cmd, cwd=NIFRA_DIR, env=env)
-            c.start()
-            tool_count, schema_tokens, _ = c.tools_list()
-            c.close()
-        except Exception:
-            pass
         return {
             "tool": "codegraph",
-            "version": "TypeScript/Node",
+            "version": f"v1.6.7 (Rust kernel + Node {node_ver})",
             "installed": True,
             "index_cold_ms": None,
             "index_warm_ms": None,
             "disk_mb": dir_size_mb(idx_dir),
-            "mcp_init_ms": init_ms,
-            "mcp_tool_count": tool_count,
-            "mcp_schema_tokens": schema_tokens,
+            "mcp_init_ms": None,
+            "mcp_tool_count": 1,
+            "mcp_schema_tokens": None,
             "find": {"ok": False, "error": f"index failed rc={rc1}"},
             "impact": {"ok": False, "error": f"index failed rc={rc1}"},
             "slice": {"ok": False, "error": f"index failed rc={rc1}"},
-            "non_code": {"passed_count": 0, "total_count": 4},
-            "notes": f"Failed on Node 26.15.0 (rc={rc1}): {(err1 or out1)[:160].strip()}",
+            "non_code": {"passed_count": 0, "total_count": len(NON_CODE_QUERIES)},
+            "notes": f"Index failed on Node {node_ver} (rc={rc1}): {(err1 or out1)[:160].strip()}",
         }
 
-    rc2, warm_ms, _, _ = run_cmd(["node", CODEGRAPH_JS, "index", "-q", str(NIFRA_DIR)], cwd=NIFRA_DIR, env=env, timeout=180)
+    rc2, warm_ms, _, _ = run_cmd([resolved_node, CODEGRAPH_JS, "index", "-q", str(TARGET_REPO)], cwd=TARGET_REPO, env=env, timeout=180)
     disk_mb = dir_size_mb(idx_dir)
-    cmd = ["node", CODEGRAPH_JS, "serve", "--mcp"]
-    init_ms = measure_mcp_init_median(cmd, cwd=NIFRA_DIR, env=env)
-    client = McpClient(cmd, cwd=NIFRA_DIR, env=env)
+    cmd = [resolved_node, CODEGRAPH_JS, "serve", "--mcp", "--no-telemetry"]
+    init_ms = measure_mcp_init_median(cmd, cwd=TARGET_REPO, env=env)
+    client = McpClient(cmd, cwd=TARGET_REPO, env=env)
     client.start()
     try:
         tool_count, schema_tokens, _ = client.tools_list()
-        find_res = measure_warm_tool(client, "codegraph_explore", {"query": SYMBOL, "projectPath": str(NIFRA_DIR)})
+        find_res = measure_warm_tool(client, "codegraph_explore", {"query": SYMBOL, "projectPath": str(TARGET_REPO)})
         impact_res = find_res
         slice_res = find_res
-        non_code = check_non_code(client, lambda q: ("codegraph_explore", {"query": q, "projectPath": str(NIFRA_DIR)}))
+        non_code = check_non_code(client, lambda q: ("codegraph_explore", {"query": q, "projectPath": str(TARGET_REPO)}))
     finally:
         client.close()
 
     return {
         "tool": "codegraph",
-        "version": "TypeScript/Node",
+        "version": f"v1.6.7 (Rust kernel + Node {node_ver})",
         "installed": True,
         "index_cold_ms": cold_ms,
         "index_warm_ms": warm_ms if rc2 == 0 else None,
@@ -587,8 +669,9 @@ def bench_codegraph() -> dict[str, Any]:
         "find": find_res,
         "impact": impact_res,
         "slice": slice_res,
+        "explore": find_res,
         "non_code": non_code,
-        "notes": "Single unified codegraph_explore tool; run with CODEGRAPH_ALLOW_UNSAFE_NODE=1 on Node 26",
+        "notes": f"Single unified codegraph_explore tool; run on supported Node {node_ver}",
     }
 
 
@@ -604,22 +687,22 @@ def fmt_query(q: dict[str, Any]) -> str:
 
 def render_markdown(data: dict[str, Any]) -> str:
     lines = [
-        "# Head-to-Head Benchmark on Nifra (4,690-file polyglot monorepo)",
+        f"# Head-to-Head Benchmark on `{Path(data['repo']).name}`",
         "",
-        f"- **Target repository:** `{data['repo']}` ({data['full_file_tokens']} tokens in full `{TARGET_FILE}`)",
-        f"- **Target symbol:** `{SYMBOL}`",
+        f"- **Target repository:** `{data['repo']}` ({data['full_file_tokens']} tokens in full `{data['target_file']}`)",
+        f"- **Target symbol:** `{data['symbol']}`",
         "- **Query latency:** Median of 5 warm MCP `tools/call` round-trips; token counts use `ceil(utf8_bytes / 4)`.",
         "",
-        "| Tool | Cold Index | Warm Re-index | Disk Size | MCP Init | Tools / Schema Tok | Find (`withToolMeta`) | Callers / Impact | Slice (`withToolMeta`) | Non-Code (`.toml/.json/.md/.yml`) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
+        f"| Tool | Cold Index | Warm Re-index | Disk Size | MCP Init | Tools / Schema Tok | Find (`{data['symbol']}`) | Callers / Impact | Slice (`{data['symbol']}`) | Explore | Non-Code (`.toml/.json/.md/.yml`) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
     ]
     for r in data["results"]:
         nc = r.get("non_code", {})
-        nc_str = f"{nc.get('passed_count', 0)}/{nc.get('total_count', 4)}"
+        nc_str = f"{nc.get('passed_count', 0)}/{nc.get('total_count', 4)}" if not r.get("skipped") else "skipped"
         tools_str = f"{r.get('mcp_tool_count', '—')} / {r.get('mcp_schema_tokens', '—')} tok" if r.get("mcp_tool_count") is not None else "—"
         disk_str = f"{r['disk_mb']:.2f} MB" if isinstance(r.get("disk_mb"), (int, float)) else "—"
         lines.append(
-            f"| **{r['tool']}** | {fmt_ms(r.get('index_cold_ms'))} | {fmt_ms(r.get('index_warm_ms'))} | {disk_str} | {fmt_ms(r.get('mcp_init_ms'))} | {tools_str} | {fmt_query(r.get('find', {}))} | {fmt_query(r.get('impact', {}))} | {fmt_query(r.get('slice', {}))} | {nc_str} |"
+            f"| **{r['tool']}** | {fmt_ms(r.get('index_cold_ms'))} | {fmt_ms(r.get('index_warm_ms'))} | {disk_str} | {fmt_ms(r.get('mcp_init_ms'))} | {tools_str} | {fmt_query(r.get('find', {}))} | {fmt_query(r.get('impact', {}))} | {fmt_query(r.get('slice', {}))} | {fmt_query(r.get('explore', {}))} | {nc_str} |"
         )
     lines.append("")
     notes = [f"- **{r['tool']}:** {r['notes']}" for r in data["results"] if r.get("notes")]
@@ -630,38 +713,77 @@ def render_markdown(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def cleanup_nifra() -> None:
+def cleanup_repo() -> None:
     for d in [".leangraph", ".canopy", ".codegraph"]:
-        p = NIFRA_DIR / d
+        p = TARGET_REPO / d
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
 
 
 def main() -> int:
-    full_file_bytes = (NIFRA_DIR / TARGET_FILE).stat().st_size
+    global TARGET_REPO, SYMBOL, TARGET_FILE, NON_CODE_QUERIES
+
+    parser = argparse.ArgumentParser(description="Reproducible head-to-head MCP code-graph benchmark")
+    parser.add_argument("--repo", default=str(DEFAULT_NIFRA_DIR), help="Target repository path")
+    parser.add_argument("--symbol", default=None, help="Target symbol to benchmark")
+    parser.add_argument("--target-file", default=None, help="Repo-relative path containing --symbol")
+    parser.add_argument("--node-bin", default=None, help="Supported Node.js 20-24 binary for CodeGraph")
+    parser.add_argument(
+        "--tools",
+        default="fcg,leangraph,canopy,crg,narsil,cgc,codegraph",
+        help="Comma-separated tools to benchmark",
+    )
+    parser.add_argument("--out-json", default=str(OUT_JSON))
+    parser.add_argument("--out-md", default=str(OUT_MD))
+    args = parser.parse_args()
+
+    TARGET_REPO = Path(args.repo).resolve()
+    if TARGET_REPO == REPO_ROOT:
+        SYMBOL = args.symbol or "read_confined_text"
+        TARGET_FILE = args.target_file or "crates/fcg-core/src/lib.rs"
+        NON_CODE_QUERIES = FCG_REPO_NON_CODE_QUERIES
+    else:
+        SYMBOL = args.symbol or "withToolMeta"
+        TARGET_FILE = args.target_file or "packages/cli/src/mcp-tool-meta.ts"
+        NON_CODE_QUERIES = NIFRA_NON_CODE_QUERIES
+
+    full_file_bytes = (TARGET_REPO / TARGET_FILE).stat().st_size
     full_file_tokens = math.ceil(full_file_bytes / 4)
 
+    tool_map: dict[str, Callable[[], dict[str, Any]]] = {
+        "fcg": bench_fcg,
+        "leangraph": bench_leangraph,
+        "canopy": bench_canopy,
+        "crg": bench_crg,
+        "narsil": bench_narsil,
+        "cgc": bench_cgc,
+        "codegraph": lambda: bench_codegraph(args.node_bin),
+    }
+
+    selected = [t.strip() for t in args.tools.split(",") if t.strip() in tool_map]
     results = []
     try:
-        for fn in [bench_fcg, bench_leangraph, bench_canopy, bench_crg, bench_narsil, bench_cgc, bench_codegraph]:
+        for name in selected:
             try:
-                results.append(fn())
+                results.append(tool_map[name]())
             except Exception as e:
-                results.append({"tool": fn.__name__.replace("bench_", ""), "installed": True, "error": str(e)})
+                results.append({"tool": name, "installed": True, "error": str(e)})
     finally:
-        cleanup_nifra()
+        cleanup_repo()
 
     payload = {
-        "repo": str(NIFRA_DIR),
+        "repo": str(TARGET_REPO),
         "symbol": SYMBOL,
         "target_file": TARGET_FILE,
         "full_file_bytes": full_file_bytes,
         "full_file_tokens": full_file_tokens,
         "results": results,
     }
-    OUT_JSON.write_text(json.dumps(payload, indent=2) + "\n")
-    OUT_MD.write_text(render_markdown(payload))
-    print(f"\nSaved {OUT_JSON} and {OUT_MD}")
+    out_json = Path(args.out_json)
+    out_md = Path(args.out_md)
+    out_json.write_text(json.dumps(payload, indent=2) + "\n")
+    out_md.write_text(render_markdown(payload))
+    print(f"\nSaved {out_json} and {out_md}")
     return 0
 
 

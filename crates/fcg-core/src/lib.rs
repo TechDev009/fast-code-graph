@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::bm25::Bm25Index;
-use crate::budget::{estimate_tokens, BudgetedWriter};
+use crate::budget::{enforce_token_budget, estimate_tokens, format_slice_block_truncated, BudgetedWriter};
 use crate::cas::{
     CasStore, ManifestData, ManifestEntry, NewCasBlob, WorktreeManifest, FLAG_AST_ELIGIBLE,
     FLAG_BINARY,
@@ -31,7 +31,10 @@ use crate::cas::{
 use crate::config::{CompiledRules, FcgConfig};
 use crate::extract::extract_file;
 use crate::git_worktree::{detect_repo_root, read_git_head, resolve_storage_paths, StoragePaths};
-use crate::graph::{CodeGraph, GraphExport, ImpactDirection, ImpactHit, SymbolView};
+use crate::graph::{
+    AffectedTestsResult, CodeGraph, GraphExport, ImpactDirection, ImpactHit, SymbolView,
+    TraceResult,
+};
 use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED};
 use crate::trigram::{extract_trigrams, TrigramIndex};
 use crate::walker::{is_likely_binary, walk_repository, WalkedFile};
@@ -128,6 +131,26 @@ pub struct SliceEntry {
     pub line_start: u32,
     pub line_end: u32,
     pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExploreEntry {
+    pub score: f32,
+    pub kind: String,
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub symbol: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExploreResult {
+    pub query: String,
+    pub entries: Vec<ExploreEntry>,
+    pub slices: Vec<SliceEntry>,
+    pub related: Vec<ImpactHit>,
+    pub hidden_tests: usize,
 }
 
 type Snapshot = (Arc<CodeGraph>, Arc<TrigramIndex>, Arc<Bm25Index>);
@@ -842,20 +865,9 @@ impl Engine {
 
         if let Some(git_ref) = target.strip_prefix("git:") {
             let changed_files = git_changed_files(&self.paths.repo_root, git_ref)?;
-            let mut matched_fids: HashSet<u32> = HashSet::new();
             for (fid, path) in graph.files_iter() {
                 if changed_files.contains(path) {
-                    matched_fids.insert(fid);
-                    if let Some(root) = graph.file_root_sym(fid) {
-                        seeds.push(root);
-                    }
-                }
-            }
-            if !matched_fids.is_empty() {
-                for sym in graph.symbols_iter() {
-                    if matched_fids.contains(&sym.file_id) {
-                        seeds.push(sym.id);
-                    }
+                    seeds.extend(graph.file_symbol_ids(fid));
                 }
             }
         } else {
@@ -863,18 +875,11 @@ impl Engine {
             for (fid, path) in graph.files_iter() {
                 if path == target {
                     target_fid = Some(fid);
-                    if let Some(root) = graph.file_root_sym(fid) {
-                        seeds.push(root);
-                    }
                     break;
                 }
             }
             if let Some(fid) = target_fid {
-                for sym in graph.symbols_iter() {
-                    if sym.file_id == fid {
-                        seeds.push(sym.id);
-                    }
-                }
+                seeds.extend(graph.file_symbol_ids(fid));
             } else {
                 // O(log N) lookup via sorted `name_index`.
                 let matches = graph.lookup_symbols_by_name_ci(target);
@@ -912,18 +917,11 @@ impl Engine {
             for (fid, path) in graph.files_iter() {
                 if path == t {
                     target_fid = Some(fid);
-                    if let Some(root) = graph.file_root_sym(fid) {
-                        seeds.push(root);
-                    }
                     break;
                 }
             }
             if let Some(fid) = target_fid {
-                for sym in graph.symbols_iter() {
-                    if sym.file_id == fid {
-                        seeds.push(sym.id);
-                    }
-                }
+                seeds.extend(graph.file_symbol_ids(fid));
             } else {
                 let matches = graph.lookup_symbols_by_name_ci(t);
                 let exact: Vec<u32> = matches
@@ -939,6 +937,220 @@ impl Engine {
             }
         }
         Ok(graph.export_subgraph(&seeds, hops.clamp(1, 4), max_nodes))
+    }
+
+    /// Traces shortest and alternative execution paths between two symbols, files, or `path#Symbol`
+    /// targets across files, languages, and framework bridges (HTTP, gRPC, Tauri, GraphQL, nav).
+    pub fn trace(
+        &self,
+        from: &str,
+        to: &str,
+        max_hops: u8,
+        max_paths: usize,
+        include_tests: bool,
+    ) -> Result<TraceResult, FcgError> {
+        let (graph, _, _) = self.load_snapshot()?;
+        let from_trimmed = from.trim();
+        let to_trimmed = to.trim();
+        let from_ids = resolve_graph_seeds(&graph, from_trimmed);
+        let to_ids = resolve_graph_seeds(&graph, to_trimmed);
+        let paths = graph.trace_paths(&from_ids, &to_ids, max_hops, max_paths, include_tests);
+        Ok(TraceResult {
+            from: from_trimmed.to_owned(),
+            to: to_trimmed.to_owned(),
+            paths,
+        })
+    }
+
+    pub fn format_trace(&self, result: &TraceResult, max_tokens: usize) -> String {
+        let header = format!(
+            "# fcg_trace from={} to={} paths={}",
+            result.from,
+            result.to,
+            result.paths.len()
+        );
+        if result.paths.is_empty() {
+            return format!(
+                "{header}\n# no execution path found (check symbol names or raise --max-hops)\n"
+            );
+        }
+        let mut w = BudgetedWriter::new(&header, max_tokens);
+        for (idx, path) in result.paths.iter().enumerate() {
+            let path_hdr = format!(
+                "\n# path {} ({} hops, cost={})",
+                idx + 1,
+                path.hops,
+                path.cost
+            );
+            if !w.push_line(&path_hdr) {
+                break;
+            }
+            for step in &path.steps {
+                let row = if let Some(edge) = &step.edge_kind {
+                    let conf = step.confidence.as_deref().unwrap_or("exact");
+                    let line_info = step
+                        .call_line
+                        .map(|l| format!(", L{l}"))
+                        .unwrap_or_default();
+                    format!(
+                        "  -> {edge} ({conf}{line_info}) {} [{}] {}:{}-{}",
+                        step.symbol, step.kind, step.file_path, step.line_start, step.line_end
+                    )
+                } else {
+                    format!(
+                        "{} [{}] {}:{}-{}",
+                        step.symbol, step.kind, step.file_path, step.line_start, step.line_end
+                    )
+                };
+                if !w.push_line(&row) {
+                    break;
+                }
+            }
+        }
+        let extra = (w.omitted() > 0).then_some("raise --max-tokens or lower --max-paths");
+        w.finish(extra)
+    }
+
+    /// Transitive affected test selection for one or more repo-relative file paths or `git:<ref>`
+    /// specs, walking reverse edges beyond `impact`'s 4-hop cap (up to 16 hops) and grouping
+    /// results into `direct` vs `transitive` test files.
+    pub fn affected(
+        &self,
+        targets: &[String],
+        max_hops: u8,
+    ) -> Result<AffectedTestsResult, FcgError> {
+        const MAX_AFFECTED_TARGETS: usize = 4_096;
+        const MAX_GIT_REFS: usize = 8;
+
+        let (graph, _, _) = self.load_snapshot()?;
+        let mut changed_paths: HashSet<String> = HashSet::new();
+        let mut seen_git_refs: HashSet<String> = HashSet::new();
+        let mut input_reasons: Vec<String> = Vec::new();
+        let mut dropped_git_refs = 0usize;
+
+        if targets.len() > MAX_AFFECTED_TARGETS {
+            input_reasons.push(format!(
+                "input target limit exceeded ({} > {MAX_AFFECTED_TARGETS}; {} targets ignored)",
+                targets.len(),
+                targets.len() - MAX_AFFECTED_TARGETS
+            ));
+        }
+
+        for raw in targets.iter().take(MAX_AFFECTED_TARGETS) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(git_ref) = trimmed.strip_prefix("git:") {
+                if seen_git_refs.contains(git_ref) {
+                    continue;
+                }
+                if seen_git_refs.len() >= MAX_GIT_REFS {
+                    dropped_git_refs += 1;
+                    continue;
+                }
+                seen_git_refs.insert(git_ref.to_owned());
+                for p in git_changed_files(&self.paths.repo_root, git_ref)? {
+                    changed_paths.insert(p);
+                }
+            } else {
+                let replaced = trimmed.replace('\\', "/");
+                let norm = replaced.trim_start_matches("./");
+                if is_safe_rel_path(norm) {
+                    changed_paths.insert(norm.to_owned());
+                }
+            }
+        }
+
+        if dropped_git_refs > 0 {
+            input_reasons.push(format!(
+                "git ref limit exceeded ({dropped_git_refs} additional ref(s) ignored; max {MAX_GIT_REFS})"
+            ));
+        }
+
+        let mut changed_fids: Vec<u32> = Vec::new();
+        for (fid, path) in graph.files_iter() {
+            if changed_paths.contains(path) {
+                changed_fids.push(fid);
+            }
+        }
+        let mut result = graph.affected_tests(&changed_fids, max_hops);
+        if !input_reasons.is_empty() {
+            result.input_truncated = true;
+            result.truncated = true;
+            let joined = input_reasons.join("; ");
+            result.truncation_reason = Some(match result.truncation_reason.take() {
+                Some(existing) => format!("{joined}; {existing}"),
+                None => joined,
+            });
+        }
+        Ok(result)
+    }
+
+    pub fn format_affected(&self, result: &AffectedTestsResult, max_tokens: usize) -> String {
+        let total_affected = result.direct.len() + result.transitive.len();
+        let header = if result.truncated || result.input_truncated {
+            let reason = result
+                .truncation_reason
+                .as_deref()
+                .unwrap_or("partial result");
+            format!(
+                "# fcg_affected changed={} affected={} (direct={}, transitive={}, max_hops={}, truncated=true)
+# warning: INCOMPLETE RESULT ({reason}); do not treat as exhaustive",
+                result.changed_files.len(),
+                total_affected,
+                result.direct.len(),
+                result.transitive.len(),
+                result.max_hops
+            )
+        } else {
+            format!(
+                "# fcg_affected changed={} affected={} (direct={}, transitive={}, max_hops={})",
+                result.changed_files.len(),
+                total_affected,
+                result.direct.len(),
+                result.transitive.len(),
+                result.max_hops
+            )
+        };
+        let mut w = BudgetedWriter::new(&header, max_tokens);
+        if !result.direct.is_empty() {
+            let _ = w.push_line("# direct: file | hop | edge | test_symbol (via) | line");
+            for t in &result.direct {
+                let row = format!(
+                    "{} | hop={} | {} | {} (via {}) | L{}",
+                    t.file_path, t.hop, t.edge_kind, t.test_symbol, t.via_symbol, t.line_start
+                );
+                if !w.push_line(&row) {
+                    break;
+                }
+            }
+        }
+        if !result.transitive.is_empty() {
+            let _ = w.push_line("# transitive: file | hop | edge | test_symbol (via) | line");
+            for t in &result.transitive {
+                let row = format!(
+                    "{} | hop={} | {} | {} (via {}) | L{}",
+                    t.file_path, t.hop, t.edge_kind, t.test_symbol, t.via_symbol, t.line_start
+                );
+                if !w.push_line(&row) {
+                    break;
+                }
+            }
+        }
+        let footer_owned: Option<String> = if result.truncated || result.input_truncated {
+            Some(
+                result
+                    .truncation_reason
+                    .clone()
+                    .unwrap_or_else(|| "result truncated; do not treat as exhaustive".to_owned()),
+            )
+        } else if w.omitted() > 0 {
+            Some("raise --max-tokens or pass --json for complete list".to_owned())
+        } else {
+            None
+        };
+        w.finish(footer_owned.as_deref())
     }
 
     pub fn format_impact(
@@ -1094,23 +1306,369 @@ impl Engine {
     }
 
     pub fn format_slice(&self, slices: &[SliceEntry], max_tokens: usize) -> String {
+        const OMITTED_RESERVE_TOKENS: usize = 14;
         let mut out = String::new();
         let mut omitted = 0usize;
-        for s in slices {
-            let block = format!(
-                "--- {}:{}-{} ---\n{}",
-                s.path, s.line_start, s.line_end, s.content
-            );
-            if !out.is_empty() && estimate_tokens(&out) + estimate_tokens(&block) > max_tokens {
+        for (idx, s) in slices.iter().enumerate() {
+            let has_more = idx + 1 < slices.len();
+            let header = format!("--- {}:{}-{} ---\n", s.path, s.line_start, s.line_end);
+            let block = format!("{header}{}", s.content);
+            let reserve = if has_more || omitted > 0 {
+                OMITTED_RESERVE_TOKENS
+            } else {
+                0
+            };
+            let usable = max_tokens.saturating_sub(reserve);
+            let used = estimate_tokens(&out);
+            let block_tok = estimate_tokens(&block);
+            if used.saturating_add(block_tok) > usable {
+                if out.is_empty() {
+                    let (trimmed, _) = format_slice_block_truncated(&header, &s.content, usable);
+                    out.push_str(&trimmed);
+                    continue;
+                }
                 omitted += 1;
                 continue;
             }
             out.push_str(&block);
         }
         if omitted > 0 {
-            out.push_str(&format!("# omitted: {omitted} spans (raise maxTokens)\n"));
+            let note = format!("# omitted: {omitted} spans (raise maxTokens)\n");
+            if estimate_tokens(&out) + estimate_tokens(&note) <= max_tokens {
+                out.push_str(&note);
+            }
         }
-        out
+        enforce_token_budget(&out, max_tokens)
+    }
+
+    /// Single-call intelligent code exploration: decomposes a natural-language question or
+    /// symbol query into ranked entry points (via exact/CI symbol lookup, identifier-split BM25,
+    /// and trigram full-text fallback), slices the top definitions, and expands callers/callees
+    /// across the CSR call graph within a single token budget.
+    pub fn explore(
+        &self,
+        query: &str,
+        path_prefix: Option<&str>,
+        max_entry_points: usize,
+        hops: u8,
+        include_tests: bool,
+    ) -> Result<ExploreResult, FcgError> {
+        let (graph, _, bm25_idx) = self.load_snapshot()?;
+        let limit = max_entry_points.clamp(1, 8);
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(ExploreResult {
+                query: String::new(),
+                entries: Vec::new(),
+                slices: Vec::new(),
+                related: Vec::new(),
+                hidden_tests: 0,
+            });
+        }
+
+        let mut cand_scores: HashMap<u32, f32> = HashMap::new();
+        let mut record_sym = |sym_id: u32, score: f32| {
+            cand_scores
+                .entry(sym_id)
+                .and_modify(|s| {
+                    if score > *s {
+                        *s = score;
+                    }
+                })
+                .or_insert(score);
+        };
+
+        // 1. Exact / case-insensitive lookup on the full query string.
+        for sym in graph.lookup_symbols_by_name_ci(trimmed) {
+            if sym.kind == SymbolKind::File {
+                continue;
+            }
+            let base = if sym.name == trimmed { 1.0 } else { 0.96 };
+            record_sym(sym.id, base);
+        }
+
+        // 2. Per-token exact/CI symbol lookup for multi-word queries mentioning specific code
+        // identifiers (snake_case, kebab-case, camelCase, dotted keys, or route paths). Plain
+        // English words are left to BM25 so generic words like "path" or "id" don't outrank
+        // multi-term conceptual matches.
+        for raw_tok in trimmed
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '/' | '-' | '.')))
+        {
+            let tok = raw_tok.trim_matches(|c: char| matches!(c, '/' | '-' | '.'));
+            let looks_like_code_ident = tok.contains('_')
+                || tok.contains('-')
+                || tok.contains('/')
+                || tok.contains('.')
+                || (tok.bytes().any(|b| b.is_ascii_lowercase())
+                    && tok.bytes().any(|b| b.is_ascii_uppercase()));
+            if tok.len() < 3
+                || !looks_like_code_ident
+                || crate::bm25::is_query_stopword(&tok.to_ascii_lowercase())
+            {
+                continue;
+            }
+            for sym in graph.lookup_symbols_by_name_ci(tok) {
+                if matches!(sym.kind, SymbolKind::File | SymbolKind::Heading) {
+                    continue;
+                }
+                let base = if sym.name == tok { 0.94 } else { 0.88 };
+                record_sym(sym.id, base);
+            }
+        }
+
+        // 3. Identifier-split BM25 conceptual ranking across symbol names, paths, and signatures.
+        for (sym_id, bm25_score) in bm25_idx.query(trimmed, 32) {
+            let Some(sym) = graph.symbol(sym_id) else {
+                continue;
+            };
+            if sym.kind == SymbolKind::File {
+                continue;
+            }
+            record_sym(sym_id, bm25_score);
+        }
+
+        // Filter by path_prefix, boost exported symbols, prefer code definitions over incidental
+        // doc headings/data keys when BM25 scores are close, and downrank tests when !include_tests.
+        let mut scored: Vec<(u32, f32)> = cand_scores
+            .into_iter()
+            .filter_map(|(sym_id, mut score)| {
+                let sym = graph.symbol(sym_id)?;
+                let path = graph.file_path(sym.file_id)?;
+                if let Some(pref) = path_prefix {
+                    if !path.starts_with(pref) {
+                        return None;
+                    }
+                }
+                if (sym.flags & SYM_FLAG_EXPORTED) != 0 {
+                    score += 0.04;
+                }
+                if score < 0.85 {
+                    match sym.kind {
+                        SymbolKind::Heading => score *= 0.55,
+                        SymbolKind::ConfigKey => score *= 0.65,
+                        _ => {}
+                    }
+                }
+                if !include_tests && is_test_path(path) {
+                    score *= 0.50;
+                }
+                Some((sym_id, score.min(1.0)))
+            })
+            .collect();
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let mut entries: Vec<ExploreEntry> = Vec::new();
+        let mut seed_candidates: Vec<(u32, f32)> = Vec::new();
+        let mut slice_candidates: Vec<(String, f32)> = Vec::new();
+        let mut seen_loc: HashSet<(String, u32)> = HashSet::new();
+
+        for (sym_id, score) in scored {
+            if entries.len() >= limit {
+                break;
+            }
+            let Some(sym) = graph.symbol(sym_id) else {
+                continue;
+            };
+            let Some(path) = graph.file_path(sym.file_id) else {
+                continue;
+            };
+            if !seen_loc.insert((path.to_owned(), sym.line_start)) {
+                continue;
+            }
+            seed_candidates.push((sym_id, score));
+            slice_candidates.push((format!("{path}:{}-{}", sym.line_start, sym.line_end), score));
+            entries.push(ExploreEntry {
+                score,
+                kind: sym.kind.as_str().to_owned(),
+                path: path.to_owned(),
+                line_start: sym.line_start,
+                line_end: sym.line_end,
+                symbol: sym.name.to_owned(),
+                signature: sym.signature.to_owned(),
+            });
+        }
+
+        // Focus graph expansion and source slicing on high-confidence hits when an exact/near-exact
+        // symbol match exists so weak BM25 fallbacks don't drown out true callers or waste tokens.
+        let top_score = entries.first().map_or(0.0, |e| e.score);
+        let seed_ids: Vec<u32> = if top_score >= 0.85 {
+            seed_candidates
+                .iter()
+                .filter(|(_, s)| *s >= 0.85)
+                .map(|(id, _)| *id)
+                .collect()
+        } else {
+            seed_candidates
+                .iter()
+                .filter(|(_, s)| *s >= top_score * 0.70)
+                .take(2)
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        let mut slice_spans: Vec<String> = if top_score >= 0.85 {
+            slice_candidates
+                .into_iter()
+                .filter(|(_, s)| *s >= 0.85)
+                .map(|(span, _)| span)
+                .collect()
+        } else {
+            slice_candidates.into_iter().map(|(span, _)| span).collect()
+        };
+
+        // 4. Fallback to hybrid trigram/file search for non-code files (TOML/JSON/MD/YAML) or literals.
+        let has_only_single_line = !entries.is_empty()
+            && entries
+                .iter()
+                .all(|e| e.line_end <= e.line_start.saturating_add(1));
+        let mut context_lines = if has_only_single_line { 2u32 } else { 1u32 };
+        if entries.is_empty() {
+            let fallback_hits = self.find(trimmed, FindKind::All, path_prefix)?;
+            for h in fallback_hits.into_iter().take(limit) {
+                if !seen_loc.insert((h.path.clone(), h.line)) {
+                    continue;
+                }
+                slice_spans.push(format!("{}:{}", h.path, h.line));
+                entries.push(ExploreEntry {
+                    score: h.score,
+                    kind: h.kind,
+                    path: h.path,
+                    line_start: h.line,
+                    line_end: h.line,
+                    symbol: h.label.clone(),
+                    signature: h.label,
+                });
+            }
+            context_lines = 4;
+        }
+
+        // 5. Graph-aware expansion (callers + callees + cross-boundary bridges).
+        let (related, hidden_tests) = if seed_ids.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            graph.impact(
+                &seed_ids,
+                ImpactDirection::Both,
+                hops.clamp(1, 3),
+                include_tests,
+            )
+        };
+
+        // 6. Exact confined source slices for entry points.
+        let slices = if slice_spans.is_empty() {
+            Vec::new()
+        } else {
+            self.slice(&slice_spans, context_lines).unwrap_or_default()
+        };
+
+        Ok(ExploreResult {
+            query: trimmed.to_owned(),
+            entries,
+            slices,
+            related,
+            hidden_tests,
+        })
+    }
+
+    /// Formats an `ExploreResult` within a hard token budget, allowing callers (such as `fcg-mcp`)
+    /// to supply a custom slice formatter (e.g. session-deduplicated slicing).
+    pub fn format_explore_with_slices<F>(
+        &self,
+        result: &ExploreResult,
+        max_tokens: usize,
+        format_slices: F,
+    ) -> String
+    where
+        F: FnOnce(&[SliceEntry], usize) -> String,
+    {
+        let entry_budget = (max_tokens * 24 / 100).max(48).min(max_tokens);
+        let header = format!(
+            "# fcg_explore query={} entries={} related={}\n# entries: score | kind | path:lines | sig",
+            result.query,
+            result.entries.len(),
+            result.related.len()
+        );
+        let mut w_entries = BudgetedWriter::new(&header, entry_budget);
+        for e in &result.entries {
+            let sig = if e.signature.contains(&e.symbol) {
+                e.signature.as_str()
+            } else {
+                e.symbol.as_str()
+            };
+            let row = format!(
+                "{:.2} | {} | {}:{}-{} | {}",
+                e.score, e.kind, e.path, e.line_start, e.line_end, sig
+            );
+            if !w_entries.push_line(&row) {
+                break;
+            }
+        }
+        let entries_txt = w_entries.finish(None);
+        let mut out = entries_txt;
+
+        let used = estimate_tokens(&out);
+        let remaining = max_tokens.saturating_sub(used);
+        let has_related = !result.related.is_empty() || result.hidden_tests > 0;
+        let reserved_rel = if has_related {
+            (max_tokens * 22 / 100).clamp(80, remaining.saturating_sub(96).max(80))
+        } else {
+            0
+        };
+
+        if !result.slices.is_empty() && remaining > 32 {
+            let slice_budget = if has_related {
+                remaining
+                    .saturating_sub(reserved_rel)
+                    .max(remaining / 2)
+                    .min(remaining.saturating_sub(4))
+            } else {
+                remaining.saturating_sub(4)
+            };
+            let slices_txt = format_slices(&result.slices, slice_budget);
+            if !slices_txt.is_empty() {
+                out.push_str("\n# code\n");
+                out.push_str(&slices_txt);
+            }
+        }
+
+        let used_after_slices = estimate_tokens(&out);
+        let rel_budget = max_tokens.saturating_sub(used_after_slices);
+        if has_related && rel_budget > 48 {
+            let rel_header = "# related: hop | edge | path:lines | sig";
+            let mut w_rel = BudgetedWriter::new(rel_header, rel_budget);
+            for h in &result.related {
+                let sig = if h.signature.contains(&h.symbol) {
+                    h.signature.as_str()
+                } else {
+                    h.symbol.as_str()
+                };
+                let row = format!(
+                    "{} | {} | {}:{}-{} | {}",
+                    h.hop, h.edge_kind, h.file_path, h.line_start, h.line_end, sig
+                );
+                if !w_rel.push_line(&row) {
+                    break;
+                }
+            }
+            let footer = if result.hidden_tests > 0 {
+                Some(format!(
+                    "{} test callers hidden; pass includeTests=true",
+                    result.hidden_tests
+                ))
+            } else {
+                None
+            };
+            out.push('\n');
+            out.push_str(&w_rel.finish(footer.as_deref()));
+        }
+
+        enforce_token_budget(&out, max_tokens)
+    }
+
+    pub fn format_explore(&self, result: &ExploreResult, max_tokens: usize) -> String {
+        self.format_explore_with_slices(result, max_tokens, |slices, budget| {
+            self.format_slice(slices, budget)
+        })
     }
 
     pub fn status(&self) -> Result<IndexStatus, FcgError> {
@@ -1194,6 +1752,24 @@ fn is_identifier_like(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
 }
 
+fn is_test_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains("/test/")
+        || lower.contains("/tests/")
+        || lower.contains("/__tests__/")
+        || lower.starts_with("tests/")
+        || lower.starts_with("test/")
+        || lower.ends_with("_test.rs")
+        || lower.ends_with("_test.go")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with(".test.js")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".spec.tsx")
+        || lower.ends_with(".spec.js")
+        || lower.ends_with("_test.py")
+}
+
 fn is_safe_rel_path(rel: &str) -> bool {
     if rel.is_empty() || rel.contains('\0') {
         return false;
@@ -1268,6 +1844,42 @@ fn is_safe_git_ref(git_ref: &str) -> bool {
         })
 }
 
+fn resolve_graph_seeds(graph: &CodeGraph, target: &str) -> Vec<u32> {
+    if target.is_empty() {
+        return Vec::new();
+    }
+    if let Some((rel_path, sym_name)) = target.rsplit_once('#') {
+        let norm_path = rel_path.trim_start_matches("./");
+        return resolve_slice_symbols(graph, Some(norm_path), sym_name, 8)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+    }
+    let norm = target.trim_start_matches("./");
+    let mut target_fid: Option<u32> = None;
+    for (fid, path) in graph.files_iter() {
+        if path == norm {
+            target_fid = Some(fid);
+            break;
+        }
+    }
+    if let Some(fid) = target_fid {
+        return graph.file_symbol_ids(fid);
+    }
+
+    let matches = graph.lookup_symbols_by_name_ci(target);
+    let exact: Vec<u32> = matches
+        .iter()
+        .filter(|s| s.name == target)
+        .map(|s| s.id)
+        .collect();
+    if !exact.is_empty() {
+        exact
+    } else {
+        matches.iter().map(|s| s.id).collect()
+    }
+}
+
 fn resolve_slice_symbols<'a>(
     graph: &'a CodeGraph,
     path_filter: Option<&str>,
@@ -1315,14 +1927,24 @@ fn git_changed_files(repo_root: &Path, git_ref: &str) -> Result<HashSet<String>,
     }
     let output = Command::new("git")
         .current_dir(repo_root)
-        .args(["diff", "--name-only", git_ref, "--"])
+        .args(["diff", "--name-only", "-z", git_ref, "--"])
         .output()?;
     if !output.status.success() {
-        return Ok(HashSet::new());
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let detail = if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        };
+        return Err(FcgError::InvalidInput(format!(
+            "git diff failed for ref `{git_ref}`: {detail}"
+        )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
+    Ok(output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|raw| !raw.is_empty())
+        .map(|raw| String::from_utf8_lossy(raw).replace('\\', "/"))
+        .filter(|p| !p.is_empty())
         .collect())
 }

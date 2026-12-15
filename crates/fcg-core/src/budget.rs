@@ -3,6 +3,125 @@ pub fn estimate_tokens(text: &str) -> usize {
     (text.len() * 10).div_ceil(38)
 }
 
+/// Exact maximum byte length whose `estimate_tokens` is `<= max_tokens`.
+pub fn max_bytes_for_tokens(max_tokens: usize) -> usize {
+    max_tokens.saturating_mul(38) / 10
+}
+
+/// Largest valid UTF-8 char boundary `<= max_bytes.min(s.len())`.
+pub fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    let mut idx = max_bytes.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// UTF-8-safe prefix truncation to at most `max_bytes` bytes.
+pub fn truncate_utf8_to_bytes(s: &str, max_bytes: usize) -> &str {
+    &s[..floor_char_boundary(s, max_bytes)]
+}
+
+/// Hard invariant guard: guarantees `estimate_tokens(&result) <= max_tokens`
+/// regardless of line length, banners, or multi-byte UTF-8 sequences.
+pub fn enforce_token_budget(text: &str, max_tokens: usize) -> String {
+    if estimate_tokens(text) <= max_tokens {
+        return text.to_owned();
+    }
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    if max_bytes == 0 {
+        return String::new();
+    }
+    const NOTICE: &str = "\n# ... (truncated to maxTokens)\n";
+    if max_bytes <= NOTICE.len() {
+        return truncate_utf8_to_bytes(text, max_bytes).to_owned();
+    }
+    let body_budget = max_bytes - NOTICE.len();
+    let mut cut = floor_char_boundary(text, body_budget);
+    // Prefer a clean newline boundary when it preserves most of the body.
+    if let Some(nl) = text[..cut].rfind('\n') {
+        if nl >= body_budget.saturating_mul(3) / 5 {
+            cut = nl;
+        }
+    }
+    let mut out = String::with_capacity(cut + NOTICE.len());
+    out.push_str(&text[..cut]);
+    out.push_str(NOTICE);
+    out
+}
+
+/// Formats a single slice block (`header` + `content`) strictly within `max_tokens`,
+/// truncating both multi-line spans and oversized single lines UTF-8-safely while reserving
+/// space for the truncation notice. Returns `(formatted, was_truncated)`.
+pub fn format_slice_block_truncated(
+    header: &str,
+    content: &str,
+    max_tokens: usize,
+) -> (String, bool) {
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    if header.len().saturating_add(content.len()) <= max_bytes {
+        let mut full = String::with_capacity(header.len() + content.len());
+        full.push_str(header);
+        full.push_str(content);
+        return (full, false);
+    }
+
+    const LINE_TRUNC_NOTICE: &str = "# ... (truncated; raise maxTokens)\n";
+    let mut out = String::with_capacity(max_bytes.min(32_768));
+    if header.len().saturating_add(LINE_TRUNC_NOTICE.len()) >= max_bytes {
+        let combined = format!("{header}{content}");
+        return (enforce_token_budget(&combined, max_tokens), true);
+    }
+
+    out.push_str(header);
+    let body_limit = max_bytes.saturating_sub(LINE_TRUNC_NOTICE.len());
+    let lines: Vec<&str> = content.lines().collect();
+    let mut kept = 0usize;
+    let mut line_clipped = false;
+
+    for line in &lines {
+        let needed = line.len().saturating_add(1);
+        if out.len().saturating_add(needed) <= body_limit {
+            out.push_str(line);
+            out.push('\n');
+            kept += 1;
+            continue;
+        }
+        // If no complete line fits (e.g., minified JS or huge single-line config),
+        // include a UTF-8-safe prefix of this line rather than exceeding the budget.
+        if kept == 0 {
+            let avail = body_limit.saturating_sub(out.len());
+            if avail > 4 {
+                let prefix = truncate_utf8_to_bytes(line, avail - 4);
+                out.push_str(prefix);
+                out.push_str("...\n");
+                line_clipped = true;
+            }
+        }
+        break;
+    }
+
+    let dropped = lines.len().saturating_sub(kept);
+    if dropped > 0 || line_clipped {
+        let specific = if line_clipped {
+            format!("# ... (line truncated; {dropped} lines omitted)\n")
+        } else {
+            format!("# ... ({dropped} lines truncated; slice span for full body)\n")
+        };
+        if out.len().saturating_add(specific.len()) <= max_bytes {
+            out.push_str(&specific);
+        } else if out.len().saturating_add(LINE_TRUNC_NOTICE.len()) <= max_bytes {
+            out.push_str(LINE_TRUNC_NOTICE);
+        }
+    }
+
+    if estimate_tokens(&out) > max_tokens {
+        (enforce_token_budget(&out, max_tokens), true)
+    } else {
+        (out, true)
+    }
+}
+
 /// Accumulates compact pipe-delimited lines under a strict `max_tokens` budget.
 pub struct BudgetedWriter {
     buf: String,
@@ -13,6 +132,7 @@ pub struct BudgetedWriter {
 
 impl BudgetedWriter {
     pub fn new(header: &str, max_tokens: usize) -> Self {
+        let max_tokens = max_tokens.max(16);
         let mut buf = String::with_capacity(max_tokens.saturating_mul(4).min(32_768));
         buf.push_str(header);
         if !buf.ends_with('\n') {
@@ -20,7 +140,7 @@ impl BudgetedWriter {
         }
         Self {
             buf,
-            max_tokens: max_tokens.max(64),
+            max_tokens,
             shown: 0,
             omitted: 0,
         }
@@ -28,7 +148,21 @@ impl BudgetedWriter {
 
     pub fn push_line(&mut self, line: &str) -> bool {
         let projected = estimate_tokens(&self.buf) + estimate_tokens(line) + 12;
-        if self.shown > 0 && projected > self.max_tokens {
+        if projected > self.max_tokens {
+            if self.shown > 0 {
+                self.omitted += 1;
+                return false;
+            }
+            // First row exceeds budget: clip it to fit rather than blowing max_tokens.
+            let max_bytes = max_bytes_for_tokens(self.max_tokens.saturating_sub(12));
+            let avail = max_bytes.saturating_sub(self.buf.len());
+            if avail > 5 {
+                let prefix = truncate_utf8_to_bytes(line, avail - 4);
+                self.buf.push_str(prefix);
+                self.buf.push_str("...\n");
+                self.shown += 1;
+                return true;
+            }
             self.omitted += 1;
             return false;
         }
@@ -50,15 +184,22 @@ impl BudgetedWriter {
 
     pub fn finish(mut self, extra_footer: Option<&str>) -> String {
         if self.omitted > 0 || extra_footer.is_some() {
-            self.buf.push_str("# omitted: ");
-            self.buf.push_str(&self.omitted.to_string());
+            let mut footer = format!("# omitted: {}", self.omitted);
             if let Some(hint) = extra_footer {
-                self.buf.push_str(" (");
-                self.buf.push_str(hint);
-                self.buf.push(')');
+                footer.push_str(" (");
+                footer.push_str(hint);
+                footer.push(')');
             }
-            self.buf.push('\n');
+            footer.push('\n');
+            if estimate_tokens(&self.buf) + estimate_tokens(&footer) <= self.max_tokens {
+                self.buf.push_str(&footer);
+            } else {
+                let short = format!("# omitted: {}\n", self.omitted);
+                if estimate_tokens(&self.buf) + estimate_tokens(&short) <= self.max_tokens {
+                    self.buf.push_str(&short);
+                }
+            }
         }
-        self.buf
+        enforce_token_budget(&self.buf, self.max_tokens)
     }
 }

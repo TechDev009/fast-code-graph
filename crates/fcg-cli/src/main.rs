@@ -3,6 +3,7 @@ mod ui;
 mod update;
 
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -85,6 +86,24 @@ enum Command {
         #[arg(default_value = ".")]
         path: PathBuf,
     },
+    /// Single-call intelligent exploration: entry points, sliced code, and callers/callees.
+    Explore {
+        query: String,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        path_prefix: Option<String>,
+        #[arg(long, default_value_t = 4)]
+        max_entries: usize,
+        #[arg(long, default_value_t = 2)]
+        hops: u8,
+        #[arg(long)]
+        include_tests: bool,
+        #[arg(long, default_value_t = 650)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Hybrid symbol, filename, and trigram full-text search across all indexed files.
     Find {
         query: String,
@@ -142,6 +161,39 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Trace shortest and alternative execution paths between two symbols or files across bridges.
+    Trace {
+        from: String,
+        to: String,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        max_hops: u8,
+        #[arg(long, default_value_t = 3)]
+        max_paths: usize,
+        #[arg(long)]
+        include_tests: bool,
+        #[arg(long, default_value_t = 800)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find direct and transitive tests affected by changed files or `git:<ref>` (for CI test selection).
+    Affected {
+        /// Changed repo-relative file paths or `git:<ref>` (e.g. `git:HEAD`, `src/auth.ts`).
+        targets: Vec<String>,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Read newline-separated changed file paths from stdin.
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long, default_value_t = 12)]
+        max_hops: u8,
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Run reproducible indexing, disk-size, latency, and token-efficiency benchmarks on a repo.
     Bench {
         #[arg(default_value = ".")]
@@ -154,6 +206,9 @@ enum Command {
     Mcp {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Expose only the unified `fcg_explore` tool (for minimal-tool A/B benchmarking).
+        #[arg(long)]
+        explore_only: bool,
     },
     /// Watch a repository with native OS file events and keep the index continuously fresh.
     Watch {
@@ -257,6 +312,25 @@ fn main() -> ExitCode {
             json,
         } => run_clean(&path, all_cas, json),
         Command::Doctor { path } => run_doctor(&path),
+        Command::Explore {
+            query,
+            path,
+            path_prefix,
+            max_entries,
+            hops,
+            include_tests,
+            max_tokens,
+            json,
+        } => run_explore(
+            &path,
+            &query,
+            path_prefix.as_deref(),
+            max_entries,
+            hops,
+            include_tests,
+            max_tokens,
+            json,
+        ),
         Command::Find {
             query,
             path,
@@ -305,8 +379,41 @@ fn main() -> ExitCode {
             max_tokens,
             json,
         } => run_slice(&repo, &spans, context, max_tokens, json),
+        Command::Trace {
+            from,
+            to,
+            path,
+            max_hops,
+            max_paths,
+            include_tests,
+            max_tokens,
+            json,
+        } => run_trace(
+            &path,
+            &from,
+            &to,
+            max_hops,
+            max_paths,
+            include_tests,
+            max_tokens,
+            json,
+        ),
+        Command::Affected {
+            targets,
+            path,
+            stdin,
+            max_hops,
+            max_tokens,
+            json,
+        } => run_affected(&path, &targets, stdin, max_hops, max_tokens, json),
         Command::Bench { path, symbol } => run_bench(&path, &symbol),
-        Command::Mcp { path } => fcg_mcp::serve_stdio(&path),
+        Command::Mcp { path, explore_only } => {
+            if explore_only {
+                fcg_mcp::serve_stdio_with_options(&path, true)
+            } else {
+                fcg_mcp::serve_stdio(&path)
+            }
+        }
         Command::Watch { path } => fcg_mcp::watch_repo(&path),
         Command::Ui {
             path,
@@ -520,6 +627,30 @@ fn run_status(path: &Path, as_json: bool) -> Result<(), FcgError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_explore(
+    path: &Path,
+    query: &str,
+    path_prefix: Option<&str>,
+    max_entries: usize,
+    hops: u8,
+    include_tests: bool,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?;
+    let result = engine.explore(query, path_prefix, max_entries, hops, include_tests)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&result).unwrap_or_default()
+        );
+    } else {
+        print!("{}", engine.format_explore(&result, max_tokens));
+    }
+    Ok(())
+}
+
 fn run_find(
     path: &Path,
     query: &str,
@@ -652,6 +783,102 @@ fn run_slice(
         );
     } else {
         print!("{}", engine.format_slice(&slices, max_tokens));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_trace(
+    path: &Path,
+    from: &str,
+    to: &str,
+    max_hops: u8,
+    max_paths: usize,
+    include_tests: bool,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?;
+    let result = engine.trace(from, to, max_hops, max_paths, include_tests)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&result).unwrap_or_default()
+        );
+    } else {
+        print!("{}", engine.format_trace(&result, max_tokens));
+    }
+    Ok(())
+}
+
+fn run_affected(
+    path: &Path,
+    cli_targets: &[String],
+    read_stdin: bool,
+    max_hops: u8,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    const MAX_STDIN_BYTES: u64 = 1024 * 1024;
+    const MAX_STDIN_TARGETS: usize = 4_096;
+
+    let mut targets: Vec<String> = cli_targets.to_vec();
+    let mut stdin_reasons: Vec<String> = Vec::new();
+    if read_stdin {
+        let stdin = io::stdin();
+        let mut buf = Vec::new();
+        stdin
+            .lock()
+            .take(MAX_STDIN_BYTES + 1)
+            .read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX_STDIN_BYTES {
+            buf.truncate(MAX_STDIN_BYTES as usize);
+            stdin_reasons.push(format!(
+                "stdin byte limit exceeded (> {MAX_STDIN_BYTES} bytes)"
+            ));
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut dropped_targets = 0usize;
+        for raw in text.lines() {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if targets.len() >= MAX_STDIN_TARGETS {
+                dropped_targets += 1;
+                continue;
+            }
+            targets.push(trimmed.to_owned());
+        }
+        if dropped_targets > 0 {
+            stdin_reasons.push(format!(
+                "stdin target limit exceeded ({dropped_targets} additional target(s) ignored; max {MAX_STDIN_TARGETS})"
+            ));
+        }
+    }
+    if targets.is_empty() {
+        return Err(FcgError::InvalidInput(
+            "fcg affected requires at least one file path, `git:<ref>`, or `--stdin`".into(),
+        ));
+    }
+    let engine = Engine::open(path)?;
+    let mut result = engine.affected(&targets, max_hops)?;
+    if !stdin_reasons.is_empty() {
+        result.input_truncated = true;
+        result.truncated = true;
+        let joined = stdin_reasons.join("; ");
+        result.truncation_reason = Some(match result.truncation_reason.take() {
+            Some(existing) => format!("{joined}; {existing}"),
+            None => joined,
+        });
+    }
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&result).unwrap_or_default()
+        );
+    } else {
+        print!("{}", engine.format_affected(&result, max_tokens));
     }
     Ok(())
 }

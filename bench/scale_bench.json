@@ -1,0 +1,124 @@
+{
+  "system": {
+    "fcg_version": "fcg 0.3.0",
+    "os": "Darwin 24.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M3 Max",
+    "cpu_count": 16,
+    "timestamp_utc": "2026-12-15T06:19:29Z"
+  },
+  "runs": [
+    {
+      "target_files": 10000,
+      "files_indexed": 10000,
+      "symbols": null,
+      "edges": null,
+      "trigrams": null,
+      "cold_index_s": 4.492,
+      "throughput_files_per_s": 2226.1,
+      "cold_peak_rss_mb": 125.45,
+      "disk_size_mb": 17.63,
+      "warm_noop_ms": 447.4,
+      "warm_noop_rss_mb": 15.7,
+      "incremental_1_file_ms": 1308.99,
+      "incremental_1_file_rss_mb": 96.69,
+      "incremental_100_files_ms": 1383.9,
+      "incremental_100_files_rss_mb": 99.92,
+      "queries": {
+        "find": {
+          "median_ms": 208.68,
+          "min_ms": 190.28,
+          "max_ms": 260.33,
+          "peak_rss_mb": 13.69,
+          "output_chars": 189
+        },
+        "impact": {
+          "median_ms": 217.32,
+          "min_ms": 192.28,
+          "max_ms": 248.22,
+          "peak_rss_mb": 14.3,
+          "output_chars": 837
+        },
+        "explore": {
+          "median_ms": 220.44,
+          "min_ms": 188.01,
+          "max_ms": 227.91,
+          "peak_rss_mb": 14.84,
+          "output_chars": 1786
+        },
+        "trace": {
+          "median_ms": 182.74,
+          "min_ms": 169.51,
+          "max_ms": 203.61,
+          "peak_rss_mb": 13.67,
+          "output_chars": 440
+        },
+        "affected": {
+          "median_ms": 174.39,
+          "min_ms": 165.49,
+          "max_ms": 186.35,
+          "peak_rss_mb": 16.16,
+          "output_chars": 393
+        }
+      },
+      "status_raw": "worktree=5d4c5871bea031b2 git=false files=10000 cas_blobs=10000 total=17.63 MB (cas=7.73 MB, graph=5.24 MB, trigram=2.47 MB, bm25=1.47 MB)\ncas=/private/var/folders/wc/21c7mv7s2_lf0l43j9snj7g40000gn/T/fcg-scale-bench-10000-y2yb9438/.fcg/cas",
+      "cold_index_raw": "fcg index: 10000 files, 43496 symbols, 22507 edges, 2578 trigrams (0 unchanged, 10000 hashed, 0.0% CAS hit) in 4460 ms\nworktree=5d4c5871bea031b2 cas=/private/var/folders/wc/21c7mv7s2_lf0l43j9snj7g40000gn/T/fcg-scale-bench-10000-y2yb9438/.fcg/cas"
+    },
+    {
+      "target_files": 50000,
+      "files_indexed": 50000,
+      "symbols": null,
+      "edges": null,
+      "trigrams": null,
+      "cold_index_s": 25.164,
+      "throughput_files_per_s": 1986.9,
+      "cold_peak_rss_mb": 491.81,
+      "disk_size_mb": 80.82,
+      "warm_noop_ms": 1597.66,
+      "warm_noop_rss_mb": 41.77,
+      "incremental_1_file_ms": 5555.67,
+      "incremental_1_file_rss_mb": 394.66,
+      "incremental_100_files_ms": 5649.15,
+      "incremental_100_files_rss_mb": 417.48,
+      "queries": {
+        "find": {
+          "median_ms": 781.96,
+          "min_ms": 751.57,
+          "max_ms": 869.24,
+          "peak_rss_mb": 35.92,
+          "output_chars": 189
+        },
+        "impact": {
+          "median_ms": 806.87,
+          "min_ms": 743.82,
+          "max_ms": 1166.31,
+          "peak_rss_mb": 39.48,
+          "output_chars": 837
+        },
+        "explore": {
+          "median_ms": 997.65,
+          "min_ms": 955.84,
+          "max_ms": 1007.53,
+          "peak_rss_mb": 41.22,
+          "output_chars": 1786
+        },
+        "trace": {
+          "median_ms": 982.33,
+          "min_ms": 960.96,
+          "max_ms": 1009.6,
+          "peak_rss_mb": 39.61,
+          "output_chars": 440
+        },
+        "affected": {
+          "median_ms": 975.43,
+          "min_ms": 864.35,
+          "max_ms": 1006.08,
+          "peak_rss_mb": 56.92,
+          "output_chars": 393
+        }
+      },
+      "status_raw": "worktree=9db08516541e1818 git=false files=50000 cas_blobs=50000 total=80.82 MB (cas=38.63 MB, graph=26.20 MB, trigram=5.06 MB, bm25=7.36 MB)\ncas=/private/var/folders/wc/21c7mv7s2_lf0l43j9snj7g40000gn/T/fcg-scale-bench-50000-ns312coh/.fcg/cas",
+      "cold_index_raw": "fcg index: 50000 files, 217496 symbols, 112507 edges, 2743 trigrams (0 unchanged, 50000 hashed, 0.0% CAS hit) in 25096 ms\nworktree=9db08516541e1818 cas=/private/var/folders/wc/21c7mv7s2_lf0l43j9snj7g40000gn/T/fcg-scale-bench-50000-ns312coh/.fcg/cas"
+    }
+  ]
+}

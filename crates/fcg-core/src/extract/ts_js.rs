@@ -29,8 +29,13 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
         class_route_prefix: None,
         var_types: HashMap::new(),
         class_field_types: HashMap::new(),
+        current_fn_params: Vec::new(),
+        tauri_wrappers: HashMap::new(),
+        deferred_wrapper_calls: Vec::new(),
+        file_middlewares: Vec::new(),
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
+    ctx.resolve_deferred_tauri_wrappers();
     parsed
 }
 
@@ -103,12 +108,139 @@ pub fn attach_nextjs_app_route(rel_path: &str, parsed: &mut ParsedFile) {
     }
 }
 
+/// Connects Next.js `middleware.{ts,js}` / `proxy.{ts,js}` `config.matcher` patterns to
+/// their matched `nav:<path>` or `/api/...` routes so `fcg impact` and `fcg trace` surface
+/// middleware that executes before route/page handlers.
+pub fn attach_nextjs_middleware_routes(rel_path: &str, parsed: &mut ParsedFile, bytes: &[u8]) {
+    let norm = rel_path.trim_start_matches("./");
+    let is_mw_file = matches!(
+        norm,
+        "middleware.ts"
+            | "middleware.js"
+            | "src/middleware.ts"
+            | "src/middleware.js"
+            | "proxy.ts"
+            | "proxy.js"
+            | "src/proxy.ts"
+            | "src/proxy.js"
+    );
+    if !is_mw_file {
+        return;
+    }
+    let mw_sym = parsed
+        .symbols
+        .iter()
+        .enumerate()
+        .find(|(_, s)| {
+            matches!(s.name.as_str(), "middleware" | "proxy")
+                && matches!(s.kind, SymbolKind::Function | SymbolKind::Const)
+        })
+        .map(|(i, s)| (u32::try_from(i).unwrap_or(u32::MAX), s.name.clone(), s.line_start));
+    let Some((_, mw_name, mw_line)) = mw_sym else {
+        return;
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return;
+    };
+    // Locate `matcher:` outside `//` line comments.
+    let mut after_colon: Option<&str> = None;
+    let mut search_from = 0usize;
+    while let Some(rel_pos) = text[search_from..].find("matcher") {
+        let pos = search_from + rel_pos;
+        let line_start = text[..pos].rfind('\n').map_or(0, |n| n + 1);
+        let prefix_on_line = text[line_start..pos].trim_start();
+        let tail = &text[pos + "matcher".len()..];
+        let trimmed_tail = tail.trim_start();
+        if !prefix_on_line.starts_with("//") && trimmed_tail.starts_with(':') {
+            after_colon = Some(trimmed_tail[1..].trim_start());
+            break;
+        }
+        search_from = pos + "matcher".len();
+    }
+    let Some(after_colon) = after_colon else {
+        return;
+    };
+    let snippet = if let Some(arr_start) = after_colon.find('[') {
+        let Some(arr_end) = after_colon[arr_start..].find(']') else {
+            return;
+        };
+        &after_colon[arr_start..arr_start + arr_end + 1]
+    } else {
+        after_colon.lines().next().unwrap_or("")
+    };
+
+    let mut matched_routes: Vec<String> = Vec::new();
+    let mut scan = snippet;
+    while let Some(q_idx) = scan.find(['"', '\'']) {
+        let quote = scan.as_bytes()[q_idx] as char;
+        let tail = &scan[q_idx + 1..];
+        let Some(end_idx) = tail.find(quote) else {
+            break;
+        };
+        let raw_pat = tail[..end_idx].trim();
+        scan = &tail[end_idx + 1..];
+        if !raw_pat.starts_with('/') || raw_pat.len() > 256 {
+            continue;
+        }
+        // Strip Next.js wildcard suffixes like `/:path*` or `/(.*)` to get the base route prefix.
+        let base = raw_pat
+            .split("/:")
+            .next()
+            .unwrap_or(raw_pat)
+            .split("/(")
+            .next()
+            .unwrap_or(raw_pat)
+            .trim_end_matches('/');
+        let clean = if base.is_empty() { "/" } else { base };
+        let route_key = if clean == "/api" || clean.starts_with("/api/") {
+            clean.to_owned()
+        } else if let Some(nav) = crate::extract::normalize_nav_route(clean) {
+            nav
+        } else {
+            continue;
+        };
+        if !matched_routes.contains(&route_key) && matched_routes.len() < 16 {
+            matched_routes.push(route_key);
+        }
+    }
+
+    for route_key in matched_routes {
+        let route_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+        parsed.symbols.push(RawSymbol {
+            name: route_key.clone(),
+            parent: None,
+            kind: SymbolKind::Route,
+            line_start: mw_line,
+            line_end: mw_line,
+            signature: compact_signature(&format!("NEXT_MIDDLEWARE {route_key} -> {mw_name}"), 150),
+            flags: SYM_FLAG_EXPORTED,
+        });
+        parsed.calls.push(RawCall {
+            caller_sym_idx: Some(route_idx),
+            receiver: None,
+            callee: mw_name.clone(),
+            line: mw_line,
+        });
+    }
+}
+
+struct DeferredWrapperCall {
+    caller_sym_idx: Option<u32>,
+    callee: String,
+    string_args: Vec<Option<String>>,
+    line: u32,
+}
+
 struct ExtractCtx<'a> {
     src: &'a [u8],
     parsed: &'a mut ParsedFile,
     class_route_prefix: Option<String>,
     var_types: HashMap<String, String>,
     class_field_types: HashMap<String, String>,
+    current_fn_params: Vec<String>,
+    tauri_wrappers: HashMap<String, usize>,
+    deferred_wrapper_calls: Vec<DeferredWrapperCall>,
+    file_middlewares: Vec<(String, String)>,
 }
 
 impl<'a> ExtractCtx<'a> {
@@ -158,8 +290,10 @@ impl<'a> ExtractCtx<'a> {
                         inherited_flags,
                     );
                     let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    let saved_params = std::mem::take(&mut self.current_fn_params);
                     self.record_ts_param_types(node);
                     self.walk_children(node, Some(sym_idx), Some(&name), inherited_flags);
+                    self.current_fn_params = saved_params;
                     if let Some(prev) = saved_types {
                         self.var_types = prev;
                     } else {
@@ -204,8 +338,10 @@ impl<'a> ExtractCtx<'a> {
                     );
                     self.maybe_record_nestjs_method_route(node, &name);
                     let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                    let saved_params = std::mem::take(&mut self.current_fn_params);
                     self.record_ts_param_types(node);
                     self.walk_children(node, Some(sym_idx), parent_name, inherited_flags);
+                    self.current_fn_params = saved_params;
                     if let Some(prev) = saved_types {
                         self.var_types = prev;
                     } else {
@@ -213,6 +349,12 @@ impl<'a> ExtractCtx<'a> {
                     }
                     return;
                 }
+            }
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                self.handle_jsx_navigation(node, enclosing_sym);
+            }
+            "object" => {
+                self.maybe_record_route_config_object(node);
             }
             "pair" => {
                 if self.handle_object_pair(node, enclosing_sym, parent_name, inherited_flags) {
@@ -525,8 +667,10 @@ impl<'a> ExtractCtx<'a> {
                 if let Some(v) = value {
                     if is_fn {
                         let saved = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+                        let saved_params = std::mem::take(&mut self.current_fn_params);
                         self.record_ts_param_types(v);
                         self.walk_node(v, Some(sym_idx), Some(&name), inherited_flags);
+                        self.current_fn_params = saved_params;
                         if let Some(prev) = saved {
                             self.var_types = prev;
                         } else {
@@ -548,20 +692,24 @@ impl<'a> ExtractCtx<'a> {
         };
         let mut cursor = params.walk();
         for child in params.children(&mut cursor) {
+            if child.kind() == "identifier" {
+                self.current_fn_params.push(self.text(child).to_owned());
+                continue;
+            }
             if !matches!(child.kind(), "required_parameter" | "optional_parameter") {
                 continue;
             }
             let Some(pat) = child.child_by_field_name("pattern") else {
                 continue;
             };
-            let Some(ty_ann) = child.child_by_field_name("type") else {
-                continue;
-            };
             if pat.kind() == "identifier" {
                 let var = self.text(pat).to_owned();
-                let ty = extract_ts_type_name(self.text(ty_ann));
-                if !ty.is_empty() {
-                    self.var_types.insert(var, ty);
+                self.current_fn_params.push(var.clone());
+                if let Some(ty_ann) = child.child_by_field_name("type") {
+                    let ty = extract_ts_type_name(self.text(ty_ann));
+                    if !ty.is_empty() {
+                        self.var_types.insert(var, ty);
+                    }
                 }
             }
         }
@@ -606,6 +754,33 @@ impl<'a> ExtractCtx<'a> {
                                 line,
                             });
                         }
+                    } else if let Some(fn_name) = parent_name {
+                        if let Some(arg0_ident) = self.first_ident_arg(node) {
+                            if let Some(pidx) = self
+                                .current_fn_params
+                                .iter()
+                                .position(|p| p == &arg0_ident)
+                            {
+                                self.tauri_wrappers.insert(fn_name.to_owned(), pidx);
+                            }
+                        }
+                    }
+                } else if is_tauri_wrapper_name(&callee) {
+                    if let Some(cmd) = self.first_string_arg(node) {
+                        if is_ident_name(&cmd) {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: enclosing_sym,
+                                receiver: Some("__tauri__".to_owned()),
+                                callee: cmd,
+                                line,
+                            });
+                        }
+                    }
+                } else if matches!(callee.as_str(), "addEventListener" | "dispatchEvent") {
+                    if let Some(ridx) =
+                        self.maybe_record_event_emitter(node, callee.as_str(), enclosing_sym, line)
+                    {
+                        route_enclosing = Some(ridx);
                     }
                 } else if matches!(callee.as_str(), "emit" | "emitTo" | "listen" | "once") {
                     self.maybe_record_tauri_event(node, callee.as_str(), enclosing_sym, line);
@@ -615,6 +790,45 @@ impl<'a> ExtractCtx<'a> {
                     self.maybe_record_nifra_live(node, parent_name, line);
                 } else if callee == "publish" {
                     self.maybe_record_nifra_publish(node, enclosing_sym, line);
+                } else if callee == "fetch" {
+                    if let Some(raw_url) = self.first_route_arg(node) {
+                        if let Some(api_path) = normalize_http_client_path(&raw_url) {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: enclosing_sym,
+                                receiver: None,
+                                callee: api_path,
+                                line,
+                            });
+                        }
+                    }
+                } else if matches!(
+                    callee.as_str(),
+                    "navigate" | "redirect" | "permanentRedirect" | "goto" | "navigateTo"
+                ) {
+                    if let Some(raw_path) = self.first_route_arg(node) {
+                        if let Some(nav_key) = crate::extract::normalize_nav_route(&raw_path) {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: enclosing_sym,
+                                receiver: None,
+                                callee: nav_key,
+                                line,
+                            });
+                        }
+                    }
+                }
+                if self.deferred_wrapper_calls.len() < 1_024
+                    && !matches!(callee.as_str(), "invoke" | "invokeWithTimeout")
+                    && !is_tauri_wrapper_name(&callee)
+                {
+                    let string_args = self.collect_positional_string_args(node, 4);
+                    if string_args.iter().any(Option::is_some) {
+                        self.deferred_wrapper_calls.push(DeferredWrapperCall {
+                            caller_sym_idx: enclosing_sym,
+                            callee: callee.clone(),
+                            string_args,
+                            line,
+                        });
+                    }
                 }
                 self.parsed.calls.push(RawCall {
                     caller_sym_idx: enclosing_sym,
@@ -667,6 +881,36 @@ impl<'a> ExtractCtx<'a> {
                         }
                     } else if matches!(prop_name, "emit" | "emitTo" | "listen" | "once") {
                         self.maybe_record_tauri_event(node, prop_name, enclosing_sym, line);
+                        if matches!(prop_name, "emit" | "once") {
+                            if let Some(ridx) = self.maybe_record_event_emitter(
+                                node,
+                                prop_name,
+                                enclosing_sym,
+                                line,
+                            ) {
+                                route_enclosing = Some(ridx);
+                            }
+                        }
+                    } else if matches!(
+                        prop_name,
+                        "on" | "addListener" | "addEventListener" | "subscribe" | "dispatchEvent"
+                    ) {
+                        if let Some(ridx) =
+                            self.maybe_record_event_emitter(node, prop_name, enclosing_sym, line)
+                        {
+                            route_enclosing = Some(ridx);
+                        }
+                    } else if is_tauri_wrapper_name(prop_name) {
+                        if let Some(cmd) = self.first_string_arg(node) {
+                            if is_ident_name(&cmd) {
+                                self.parsed.calls.push(RawCall {
+                                    caller_sym_idx: enclosing_sym,
+                                    receiver: Some("__tauri__".to_owned()),
+                                    callee: cmd,
+                                    line,
+                                });
+                            }
+                        }
                     } else if prop_name == "publish" {
                         self.maybe_record_nifra_publish(node, enclosing_sym, line);
                     } else if prop_name == "addService" && node.kind() == "call_expression" {
@@ -692,7 +936,47 @@ impl<'a> ExtractCtx<'a> {
                         }
                     }
                     if node.kind() == "call_expression" && is_http_route_method(prop_name) {
-                        if let Some(ridx) = self.maybe_record_http_route(node, prop_name, line) {
+                        let recv_is_http_client = receiver.as_deref().is_some_and(|r| {
+                            let lower = r.to_ascii_lowercase();
+                            matches!(lower.as_str(), "axios" | "ky" | "got" | "http" | "api")
+                                || lower.ends_with("client")
+                                || lower.ends_with("http")
+                        });
+                        if recv_is_http_client {
+                            if let Some(raw_url) = self.first_route_arg(node) {
+                                if let Some(api_path) = normalize_http_client_path(&raw_url) {
+                                    self.parsed.calls.push(RawCall {
+                                        caller_sym_idx: enclosing_sym,
+                                        receiver: None,
+                                        callee: api_path,
+                                        line,
+                                    });
+                                }
+                            }
+                            if matches!(
+                                prop_name,
+                                "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+                            ) {
+                                self.maybe_record_nifra_client_call(func, enclosing_sym, line);
+                            }
+                        } else if prop_name == "use" {
+                            let skip_non_http = receiver.as_deref().is_some_and(|r| {
+                                matches!(
+                                    r.to_ascii_lowercase().as_str(),
+                                    "react" | "vue" | "pinia" | "chai" | "dayjs" | "moment"
+                                        | "i18next" | "unified" | "remark" | "rehype"
+                                )
+                            });
+                            if !skip_non_http {
+                                self.maybe_record_middleware_use(node);
+                                if let Some(ridx) =
+                                    self.maybe_record_http_route(node, prop_name, line)
+                                {
+                                    route_enclosing = Some(ridx);
+                                }
+                            }
+                        } else if let Some(ridx) = self.maybe_record_http_route(node, prop_name, line)
+                        {
                             route_enclosing = Some(ridx);
                         } else if matches!(
                             prop_name,
@@ -700,6 +984,31 @@ impl<'a> ExtractCtx<'a> {
                         ) {
                             // Nifra typed client call: e.g. `api.users({ id: "42" }).get()`
                             self.maybe_record_nifra_client_call(func, enclosing_sym, line);
+                        }
+                    }
+                    if node.kind() == "call_expression"
+                        && matches!(prop_name, "push" | "replace" | "navigate" | "prefetch")
+                    {
+                        let recv_is_router = receiver.as_deref().is_some_and(|r| {
+                            let lower = r.to_ascii_lowercase();
+                            lower.contains("router")
+                                || lower.contains("nav")
+                                || lower.contains("history")
+                                || lower.contains("location")
+                        });
+                        if recv_is_router {
+                            if let Some(raw_path) = self.first_route_arg(node) {
+                                if let Some(nav_key) =
+                                    crate::extract::normalize_nav_route(&raw_path)
+                                {
+                                    self.parsed.calls.push(RawCall {
+                                        caller_sym_idx: enclosing_sym,
+                                        receiver: None,
+                                        callee: nav_key,
+                                        line,
+                                    });
+                                }
+                            }
                         }
                     }
                     if node.kind() == "call_expression"
@@ -760,6 +1069,203 @@ impl<'a> ExtractCtx<'a> {
             }
         }
         route_enclosing
+    }
+
+    fn resolve_deferred_tauri_wrappers(&mut self) {
+        if self.tauri_wrappers.is_empty() || self.deferred_wrapper_calls.is_empty() {
+            return;
+        }
+        let calls = std::mem::take(&mut self.deferred_wrapper_calls);
+        for call in calls {
+            if let Some(&param_idx) = self.tauri_wrappers.get(&call.callee) {
+                if let Some(Some(cmd)) = call.string_args.get(param_idx) {
+                    if is_ident_name(cmd) {
+                        self.parsed.calls.push(RawCall {
+                            caller_sym_idx: call.caller_sym_idx,
+                            receiver: Some("__tauri__".to_owned()),
+                            callee: cmd.clone(),
+                            line: call.line,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn first_ident_arg(&self, call_node: Node<'_>) -> Option<String> {
+        let args = call_node.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        for child in args.children(&mut cursor) {
+            if matches!(child.kind(), "(" | ")" | ",") {
+                continue;
+            }
+            if child.kind() == "identifier" {
+                return Some(self.text(child).to_owned());
+            }
+            break;
+        }
+        None
+    }
+
+    fn collect_positional_string_args(
+        &self,
+        call_node: Node<'_>,
+        max_args: usize,
+    ) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return out;
+        };
+        let mut cursor = args.walk();
+        for child in args.children(&mut cursor) {
+            if matches!(child.kind(), "(" | ")" | ",") {
+                continue;
+            }
+            if out.len() >= max_args {
+                break;
+            }
+            if child.kind() == "string" {
+                let s = unquote(self.text(child));
+                out.push((!s.is_empty()).then(|| s.to_owned()));
+            } else {
+                out.push(None);
+            }
+        }
+        out
+    }
+
+    fn maybe_record_middleware_use(&mut self, call_node: Node<'_>) {
+        if self.file_middlewares.len() >= 32 {
+            return;
+        }
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut prefix = String::new();
+        let mut arg_idx = 0usize;
+        let mut cursor = args.walk();
+        for arg in args.children(&mut cursor) {
+            if matches!(arg.kind(), "(" | ")" | ",") {
+                continue;
+            }
+            if self.file_middlewares.len() >= 32 {
+                break;
+            }
+            match arg.kind() {
+                "string" if arg_idx == 0 => {
+                    let s = unquote(self.text(arg));
+                    if s.starts_with('/') && s.len() <= 256 {
+                        prefix = s.trim_end_matches('/').to_owned();
+                    }
+                }
+                "identifier" => {
+                    let name = self.text(arg);
+                    if !matches!(name, "undefined" | "null" | "true" | "false") {
+                        self.file_middlewares.push((prefix.clone(), name.to_owned()));
+                    }
+                }
+                "member_expression" => {
+                    if let Some(prop) = arg.child_by_field_name("property") {
+                        let name = self.text(prop);
+                        if !name.is_empty() {
+                            self.file_middlewares.push((prefix.clone(), name.to_owned()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            arg_idx += 1;
+        }
+    }
+
+    /// Connects JS/TS EventEmitter / EventTarget / PubSub listeners (`on`, `once`, `addListener`,
+    /// `addEventListener`, `subscribe`) and emitters (`emit`, `dispatchEvent`) via `event:<name>`.
+    fn maybe_record_event_emitter(
+        &mut self,
+        call_node: Node<'_>,
+        method: &str,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) -> Option<u32> {
+        let ev_name = if method == "dispatchEvent" {
+            self.extract_custom_event_name(call_node)?
+        } else {
+            self.first_string_arg(call_node)?
+        };
+        let ev = ev_name.trim();
+        if ev.is_empty() || ev.len() > 128 || is_noisy_dom_event(ev) {
+            return None;
+        }
+        let event_sym = format!("event:{ev}");
+        if matches!(method, "emit" | "dispatchEvent") {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver: None,
+                callee: event_sym,
+                line,
+            });
+            return None;
+        }
+
+        let route_idx = self.push_symbol(
+            event_sym,
+            None,
+            SymbolKind::Route,
+            call_node,
+            compact_signature(&format!("EVENT_LISTENER {ev}"), 150),
+            SYM_FLAG_EXPORTED,
+        );
+        if let Some(args) = call_node.child_by_field_name("arguments") {
+            let mut cursor = args.walk();
+            for arg in args.children(&mut cursor) {
+                match arg.kind() {
+                    "identifier" => {
+                        let name = self.text(arg);
+                        if !matches!(name, "undefined" | "null" | "true" | "false") {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: Some(route_idx),
+                                receiver: None,
+                                callee: name.to_owned(),
+                                line,
+                            });
+                        }
+                    }
+                    "member_expression" => {
+                        if let Some(prop) = arg.child_by_field_name("property") {
+                            let recv = arg.child_by_field_name("object").and_then(|o| {
+                                (o.kind() == "identifier").then(|| self.text(o).to_owned())
+                            });
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: Some(route_idx),
+                                receiver: recv,
+                                callee: self.text(prop).to_owned(),
+                                line,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(route_idx)
+    }
+
+    fn extract_custom_event_name(&self, call_node: Node<'_>) -> Option<String> {
+        let args = call_node.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        for child in args.children(&mut cursor) {
+            if child.kind() == "new_expression" {
+                if let Some(ev) = self.first_string_arg(child) {
+                    return Some(ev);
+                }
+            } else if child.kind() == "string" {
+                let s = unquote(self.text(child));
+                if !s.is_empty() {
+                    return Some(s.to_owned());
+                }
+            }
+        }
+        None
     }
 
     fn maybe_record_tauri_event(
@@ -852,13 +1358,27 @@ impl<'a> ExtractCtx<'a> {
             }
         }
         let route_path = route_path?;
+        let mut matched_mws: Vec<String> = Vec::new();
+        if method != "use" {
+            for (prefix, mw) in &self.file_middlewares {
+                if (prefix.is_empty()
+                    || route_path == *prefix
+                    || route_path.starts_with(&format!("{prefix}/")))
+                    && !matched_mws.contains(mw)
+                    && !handlers.iter().any(|(_, h)| h == mw)
+                {
+                    matched_mws.push(mw.clone());
+                }
+            }
+        }
         let method_upper = method.to_ascii_uppercase();
-        let sig = if handlers.is_empty() {
+        let sig = if handlers.is_empty() && matched_mws.is_empty() {
             format!("{method_upper} {route_path}")
         } else {
-            let names: Vec<&str> = handlers.iter().map(|(_, h)| h.as_str()).collect();
+            let mut all_names: Vec<&str> = matched_mws.iter().map(String::as_str).collect();
+            all_names.extend(handlers.iter().map(|(_, h)| h.as_str()));
             compact_signature(
-                &format!("{method_upper} {route_path} -> {}", names.join(", ")),
+                &format!("{method_upper} {route_path} -> {}", all_names.join(" -> ")),
                 150,
             )
         };
@@ -870,6 +1390,14 @@ impl<'a> ExtractCtx<'a> {
             sig,
             SYM_FLAG_EXPORTED,
         );
+        for mw in matched_mws {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_sym_idx),
+                receiver: None,
+                callee: mw,
+                line,
+            });
+        }
         for (recv, handler) in handlers {
             self.parsed.calls.push(RawCall {
                 caller_sym_idx: Some(route_sym_idx),
@@ -1471,6 +1999,284 @@ impl<'a> ExtractCtx<'a> {
         None
     }
 
+    /// Extracts the first string or template-string route argument (e.g. `"/settings"` or `` `/users/${id}` ``).
+    fn first_route_arg(&self, call_node: Node<'_>) -> Option<String> {
+        let args = call_node.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        for child in args.children(&mut cursor) {
+            if let Some(route) = self.extract_route_string(child) {
+                return Some(route);
+            }
+            if child.kind() == "object" {
+                // Support `router.push({ pathname: "/settings" })` and `router.push({ path: "/settings" })`
+                let mut ocur = child.walk();
+                for entry in child.children(&mut ocur) {
+                    if entry.kind() == "pair" {
+                        if let (Some(k), Some(v)) = (
+                            entry.child_by_field_name("key"),
+                            entry.child_by_field_name("value"),
+                        ) {
+                            if matches!(unquote(self.text(k)), "pathname" | "path" | "to") {
+                                if let Some(route) = self.extract_route_string(v) {
+                                    return Some(route);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Extracts a route string from a string literal, template string (replacing `${...}` with `:*`),
+    /// or JSX expression container wrapping one.
+    fn extract_route_string(&self, node: Node<'_>) -> Option<String> {
+        match node.kind() {
+            "string" => {
+                let s = unquote(self.text(node));
+                (!s.is_empty()).then(|| s.to_owned())
+            }
+            "template_string" => {
+                let raw = unquote(self.text(node));
+                if raw.is_empty() {
+                    return None;
+                }
+                // Replace `${...}` interpolations with `:*` so `/users/${id}` normalizes to `nav:/users/:*`.
+                let mut out = String::with_capacity(raw.len());
+                let mut rest = raw;
+                while let Some(start) = rest.find("${") {
+                    out.push_str(&rest[..start]);
+                    out.push_str(":*");
+                    if let Some(end) = rest[start + 2..].find('}') {
+                        rest = &rest[start + 2 + end + 1..];
+                    } else {
+                        rest = "";
+                        break;
+                    }
+                }
+                out.push_str(rest);
+                (!out.is_empty()).then_some(out)
+            }
+            "jsx_expression" => {
+                let mut cursor = node.walk();
+                for child in node.children(&mut cursor) {
+                    if matches!(child.kind(), "{" | "}") {
+                        continue;
+                    }
+                    if let Some(route) = self.extract_route_string(child) {
+                        return Some(route);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Extracts frontend navigation links (`<Link href="/..."/>`, `<NavLink to="/..."/>`,
+    /// `<a href="/..."/>`, `<Navigate to="/..."/>`) and declarative React Router `<Route>` definitions.
+    fn handle_jsx_navigation(&mut self, node: Node<'_>, enclosing_sym: Option<u32>) {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return;
+        };
+        let tag_name = self.text(name_node);
+        let leaf_tag = tag_name.rsplit('.').next().unwrap_or(tag_name);
+        let line = Self::line_start(node);
+
+        if leaf_tag == "Route" {
+            let mut path_raw: Option<String> = None;
+            let mut targets: Vec<String> = Vec::new();
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() != "jsx_attribute" {
+                    continue;
+                }
+                let Some((attr_name, attr_val)) = self.jsx_attr_pair(child) else {
+                    continue;
+                };
+                match attr_name {
+                    "path" => {
+                        path_raw = self.extract_route_string(attr_val);
+                    }
+                    "element" | "Component" | "component" => {
+                        self.collect_route_component_targets(attr_val, &mut targets, 0);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(raw_path) = path_raw {
+                if let Some(nav_key) = crate::extract::normalize_nav_route(&raw_path) {
+                    let sig = if targets.is_empty() {
+                        compact_signature(&format!("ROUTE {raw_path}"), 150)
+                    } else {
+                        compact_signature(
+                            &format!("ROUTE {raw_path} -> {}", targets.join(", ")),
+                            150,
+                        )
+                    };
+                    let route_idx = self.push_symbol(
+                        nav_key,
+                        None,
+                        SymbolKind::Route,
+                        node,
+                        sig,
+                        SYM_FLAG_EXPORTED,
+                    );
+                    for target in targets {
+                        self.parsed.calls.push(RawCall {
+                            caller_sym_idx: Some(route_idx),
+                            receiver: None,
+                            callee: target,
+                            line,
+                        });
+                    }
+                }
+            }
+            return;
+        }
+
+        if matches!(
+            leaf_tag,
+            "Link" | "NavLink" | "NuxtLink" | "RouterLink" | "Navigate" | "Redirect" | "a"
+        ) {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() != "jsx_attribute" {
+                    continue;
+                }
+                let Some((attr_name, attr_val)) = self.jsx_attr_pair(child) else {
+                    continue;
+                };
+                if matches!(attr_name, "href" | "to") {
+                    if let Some(raw_path) = self.extract_route_string(attr_val) {
+                        if let Some(nav_key) = crate::extract::normalize_nav_route(&raw_path) {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: enclosing_sym,
+                                receiver: None,
+                                callee: nav_key,
+                                line,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Detects React Router / Vue Router / TanStack Router route config objects:
+    /// `{ path: "/settings", element: <SettingsPage /> }` or `{ path: "/settings", component: SettingsView }`.
+    fn maybe_record_route_config_object(&mut self, obj_node: Node<'_>) {
+        let mut path_raw: Option<String> = None;
+        let mut targets: Vec<String> = Vec::new();
+        let mut cursor = obj_node.walk();
+        for child in obj_node.children(&mut cursor) {
+            if child.kind() != "pair" {
+                continue;
+            }
+            let (Some(k), Some(v)) = (
+                child.child_by_field_name("key"),
+                child.child_by_field_name("value"),
+            ) else {
+                continue;
+            };
+            match unquote(self.text(k)) {
+                "path" => {
+                    path_raw = self.extract_route_string(v);
+                }
+                "element" | "Component" | "component" => {
+                    self.collect_route_component_targets(v, &mut targets, 0);
+                }
+                _ => {}
+            }
+        }
+        let Some(raw_path) = path_raw else {
+            return;
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let Some(nav_key) = crate::extract::normalize_nav_route(&raw_path) else {
+            return;
+        };
+        let line = Self::line_start(obj_node);
+        let sig = compact_signature(
+            &format!("ROUTE {raw_path} -> {}", targets.join(", ")),
+            150,
+        );
+        let route_idx = self.push_symbol(
+            nav_key,
+            None,
+            SymbolKind::Route,
+            obj_node,
+            sig,
+            SYM_FLAG_EXPORTED,
+        );
+        for target in targets {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_idx),
+                receiver: None,
+                callee: target,
+                line,
+            });
+        }
+    }
+
+    fn jsx_attr_pair<'n>(&self, attr_node: Node<'n>) -> Option<(&'a str, Node<'n>)> {
+        let mut name: Option<&'a str> = None;
+        let mut value: Option<Node<'n>> = None;
+        let mut cursor = attr_node.walk();
+        for child in attr_node.children(&mut cursor) {
+            match child.kind() {
+                "property_identifier" | "jsx_namespace_name" if name.is_none() => {
+                    name = Some(self.text(child));
+                }
+                "=" => {}
+                _ if name.is_some() && value.is_none() => {
+                    value = Some(child);
+                }
+                _ => {}
+            }
+        }
+        Some((name?, value?))
+    }
+
+    fn collect_route_component_targets(&self, node: Node<'_>, out: &mut Vec<String>, depth: u8) {
+        if depth > 6 || out.len() >= 4 {
+            return;
+        }
+        match node.kind() {
+            "identifier" => {
+                let name = self.text(node);
+                if name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && !out.iter().any(|existing| existing == name)
+                {
+                    out.push(name.to_owned());
+                }
+            }
+            "jsx_self_closing_element" | "jsx_opening_element" => {
+                if let Some(name_node) = node.child_by_field_name("name") {
+                    let raw = self.text(name_node);
+                    let leaf = raw.rsplit('.').next().unwrap_or(raw);
+                    if leaf.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && !out.iter().any(|existing| existing == leaf)
+                    {
+                        out.push(leaf.to_owned());
+                    }
+                }
+            }
+            _ => {
+                let mut cursor = node.walk();
+                for child in node.children(&mut cursor) {
+                    if out.len() >= 4 {
+                        break;
+                    }
+                    self.collect_route_component_targets(child, out, depth + 1);
+                }
+            }
+        }
+    }
+
     fn is_test_call(&self, node: Node<'_>) -> bool {
         let Some(func) = node.child_by_field_name("function") else {
             return false;
@@ -1711,6 +2517,78 @@ fn is_http_route_method(name: &str) -> bool {
     matches!(
         name,
         "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "all" | "use"
+    )
+}
+
+fn normalize_http_client_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return None;
+    }
+    let path_part = if let Some(after_scheme) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    {
+        let slash = after_scheme.find('/')?;
+        &after_scheme[slash..]
+    } else if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        trimmed
+    } else {
+        return None;
+    };
+    let clean = path_part
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path_part)
+        .trim_end_matches('/');
+    if clean.len() > 1 && clean.starts_with('/') {
+        Some(clean.to_owned())
+    } else {
+        None
+    }
+}
+
+fn is_tauri_wrapper_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.contains("invoke") && lower != "invoke" && lower != "invokewithtimeout")
+        || lower.contains("tauri")
+}
+
+fn is_noisy_dom_event(ev: &str) -> bool {
+    matches!(
+        ev.to_ascii_lowercase().as_str(),
+        "click"
+            | "dblclick"
+            | "change"
+            | "input"
+            | "submit"
+            | "keydown"
+            | "keyup"
+            | "keypress"
+            | "focus"
+            | "blur"
+            | "scroll"
+            | "resize"
+            | "load"
+            | "unload"
+            | "beforeunload"
+            | "domcontentloaded"
+            | "mouseenter"
+            | "mouseleave"
+            | "mousemove"
+            | "mousedown"
+            | "mouseup"
+            | "pointerdown"
+            | "pointerup"
+            | "error"
+            | "close"
+            | "data"
+            | "end"
+            | "finish"
+            | "drain"
+            | "exit"
+            | "sigint"
+            | "sigterm"
     )
 }
 

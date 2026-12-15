@@ -2,6 +2,28 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Single-call intelligent code exploration (`fcg_explore` / `fcg explore`)**: Natural-language and symbol-aware entry-point discovery (exact/CI lookup + identifier-split BM25 + trigram fallback), line-bounded source slicing with MCP session deduplication, and high-confidence CSR graph expansion (`# related:`) tuned to a `650`-token default (`518` avg tokens/task, `12/12` pass, `97.1%` token reduction).
+- **Execution path tracing (`fcg trace <from> <to>`)**: Confidence-weighted Dijkstra path search over the zero-copy CSR graph returning shortest and alternative cross-file/cross-bridge execution paths (with edge kinds, confidence, and source locations), plus `fetch()` and `axios`/`ky`/HTTP client route bridging to connect frontend calls end-to-end to backend route handlers.
+- **Dedicated affected test selection (`fcg affected <git:ref | paths>`)**: Transitive reverse-graph test discovery up to 16 hops (beyond `fcg impact`'s 4-hop cap), grouped into `direct` vs. `transitive` test files with `--stdin` and `--json` for CI selective test runs.
+- **MCP Index Freshness Warnings & `--explore-only` mode**: Live `FreshnessTracker` emits per-file pending-sync warnings (`Index freshness: ...`) when edits are still syncing, plus `fcg mcp --explore-only` for minimal single-tool agent setups.
+- **Frontend Navigation Route Graph (`nav:<path>`)**: Connects Next.js App/Pages Router, Expo Router, React Router, Vue/Nuxt, and SvelteKit page files to `<Link href/to>`, `<a href>`, `<router-link>`, `router.push/replace/navigate`, and `redirect()` calls across TSX/JSX/Vue/Svelte files.
+- **Event Emitters, Middleware Chains & Custom Tauri `invoke()` Wrappers**: Connects JS/TS EventEmitter (`on`/`once`/`addListener`/`subscribe` <-> `emit`) and `CustomEvent` (`addEventListener` <-> `dispatchEvent`) via `event:<name>` (filtering noisy DOM UI events), attaches Express/Router `app.use()` / `router.use("/prefix", mw)` and Next.js `middleware.{ts,js}` / `proxy.{ts,js}` `config.matcher` chains to matching routes, and resolves both intra-file parameter-forwarding wrappers and cross-file `*invoke*`/`*tauri*` wrappers to Rust `#[tauri::command]` targets.
+- **Nested Configuration & Manifest Indexing**: Indexes dotted keys in JSON, TOML, and YAML files as `SymbolKind::ConfigKey` so config lookups (e.g. `Cargo.toml`, `package.json`) work in `fcg_explore` and `fcg_find`.
+- **Fair Head-to-Head & Large-Repo Scaling Benchmarks**: Added reproducible Node 22 LTS head-to-head (`bench/HEAD_TO_HEAD_FCG_VS_CODEGRAPH.md`) and 10K / 50K-file scaling benchmarks (`bench/scale_bench.py`, `bench/SCALE_BENCHMARK.md`) measuring cold index throughput, peak RSS, on-disk size, incremental edits, and CLI query latencies.
+
+### Fixed & Hardened
+- Fixed a concurrent lost-edit race in `FreshnessTracker` (`dirty_seq` sequence gating so edits arriving during `engine.sync()` are never cleared).
+- Added memory and parser DoS caps: `MAX_TRACKED_PENDING_FILES` (`2,048`), `MAX_SLICE_SESSION_CACHE` (`4,096`), `MAX_CONFIG_DEPTH` (`16`), `MAX_JSON_STACK` (`64`), early-exit `MAX_CONFIG_SYMBOLS` (`512`), 256-byte nav-route cap, and bounded route-component AST recursion.
+- Fixed Vue/Svelte SFC route scanning to skip `<script>`/`<style>` blocks and require leading whitespace before `href=`/`to=`.
+- Eliminated unnecessary `Vec<String>` cloning in `Bm25Index::query` and duplicate `record_pending` calls in the background file watcher.
+- **Explicit Git diff errors & Unicode filename support**: `git:<ref>` lookups in `fcg affected` and `fcg impact` now use NUL-delimited `git diff --name-only -z` (handling Unicode and spaced paths cleanly) and return an explicit `InvalidInput` error (non-zero exit code) whenever Git fails.
+- **Strict text & JSON token budgets**: Enforced `maxTokens` independently of line length (UTF-8-safe per-line truncation for minified/single-line files), reserved space for truncation notices and MCP freshness banners, and applied consistent item/slice budgeting (`truncated` + `omitted`) to all MCP `json: true` responses.
+- **Structured MCP freshness metadata in JSON mode**: All MCP `json: true` tool responses now include the structured `"freshness"` snapshot (`state`, `pending_count`, `pending_files`, `generation`, `last_sync_error`) alongside `fcg_status`.
+- **Incomplete affected-test reporting & O(N) changed-file dedup**: `fcg affected` now sets `truncated: true`, `input_truncated: true`, and `truncation_reason` (plus a prominent text warning) whenever target count (`> 4,096`), Git ref count (`> 8`), or stdin size (`> 1 MiB`) exceeds limits, and deduplicates changed file IDs in O(N) time via the existing `HashSet`.
+
 ## [0.2.1] - 2026-12-14
 
 ### Added

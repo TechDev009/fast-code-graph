@@ -16,8 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-fcg-core = { version = "0.2.1", path = "../fcg-core" }
-fcg-mcp = { version = "0.2.1", path = "../fcg-mcp" }
+fcg-core = { version = "0.3.0", path = "../fcg-core" }
+fcg-mcp = { version = "0.3.0", path = "../fcg-mcp" }
 serde_json.workspace = true
 
 [lints]

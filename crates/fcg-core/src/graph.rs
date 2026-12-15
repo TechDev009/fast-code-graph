@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -22,6 +23,8 @@ const NAME_IDX_LEN: usize = 12;
 const EDGE_REC_LEN: usize = 12;
 const MAX_HEURISTIC_TARGETS: usize = 8;
 const MAX_IMPACT_VISITED: usize = 4_096;
+const MAX_TRACE_VISITED: usize = 16_384;
+const MAX_AFFECTED_VISITED: usize = 32_768;
 
 type ReexportTarget = (u32, Vec<(String, String)>, bool);
 type ReexportMap = HashMap<u32, Vec<ReexportTarget>>;
@@ -145,6 +148,57 @@ pub struct GraphExport {
     pub total_edges: usize,
     pub nodes: Vec<GraphExportNode>,
     pub edges: Vec<GraphExportEdge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceStep {
+    pub sym_id: u32,
+    pub symbol: String,
+    pub kind: String,
+    pub file_path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub signature: String,
+    pub edge_kind: Option<String>,
+    pub confidence: Option<String>,
+    pub call_line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TracePath {
+    pub hops: usize,
+    pub cost: u32,
+    pub steps: Vec<TraceStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceResult {
+    pub from: String,
+    pub to: String,
+    pub paths: Vec<TracePath>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AffectedTest {
+    pub file_path: String,
+    pub hop: u8,
+    pub direct: bool,
+    pub edge_kind: String,
+    pub test_symbol: String,
+    pub via_symbol: String,
+    pub line_start: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AffectedTestsResult {
+    pub changed_files: Vec<String>,
+    pub direct: Vec<AffectedTest>,
+    pub transitive: Vec<AffectedTest>,
+    pub max_hops: u8,
+    pub truncated: bool,
+    pub input_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncation_reason: Option<String>,
 }
 
 struct BuildSymbol {
@@ -653,6 +707,30 @@ impl CodeGraph {
         read_u32_le(&self.backing, rec_off + 8)
     }
 
+    /// O(symbols_in_file) lookup using the contiguous per-file symbol layout in `FCGCSR03`.
+    pub fn file_symbol_ids(&self, file_id: u32) -> Vec<u32> {
+        let Some(start) = self.file_root_sym(file_id) else {
+            return Vec::new();
+        };
+        let end = if file_id.saturating_add(1) < self.layout.num_files {
+            self.file_root_sym(file_id + 1)
+                .unwrap_or(self.layout.num_symbols)
+        } else {
+            self.layout.num_symbols
+        }
+        .min(self.layout.num_symbols);
+        if start > end {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity((end - start) as usize);
+        for sym_id in start..end {
+            if self.symbol(sym_id).is_some_and(|s| s.file_id == file_id) {
+                out.push(sym_id);
+            }
+        }
+        out
+    }
+
     pub fn files_iter(&self) -> impl Iterator<Item = (u32, &str)> + '_ {
         (0..self.layout.num_files).filter_map(|fid| Some((fid, self.file_path(fid)?)))
     }
@@ -883,6 +961,356 @@ impl CodeGraph {
         });
 
         (hits, hidden_tests)
+    }
+
+    /// Confidence-weighted Dijkstra path search from `from_ids` to `to_ids`, returning the
+    /// shortest execution path plus up to `max_paths - 1` distinct alternative paths.
+    pub fn trace_paths(
+        &self,
+        from_ids: &[u32],
+        to_ids: &[u32],
+        max_hops: u8,
+        max_paths: usize,
+        include_tests: bool,
+    ) -> Vec<TracePath> {
+        if from_ids.is_empty() || to_ids.is_empty() {
+            return Vec::new();
+        }
+        let hop_cap = max_hops.clamp(1, 12);
+        let path_cap = max_paths.clamp(1, 5);
+        let to_set: HashSet<u32> = to_ids.iter().copied().collect();
+
+        let mut results: Vec<TracePath> = Vec::new();
+        let mut seen_node_seqs: HashSet<Vec<u32>> = HashSet::new();
+        let mut blocked_edges: HashSet<(u32, u32)> = HashSet::new();
+        let mut penalized_nodes: HashSet<u32> = HashSet::new();
+
+        for attempt in 0..(path_cap * 3) {
+            if results.len() >= path_cap {
+                break;
+            }
+            let Some(path_nodes) = self.dijkstra_shortest(
+                from_ids,
+                &to_set,
+                hop_cap,
+                include_tests,
+                &blocked_edges,
+                &penalized_nodes,
+            ) else {
+                break;
+            };
+
+            let seq: Vec<u32> = path_nodes.iter().map(|(id, _)| *id).collect();
+            if seen_node_seqs.insert(seq.clone()) {
+                if let Some(trace_path) = self.materialize_trace_path(&path_nodes) {
+                    results.push(trace_path);
+                }
+            }
+
+            if seq.len() >= 2 {
+                let block_idx = if seq.len() > 2 {
+                    (attempt % (seq.len() - 1)).min(seq.len() - 2)
+                } else {
+                    0
+                };
+                blocked_edges.insert((seq[block_idx], seq[block_idx + 1]));
+                for &mid in &seq[1..seq.len() - 1] {
+                    penalized_nodes.insert(mid);
+                }
+            } else {
+                break;
+            }
+        }
+
+        results.sort_by(|a, b| a.cost.cmp(&b.cost).then_with(|| a.hops.cmp(&b.hops)));
+        results
+    }
+
+    fn dijkstra_shortest(
+        &self,
+        from_ids: &[u32],
+        to_set: &HashSet<u32>,
+        max_hops: u8,
+        include_tests: bool,
+        blocked_edges: &HashSet<(u32, u32)>,
+        penalized_nodes: &HashSet<u32>,
+    ) -> Option<Vec<(u32, Option<PackedEdge>)>> {
+        let mut heap: BinaryHeap<Reverse<(u32, u8, u32)>> = BinaryHeap::new();
+        let mut best_cost: HashMap<u32, u32> = HashMap::new();
+        let mut parent: HashMap<u32, (u32, PackedEdge)> = HashMap::new();
+        let mut expanded = 0usize;
+
+        for &sid in from_ids {
+            if best_cost.insert(sid, 0).is_none() {
+                heap.push(Reverse((0, 0, sid)));
+            }
+        }
+
+        let mut found_target: Option<u32> = None;
+        while let Some(Reverse((cost, hops, cur))) = heap.pop() {
+            if cost > best_cost.get(&cur).copied().unwrap_or(u32::MAX) {
+                continue;
+            }
+            if hops > 0 && to_set.contains(&cur) {
+                found_target = Some(cur);
+                break;
+            }
+            if hops >= max_hops {
+                continue;
+            }
+            expanded += 1;
+            if expanded > MAX_TRACE_VISITED {
+                break;
+            }
+
+            let (start, end) = self.edge_range(cur, false);
+            for edge_idx in start..end {
+                let Some(edge) = self.read_edge(edge_idx, false) else {
+                    continue;
+                };
+                if edge.target == cur || blocked_edges.contains(&(cur, edge.target)) {
+                    continue;
+                }
+                let target_sym = self.symbol(edge.target);
+                let is_test = (edge.flags & EDGE_FLAG_IS_TEST) != 0
+                    || edge.kind == EdgeKind::TestedBy
+                    || target_sym.is_some_and(|s| (s.flags & SYM_FLAG_IS_TEST) != 0);
+                if is_test && !include_tests && !to_set.contains(&edge.target) {
+                    continue;
+                }
+
+                let base_w: u32 = match edge.confidence {
+                    CONF_EXACT => 10,
+                    CONF_RESOLVED => 14,
+                    _ => 24,
+                };
+                let kind_w: u32 = match edge.kind {
+                    EdgeKind::Calls | EdgeKind::TestedBy => 0,
+                    EdgeKind::Implements | EdgeKind::Inherits => 2,
+                    EdgeKind::Imports | EdgeKind::References => 4,
+                    EdgeKind::ImportsType | EdgeKind::Contains => 8,
+                };
+                let pen_w: u32 =
+                    if penalized_nodes.contains(&edge.target) && !to_set.contains(&edge.target) {
+                        12
+                    } else {
+                        0
+                    };
+                let next_cost = cost
+                    .saturating_add(base_w)
+                    .saturating_add(kind_w)
+                    .saturating_add(pen_w);
+                let prev_best = best_cost.get(&edge.target).copied().unwrap_or(u32::MAX);
+                if next_cost < prev_best {
+                    best_cost.insert(edge.target, next_cost);
+                    parent.insert(edge.target, (cur, edge));
+                    heap.push(Reverse((next_cost, hops + 1, edge.target)));
+                }
+            }
+        }
+
+        let target = found_target?;
+        let mut rev_path: Vec<(u32, Option<PackedEdge>)> = Vec::new();
+        let mut cur = target;
+        let mut guard = 0usize;
+        while guard <= usize::from(max_hops) + 1 {
+            guard += 1;
+            if let Some(&(prev, edge)) = parent.get(&cur) {
+                rev_path.push((cur, Some(edge)));
+                cur = prev;
+            } else {
+                rev_path.push((cur, None));
+                break;
+            }
+        }
+        rev_path.reverse();
+        Some(rev_path)
+    }
+
+    fn materialize_trace_path(&self, raw: &[(u32, Option<PackedEdge>)]) -> Option<TracePath> {
+        if raw.len() < 2 {
+            return None;
+        }
+        let mut steps = Vec::with_capacity(raw.len());
+        let mut total_cost = 0u32;
+        for &(sym_id, edge_opt) in raw {
+            let sym = self.symbol(sym_id)?;
+            let file_path = self.file_path(sym.file_id).unwrap_or_default().to_owned();
+            let (edge_kind, confidence, call_line) = if let Some(edge) = edge_opt {
+                let base_w: u32 = match edge.confidence {
+                    CONF_EXACT => 10,
+                    CONF_RESOLVED => 14,
+                    _ => 24,
+                };
+                let kind_w: u32 = match edge.kind {
+                    EdgeKind::Calls | EdgeKind::TestedBy => 0,
+                    EdgeKind::Implements | EdgeKind::Inherits => 2,
+                    EdgeKind::Imports | EdgeKind::References => 4,
+                    EdgeKind::ImportsType | EdgeKind::Contains => 8,
+                };
+                total_cost = total_cost.saturating_add(base_w).saturating_add(kind_w);
+                let conf_str = match edge.confidence {
+                    CONF_EXACT => "exact",
+                    CONF_RESOLVED => "resolved",
+                    _ => "heuristic",
+                };
+                (
+                    Some(edge.kind.as_str().to_owned()),
+                    Some(conf_str.to_owned()),
+                    (edge.line > 0).then_some(edge.line),
+                )
+            } else {
+                (None, None, None)
+            };
+            steps.push(TraceStep {
+                sym_id,
+                symbol: sym.name.to_owned(),
+                kind: sym.kind.as_str().to_owned(),
+                file_path,
+                line_start: sym.line_start,
+                line_end: sym.line_end,
+                signature: sym.signature.to_owned(),
+                edge_kind,
+                confidence,
+                call_line,
+            });
+        }
+        Some(TracePath {
+            hops: steps.len().saturating_sub(1),
+            cost: total_cost,
+            steps,
+        })
+    }
+
+    /// Transitive affected test selection beyond `impact`'s 4-hop cap (up to 16 hops).
+    /// Walks reverse graph edges from all symbols in `changed_file_ids` and partitions discovered
+    /// test files into `direct` (changed test files or 1-hop callers/importers) vs `transitive`.
+    pub fn affected_tests(&self, changed_file_ids: &[u32], max_hops: u8) -> AffectedTestsResult {
+        let hop_cap = max_hops.clamp(1, 16);
+        let changed_set: HashSet<u32> = changed_file_ids.iter().copied().collect();
+        let mut changed_files: Vec<String> = Vec::with_capacity(changed_set.len());
+        let mut by_test_file: HashMap<String, AffectedTest> = HashMap::new();
+        let mut visited: HashSet<u32> = HashSet::new();
+        let mut queue: VecDeque<(u32, u8)> = VecDeque::new();
+        let mut truncated = false;
+
+        for &fid in &changed_set {
+            if let Some(path) = self.file_path(fid) {
+                let path_str = path.to_owned();
+                changed_files.push(path_str.clone());
+                if Lang::is_test_path(path) {
+                    by_test_file.entry(path_str.clone()).or_insert(AffectedTest {
+                        file_path: path_str.clone(),
+                        hop: 0,
+                        direct: true,
+                        edge_kind: "CHANGED".to_owned(),
+                        test_symbol: path_str.clone(),
+                        via_symbol: path_str,
+                        line_start: 1,
+                    });
+                }
+            }
+            for sym_id in self.file_symbol_ids(fid) {
+                if visited.insert(sym_id) {
+                    queue.push_back((sym_id, 0));
+                }
+            }
+        }
+
+        while let Some((cur, hop)) = queue.pop_front() {
+            if hop >= hop_cap {
+                continue;
+            }
+            let cur_sym = self.symbol(cur);
+            let via_name = cur_sym.map_or_else(String::new, |s| s.name.to_owned());
+
+            // 0-1 BFS bridge: push enclosing file root to the front at the same hop so
+            // shortest-hop monotonicity (`direct` vs `transitive`) is preserved.
+            if let Some(sym) = cur_sym {
+                if sym.kind != SymbolKind::File {
+                    if let Some(root) = self.file_root_sym(sym.file_id) {
+                        if visited.len() < MAX_AFFECTED_VISITED && visited.insert(root) {
+                            queue.push_front((root, hop));
+                        }
+                    }
+                }
+            }
+
+            let next_hop = hop + 1;
+            let (start, end) = self.edge_range(cur, true);
+            for edge_idx in start..end {
+                let Some(edge) = self.read_edge(edge_idx, true) else {
+                    continue;
+                };
+                let Some(target_sym) = self.symbol(edge.target) else {
+                    continue;
+                };
+                let Some(target_path) = self.file_path(target_sym.file_id) else {
+                    continue;
+                };
+                let is_test = (edge.flags & EDGE_FLAG_IS_TEST) != 0
+                    || edge.kind == EdgeKind::TestedBy
+                    || (target_sym.flags & SYM_FLAG_IS_TEST) != 0
+                    || Lang::is_test_path(target_path);
+
+                if is_test {
+                    let cand = AffectedTest {
+                        file_path: target_path.to_owned(),
+                        hop: next_hop,
+                        direct: next_hop <= 1,
+                        edge_kind: edge.kind.as_str().to_owned(),
+                        test_symbol: target_sym.name.to_owned(),
+                        via_symbol: via_name.clone(),
+                        line_start: target_sym.line_start,
+                    };
+                    by_test_file
+                        .entry(target_path.to_owned())
+                        .and_modify(|existing| {
+                            let prefer_new = cand.hop < existing.hop
+                                || (cand.hop == existing.hop
+                                    && existing.test_symbol == existing.file_path
+                                    && cand.test_symbol != cand.file_path);
+                            if prefer_new {
+                                *existing = cand.clone();
+                            }
+                        })
+                        .or_insert(cand);
+                }
+
+                if visited.len() >= MAX_AFFECTED_VISITED {
+                    truncated = true;
+                    continue;
+                }
+                if visited.insert(edge.target) {
+                    queue.push_back((edge.target, next_hop));
+                }
+            }
+        }
+
+        changed_files.sort_unstable();
+        let mut direct: Vec<AffectedTest> = Vec::new();
+        let mut transitive: Vec<AffectedTest> = Vec::new();
+        for test in by_test_file.into_values() {
+            if test.direct {
+                direct.push(test);
+            } else {
+                transitive.push(test);
+            }
+        }
+        direct.sort_by(|a, b| a.hop.cmp(&b.hop).then_with(|| a.file_path.cmp(&b.file_path)));
+        transitive.sort_by(|a, b| a.hop.cmp(&b.hop).then_with(|| a.file_path.cmp(&b.file_path)));
+
+        AffectedTestsResult {
+            changed_files,
+            direct,
+            transitive,
+            max_hops: hop_cap,
+            truncated,
+            input_truncated: false,
+            truncation_reason: truncated.then(|| {
+                format!("graph traversal cap ({MAX_AFFECTED_VISITED} visited symbols) reached")
+            }),
+        }
     }
 
     /// Exports a bounded subgraph for visual exploration (`fcg ui`).

@@ -1,15 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fcg_core::budget::estimate_tokens;
+use fcg_core::budget::{
+    enforce_token_budget, estimate_tokens, format_slice_block_truncated, max_bytes_for_tokens,
+    truncate_utf8_to_bytes,
+};
 use fcg_core::graph::ImpactDirection;
-use fcg_core::{Engine, FcgError, FindKind, SliceEntry};
+use fcg_core::{Engine, ExploreResult, FcgError, FindKind, SliceEntry};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 const SERVER_NAME: &str = "fast-code-graph";
@@ -19,8 +23,164 @@ const WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
 const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MIN_MCP_TOKENS: usize = 64;
 const MAX_MCP_TOKENS: usize = 32_000;
+const MAX_BANNER_PENDING_FILES: usize = 8;
+const MAX_TRACKED_PENDING_FILES: usize = 2_048;
+const MAX_SLICE_SESSION_CACHE: usize = 4_096;
 
 type SliceSessionCache = HashMap<(String, u32, u32), (u64, usize)>;
+
+#[derive(Debug, Default, Clone, Serialize)]
+struct FreshnessSnapshot {
+    state: &'static str,
+    initial_indexing: bool,
+    syncing: bool,
+    pending_count: usize,
+    pending_files: Vec<String>,
+    generation: u64,
+    last_sync_ms: Option<u64>,
+    last_sync_error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct FreshnessInner {
+    initial_indexing: bool,
+    syncing: bool,
+    pending_files: BTreeSet<String>,
+    pending_overflow: usize,
+    dirty_seq: u64,
+    generation: u64,
+    last_sync_ms: Option<u64>,
+    last_sync_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FreshnessState {
+    inner: Arc<Mutex<FreshnessInner>>,
+}
+
+impl FreshnessState {
+    fn set_initial_indexing(&self, active: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.initial_indexing = active;
+        }
+    }
+
+    fn record_pending(&self, rel_paths: &[String]) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.dirty_seq = g.dirty_seq.saturating_add(1);
+            for p in rel_paths {
+                if g.pending_files.contains(p) {
+                    continue;
+                }
+                if g.pending_files.len() < MAX_TRACKED_PENDING_FILES {
+                    g.pending_files.insert(p.clone());
+                } else {
+                    g.pending_overflow = g.pending_overflow.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// Marks a sync in progress and returns the `dirty_seq` snapshot so files modified
+    /// concurrently during `engine.sync()` are not erroneously cleared when the sync completes.
+    fn mark_sync_started(&self) -> u64 {
+        if let Ok(mut g) = self.inner.lock() {
+            g.syncing = true;
+            g.dirty_seq
+        } else {
+            0
+        }
+    }
+
+    fn mark_sync_succeeded(&self, started_seq: u64, elapsed_ms: u64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.syncing = false;
+            g.initial_indexing = false;
+            if g.dirty_seq == started_seq {
+                g.pending_files.clear();
+                g.pending_overflow = 0;
+            }
+            g.generation = g.generation.saturating_add(1);
+            g.last_sync_ms = Some(elapsed_ms);
+            g.last_sync_error = None;
+        }
+    }
+
+    fn mark_sync_failed(&self, err: String) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.syncing = false;
+            g.initial_indexing = false;
+            g.last_sync_error = Some(err);
+        }
+    }
+
+    fn snapshot(&self) -> FreshnessSnapshot {
+        let Ok(g) = self.inner.lock() else {
+            return FreshnessSnapshot {
+                state: "unknown",
+                ..FreshnessSnapshot::default()
+            };
+        };
+        let total_pending = g.pending_files.len().saturating_add(g.pending_overflow);
+        let state = if g.initial_indexing {
+            "initial_indexing"
+        } else if g.syncing || total_pending > 0 {
+            "syncing"
+        } else if g.last_sync_error.is_some() {
+            "error"
+        } else {
+            "fresh"
+        };
+        FreshnessSnapshot {
+            state,
+            initial_indexing: g.initial_indexing,
+            syncing: g.syncing,
+            pending_count: total_pending,
+            pending_files: g
+                .pending_files
+                .iter()
+                .take(MAX_BANNER_PENDING_FILES)
+                .cloned()
+                .collect(),
+            generation: g.generation,
+            last_sync_ms: g.last_sync_ms,
+            last_sync_error: g.last_sync_error.clone(),
+        }
+    }
+
+    fn banner(&self) -> Option<String> {
+        let snap = self.snapshot();
+        if snap.initial_indexing {
+            return Some(
+                "⚠️ Index freshness: initial background index build in progress — results may be incomplete.\n"
+                    .to_owned(),
+            );
+        }
+        if snap.syncing || snap.pending_count > 0 {
+            if snap.pending_files.is_empty() {
+                return Some(
+                    "⚠️ Index freshness: background sync in progress — recently edited files may be stale.\n"
+                        .to_owned(),
+                );
+            }
+            let extra = snap.pending_count.saturating_sub(snap.pending_files.len());
+            let mut list = snap.pending_files.join(", ");
+            if extra > 0 {
+                list.push_str(&format!(" (+{extra} more)"));
+            }
+            return Some(format!(
+                "⚠️ Index freshness: {} pending file(s) syncing ({list}) — results touching these files may be stale; read them directly if just edited.\n",
+                snap.pending_count
+            ));
+        }
+        if let Some(err) = snap.last_sync_error {
+            return Some(format!(
+                "⚠️ Index freshness: last background sync failed ({err}) — results may be stale.\n"
+            ));
+        }
+        None
+    }
+}
 
 struct WatcherGuard {
     stop: Arc<AtomicBool>,
@@ -45,6 +205,26 @@ fn is_relevant_watch_event(event: &notify::Event) -> bool {
         return true;
     }
     event.paths.iter().any(|p| !is_ignored_watch_path(p))
+}
+
+fn extract_relevant_rel_paths(repo_root: &Path, event: &notify::Event) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in &event.paths {
+        if is_ignored_watch_path(p) {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(repo_root)
+            .ok()
+            .and_then(|r| r.to_str())
+            .map(|s| s.replace('\\', "/"));
+        if let Some(r) = rel {
+            if !r.is_empty() {
+                out.push(r);
+            }
+        }
+    }
+    out
 }
 
 fn is_ignored_watch_path(path: &Path) -> bool {
@@ -86,11 +266,20 @@ fn is_ignored_watch_path(path: &Path) -> bool {
     saw_git
 }
 
-fn start_background_watcher(engine: Arc<Engine>) -> Option<WatcherGuard> {
+fn start_background_watcher(
+    engine: Arc<Engine>,
+    freshness: FreshnessState,
+) -> Option<WatcherGuard> {
     let (tx, rx) = mpsc::channel::<()>();
+    let repo_root = engine.paths().repo_root.clone();
+    let freshness_cb = freshness.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
             if is_relevant_watch_event(&event) {
+                let rels = extract_relevant_rel_paths(&repo_root, &event);
+                if !rels.is_empty() {
+                    freshness_cb.record_pending(&rels);
+                }
                 let _ = tx.send(());
             }
         }
@@ -120,7 +309,11 @@ fn start_background_watcher(engine: Arc<Engine>) -> Option<WatcherGuard> {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Some(t) = dirty_since {
                         if t.elapsed() >= WATCH_DEBOUNCE {
-                            let _ = engine.sync();
+                            let seq = freshness.mark_sync_started();
+                            match engine.sync() {
+                                Ok(stats) => freshness.mark_sync_succeeded(seq, stats.elapsed_ms),
+                                Err(err) => freshness.mark_sync_failed(err.to_string()),
+                            }
                             dirty_since = None;
                         }
                     }
@@ -204,16 +397,31 @@ pub fn watch_repo(repo_root: &Path) -> Result<(), FcgError> {
 /// Runs the JSON-RPC 2.0 MCP server over stdin/stdout (newline-delimited JSON) with a
 /// non-blocking cold-start background indexer and a debounced OS file watcher.
 pub fn serve_stdio(repo_root: &Path) -> Result<(), FcgError> {
+    let explore_only = std::env::var("FCG_MCP_EXPLORE_ONLY")
+        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false);
+    serve_stdio_with_options(repo_root, explore_only)
+}
+
+/// Runs the MCP stdio server, optionally exposing only `fcg_explore` (`explore_only = true`).
+pub fn serve_stdio_with_options(repo_root: &Path, explore_only: bool) -> Result<(), FcgError> {
     let engine = Arc::new(Engine::open(repo_root)?);
+    let freshness = FreshnessState::default();
     if !engine.is_indexed() {
+        freshness.set_initial_indexing(true);
         let bg_engine = Arc::clone(&engine);
+        let bg_freshness = freshness.clone();
         let _ = thread::Builder::new()
             .name("fcg-initial-index".to_owned())
             .spawn(move || {
-                let _ = bg_engine.sync();
+                let seq = bg_freshness.mark_sync_started();
+                match bg_engine.sync() {
+                    Ok(stats) => bg_freshness.mark_sync_succeeded(seq, stats.elapsed_ms),
+                    Err(err) => bg_freshness.mark_sync_failed(err.to_string()),
+                }
             });
     }
-    let _watcher = start_background_watcher(Arc::clone(&engine));
+    let _watcher = start_background_watcher(Arc::clone(&engine), freshness.clone());
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
@@ -238,7 +446,9 @@ pub fn serve_stdio(repo_root: &Path) -> Result<(), FcgError> {
         let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if let Some(resp) = handle_request(&engine, &mut seen_slices, &req) {
+        if let Some(resp) =
+            handle_request(&engine, &freshness, explore_only, &mut seen_slices, &req)
+        {
             let serialized = serde_json::to_string(&resp).unwrap_or_default();
             writeln!(out, "{serialized}")?;
             out.flush()?;
@@ -308,6 +518,8 @@ fn parse_max_tokens(args: &Value, default_val: usize) -> usize {
 
 fn handle_request(
     engine: &Engine,
+    freshness: &FreshnessState,
+    explore_only: bool,
     seen_slices: &mut SliceSessionCache,
     req: &Value,
 ) -> Option<Value> {
@@ -324,8 +536,8 @@ fn handle_request(
             }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_definitions(engine) })),
-        "tools/call" => handle_tool_call(engine, seen_slices, req.get("params")),
+        "tools/list" => Ok(json!({ "tools": tool_definitions(engine, explore_only) })),
+        "tools/call" => handle_tool_call(engine, freshness, seen_slices, req.get("params")),
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
 
@@ -341,6 +553,7 @@ fn handle_request(
 
 fn handle_tool_call(
     engine: &Engine,
+    freshness: &FreshnessState,
     seen_slices: &mut SliceSessionCache,
     params: Option<&Value>,
 ) -> Result<Value, (i64, String)> {
@@ -352,14 +565,28 @@ fn handle_tool_call(
     let args = params.get("arguments").unwrap_or(&Value::Null);
     let as_json = args.get("json").and_then(Value::as_bool).unwrap_or(false);
     let mcp_cfg = &engine.config().mcp;
+    let fresh_snap = freshness.snapshot();
+    let banner = if !as_json && name != "fcg_status" {
+        freshness.banner()
+    } else {
+        None
+    };
+    let banner_tokens = banner.as_deref().map_or(0, estimate_tokens);
 
-    let text = match name {
+    let (body, enforced_text_budget): (String, Option<usize>) = match name {
         "fcg_status" => {
             let status = engine
                 .status()
                 .map_err(|e| (-32000, format!("status error: {e}")))?;
             if as_json {
-                serde_json::to_string_pretty(&status).unwrap_or_default()
+                (
+                    serde_json::to_string_pretty(&json!({
+                        "status": status,
+                        "freshness": fresh_snap,
+                    }))
+                    .unwrap_or_default(),
+                    None,
+                )
             } else {
                 let total_kb = (status.cas_db_bytes
                     + status.manifest_db_bytes
@@ -367,18 +594,61 @@ fn handle_tool_call(
                     + status.trigram_idx_bytes
                     + status.bm25_idx_bytes)
                     / 1024;
-                format!(
-                    "# fcg_status worktree={} git={}\nfiles={} cas_blobs={} total_kb={} (cas={}KB graph={}KB trigram={}KB bm25={}KB)\ncas={}",
-                    status.worktree_id,
-                    status.is_git_repo,
-                    status.indexed_files,
-                    status.cas_blobs,
-                    total_kb,
-                    status.cas_db_bytes / 1024,
-                    status.graph_csr_bytes / 1024,
-                    status.trigram_idx_bytes / 1024,
-                    status.bm25_idx_bytes / 1024,
-                    status.cas_db_path
+                (
+                    format!(
+                        "# fcg_status worktree={} git={}\nfiles={} cas_blobs={} total_kb={} (cas={}KB graph={}KB trigram={}KB bm25={}KB)\nfreshness={} pending={} generation={}\ncas={}",
+                        status.worktree_id,
+                        status.is_git_repo,
+                        status.indexed_files,
+                        status.cas_blobs,
+                        total_kb,
+                        status.cas_db_bytes / 1024,
+                        status.graph_csr_bytes / 1024,
+                        status.trigram_idx_bytes / 1024,
+                        status.bm25_idx_bytes / 1024,
+                        fresh_snap.state,
+                        fresh_snap.pending_count,
+                        fresh_snap.generation,
+                        status.cas_db_path
+                    ),
+                    None,
+                )
+            }
+        }
+        "fcg_explore" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: query".to_owned()))?;
+            let path_prefix = args.get("pathPrefix").and_then(Value::as_str);
+            let max_entries = usize::try_from(
+                args.get("maxEntries")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4),
+            )
+            .unwrap_or(4);
+            let hops =
+                u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(2)).unwrap_or(2);
+            let include_tests = args
+                .get("includeTests")
+                .and_then(Value::as_bool)
+                .unwrap_or(mcp_cfg.include_tests_by_default);
+            let max_tokens = parse_max_tokens(args, mcp_cfg.default_explore_tokens);
+            let result = engine
+                .explore(query, path_prefix, max_entries, hops, include_tests)
+                .map_err(|e| (-32000, format!("explore error: {e}")))?;
+            if as_json {
+                (
+                    format_explore_json_budgeted(&result, &fresh_snap, max_tokens),
+                    None,
+                )
+            } else {
+                let body_budget = max_tokens.saturating_sub(banner_tokens);
+                (
+                    engine.format_explore_with_slices(&result, body_budget, |slices, budget| {
+                        format_slice_deduped(slices, budget, seen_slices)
+                    }),
+                    Some(max_tokens),
                 )
             }
         }
@@ -399,9 +669,22 @@ fn handle_tool_call(
                 .find(query, kind, path_prefix)
                 .map_err(|e| (-32000, format!("find error: {e}")))?;
             if as_json {
-                serde_json::to_string_pretty(&hits).unwrap_or_default()
+                (
+                    format_list_json_budgeted(
+                        "hits",
+                        &hits,
+                        json!({ "query": query, "total": hits.len() }),
+                        &fresh_snap,
+                        max_tokens,
+                    ),
+                    None,
+                )
             } else {
-                engine.format_find(query, &hits, max_tokens)
+                let body_budget = max_tokens.saturating_sub(banner_tokens);
+                (
+                    engine.format_find(query, &hits, body_budget),
+                    Some(max_tokens),
+                )
             }
         }
         "fcg_outline" => {
@@ -420,9 +703,22 @@ fn handle_tool_call(
                 .outline(&paths, depth)
                 .map_err(|e| (-32000, format!("outline error: {e}")))?;
             if as_json {
-                serde_json::to_string_pretty(&entries).unwrap_or_default()
+                (
+                    format_list_json_budgeted(
+                        "entries",
+                        &entries,
+                        json!({ "total": entries.len() }),
+                        &fresh_snap,
+                        max_tokens,
+                    ),
+                    None,
+                )
             } else {
-                engine.format_outline(&entries, max_tokens)
+                let body_budget = max_tokens.saturating_sub(banner_tokens);
+                (
+                    engine.format_outline(&entries, body_budget),
+                    Some(max_tokens),
+                )
             }
         }
         "fcg_impact" => {
@@ -457,29 +753,62 @@ fn handle_tool_call(
                     engine.slice(&[target.to_owned()], 2).unwrap_or_default()
                 };
                 if as_json {
-                    serde_json::to_string_pretty(&json!({
-                        "target": target,
-                        "slices": slices,
-                        "hits": hits,
-                        "hidden_tests": hidden_tests,
-                    }))
-                    .unwrap_or_default()
-                } else if slices.is_empty() {
-                    engine.format_impact(target, hops, &hits, hidden_tests, max_tokens)
+                    (
+                        format_impact_bundle_json_budgeted(
+                            target,
+                            &slices,
+                            &hits,
+                            hidden_tests,
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
                 } else {
-                    let slice_budget = (max_tokens * 55 / 100).max(128);
-                    let slice_txt = format_slice_deduped(&slices, slice_budget, seen_slices);
-                    let impact_budget = max_tokens
-                        .saturating_sub(estimate_tokens(&slice_txt))
-                        .max(128);
-                    let impact_txt =
-                        engine.format_impact(target, hops, &hits, hidden_tests, impact_budget);
-                    format!("{slice_txt}\n{impact_txt}")
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    let formatted = if slices.is_empty() {
+                        engine.format_impact(target, hops, &hits, hidden_tests, body_budget)
+                    } else {
+                        let slice_budget = (body_budget * 55 / 100).min(body_budget);
+                        let slice_txt = format_slice_deduped(&slices, slice_budget, seen_slices);
+                        let impact_budget =
+                            body_budget.saturating_sub(estimate_tokens(&slice_txt));
+                        if impact_budget > 24 {
+                            let impact_txt = engine.format_impact(
+                                target,
+                                hops,
+                                &hits,
+                                hidden_tests,
+                                impact_budget,
+                            );
+                            format!("{slice_txt}\n{impact_txt}")
+                        } else {
+                            slice_txt
+                        }
+                    };
+                    (formatted, Some(max_tokens))
                 }
             } else if as_json {
-                serde_json::to_string_pretty(&hits).unwrap_or_default()
+                (
+                    format_list_json_budgeted(
+                        "hits",
+                        &hits,
+                        json!({
+                            "target": target,
+                            "total": hits.len(),
+                            "hidden_tests": hidden_tests,
+                        }),
+                        &fresh_snap,
+                        max_tokens,
+                    ),
+                    None,
+                )
             } else {
-                engine.format_impact(target, hops, &hits, hidden_tests, max_tokens)
+                let body_budget = max_tokens.saturating_sub(banner_tokens);
+                (
+                    engine.format_impact(target, hops, &hits, hidden_tests, body_budget),
+                    Some(max_tokens),
+                )
             }
         }
         "fcg_slice" => {
@@ -502,12 +831,29 @@ fn handle_tool_call(
                 .slice(&spans, context_lines)
                 .map_err(|e| (-32000, format!("slice error: {e}")))?;
             if as_json {
-                serde_json::to_string_pretty(&slices).unwrap_or_default()
+                (
+                    format_slices_json_budgeted(&slices, &fresh_snap, max_tokens),
+                    None,
+                )
             } else {
-                format_slice_deduped(&slices, max_tokens, seen_slices)
+                let body_budget = max_tokens.saturating_sub(banner_tokens);
+                (
+                    format_slice_deduped(&slices, body_budget, seen_slices),
+                    Some(max_tokens),
+                )
             }
         }
         _ => return Err((-32602, format!("Unknown tool: {name}"))),
+    };
+
+    let combined = if let Some(b) = banner {
+        format!("{b}{body}")
+    } else {
+        body
+    };
+    let text = match enforced_text_budget {
+        Some(budget) => enforce_token_budget(&combined, budget),
+        None => combined,
     };
 
     Ok(json!({
@@ -524,10 +870,34 @@ fn read_only_annotations() -> Value {
     })
 }
 
-fn tool_definitions(engine: &Engine) -> Value {
+fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
     let ann = read_only_annotations();
     let mcp = &engine.config().mcp;
+    let explore_tool = json!({
+        "name": "fcg_explore",
+        "description": "Single-call code exploration: takes a natural-language question, concept, or symbol name and returns ranked entry points, session-deduped code snippets, and related callers/callees in one token-budgeted response.",
+        "annotations": ann,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Natural-language question, concept, or symbol name to explore." },
+                "pathPrefix": { "type": "string", "description": "Optional repo-relative directory prefix filter." },
+                "maxEntries": { "type": "integer", "default": 4, "minimum": 1, "maximum": 8 },
+                "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
+                "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
+                "maxTokens": { "type": "integer", "default": mcp.default_explore_tokens },
+                "json": { "type": "boolean", "default": false }
+            },
+            "required": ["query"]
+        }
+    });
+
+    if explore_only {
+        return json!([explore_tool]);
+    }
+
     json!([
+        explore_tool,
         {
             "name": "fcg_find",
             "description": "Hybrid symbol + trigram full-text search across all indexed text files with a hard token budget.",
@@ -594,7 +964,7 @@ fn tool_definitions(engine: &Engine) -> Value {
         },
         {
             "name": "fcg_status",
-            "description": "Show worktree ID, shared CAS path, indexed file count, and index size on disk.",
+            "description": "Show worktree ID, shared CAS path, indexed file count, freshness state, and index size on disk.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
@@ -611,33 +981,419 @@ fn format_slice_deduped(
     max_tokens: usize,
     seen_slices: &mut SliceSessionCache,
 ) -> String {
+    const OMITTED_RESERVE_TOKENS: usize = 14;
     let mut out = String::new();
     let mut omitted = 0usize;
-    for s in slices {
+    for (idx, s) in slices.iter().enumerate() {
+        let has_more = idx + 1 < slices.len();
         let key = (s.path.clone(), s.line_start, s.line_end);
         let fp = (fnv1a_64_bytes(s.content.as_bytes()), s.content.len());
-        let block = if seen_slices.get(&key) == Some(&fp) {
+        let is_cached = seen_slices.get(&key) == Some(&fp);
+        let header = format!("--- {}:{}-{} ---\n", s.path, s.line_start, s.line_end);
+        let block = if is_cached {
             format!(
                 "--- {}:{}-{} (unchanged; already shown earlier in session) ---\n",
                 s.path, s.line_start, s.line_end
             )
         } else {
-            format!(
-                "--- {}:{}-{} ---\n{}",
-                s.path, s.line_start, s.line_end, s.content
-            )
+            format!("{header}{}", s.content)
         };
-        if !out.is_empty() && estimate_tokens(&out) + estimate_tokens(&block) > max_tokens {
+        let reserve = if has_more || omitted > 0 {
+            OMITTED_RESERVE_TOKENS
+        } else {
+            0
+        };
+        let usable = max_tokens.saturating_sub(reserve);
+        let used = estimate_tokens(&out);
+        let block_tok = estimate_tokens(&block);
+        if used.saturating_add(block_tok) > usable {
+            if out.is_empty() && !is_cached {
+                let (trimmed, was_truncated) =
+                    format_slice_block_truncated(&header, &s.content, usable);
+                if !was_truncated {
+                    if seen_slices.len() >= MAX_SLICE_SESSION_CACHE {
+                        seen_slices.clear();
+                    }
+                    seen_slices.insert(key, fp);
+                }
+                out.push_str(&trimmed);
+                continue;
+            }
             omitted += 1;
             continue;
+        }
+        if seen_slices.len() >= MAX_SLICE_SESSION_CACHE {
+            seen_slices.clear();
         }
         seen_slices.insert(key, fp);
         out.push_str(&block);
     }
     if omitted > 0 {
-        out.push_str(&format!("# omitted: {omitted} spans (raise maxTokens)\n"));
+        let note = format!("# omitted: {omitted} spans (raise maxTokens)\n");
+        if estimate_tokens(&out) + estimate_tokens(&note) <= max_tokens {
+            out.push_str(&note);
+        }
     }
-    out
+    enforce_token_budget(&out, max_tokens)
+}
+
+fn freshness_value_for_budget(fresh: &FreshnessSnapshot, max_bytes: usize) -> Value {
+    let mut snap = fresh.clone();
+    if serde_json::to_string(&snap).map_or(0, |s| s.len()) > max_bytes / 3 {
+        snap.pending_files.clear();
+        if let Some(ref err) = snap.last_sync_error {
+            if err.len() > 48 {
+                snap.last_sync_error = Some(format!("{}...", truncate_utf8_to_bytes(err, 44)));
+            }
+        }
+    }
+    let full = serde_json::to_value(&snap).unwrap_or(Value::Null);
+    if serde_json::to_string(&full).map_or(usize::MAX, |s| s.len()) <= max_bytes / 3 {
+        return full;
+    }
+    // Ultra-compact freshness object for small budgets (e.g., maxTokens = 64).
+    let mut compact = serde_json::Map::new();
+    compact.insert("state".to_owned(), json!(snap.state));
+    compact.insert("pending_count".to_owned(), json!(snap.pending_count));
+    compact.insert("generation".to_owned(), json!(snap.generation));
+    if let Some(err) = snap.last_sync_error {
+        let short_err = if err.len() > 24 {
+            format!("{}...", truncate_utf8_to_bytes(&err, 20))
+        } else {
+            err
+        };
+        compact.insert("last_sync_error".to_owned(), json!(short_err));
+    }
+    Value::Object(compact)
+}
+
+fn clip_json_text_field(s: &str, max_raw_bytes: usize) -> (String, bool) {
+    if max_raw_bytes == 0 {
+        return (String::new(), !s.is_empty());
+    }
+    let escaped_len = serde_json::to_string(s).map_or(s.len() + 2, |j| j.len());
+    if escaped_len <= max_raw_bytes {
+        return (s.to_owned(), false);
+    }
+    // Binary search largest UTF-8 prefix whose JSON-encoded form + "..." fits in max_raw_bytes.
+    let mut lo = 0usize;
+    let mut hi = s.len().min(max_raw_bytes);
+    let mut best = String::new();
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let cand = format!("{}...", truncate_utf8_to_bytes(s, mid));
+        let len = serde_json::to_string(&cand).map_or(usize::MAX, |j| j.len());
+        if len <= max_raw_bytes {
+            best = cand;
+            lo = mid.saturating_add(1);
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    (best, true)
+}
+
+/// Hard invariant guard for JSON MCP responses: guarantees valid JSON strictly within `max_tokens`.
+fn finalize_budgeted_json(mut obj: serde_json::Map<String, Value>, max_tokens: usize) -> String {
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    let out = serde_json::to_string(&Value::Object(obj.clone())).unwrap_or_default();
+    if out.len() <= max_bytes {
+        return out;
+    }
+    // Progressively shrink echoed query/target fields if metadata alone exceeded max_bytes.
+    for key in ["query", "target"] {
+        if let Some(Value::String(val)) = obj.get(key).cloned() {
+            let cur_len = serde_json::to_string(&Value::Object(obj.clone())).map_or(0, |s| s.len());
+            if cur_len > max_bytes {
+                let excess = cur_len - max_bytes;
+                let cur_field_len = serde_json::to_string(&val).map_or(val.len() + 2, |s| s.len());
+                let target_field_len = cur_field_len.saturating_sub(excess + 4);
+                let (clipped, _) = clip_json_text_field(&val, target_field_len);
+                obj.insert(key.to_owned(), Value::String(clipped));
+                obj.insert("truncated".to_owned(), Value::Bool(true));
+            }
+        }
+    }
+    let out2 = serde_json::to_string(&Value::Object(obj.clone())).unwrap_or_default();
+    if out2.len() <= max_bytes {
+        return out2;
+    }
+    // Last-resort minimal valid JSON envelope preserving freshness state and truncation flag.
+    let fresh_state = obj
+        .get("freshness")
+        .and_then(|f| f.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let fresh_pending = obj
+        .get("freshness")
+        .and_then(|f| f.get("pending_count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    serde_json::to_string(&json!({
+        "truncated": true,
+        "freshness": { "state": fresh_state, "pending_count": fresh_pending }
+    }))
+    .unwrap_or_default()
+}
+
+fn truncate_slice_entry_for_json(slice: &SliceEntry, max_item_bytes: usize) -> Option<SliceEntry> {
+    let full_len = serde_json::to_string(slice).map_or(usize::MAX, |s| s.len());
+    if full_len <= max_item_bytes {
+        return Some(slice.clone());
+    }
+    let mut probe = slice.clone();
+    probe.content = String::new();
+    let base_len = serde_json::to_string(&probe).map_or(usize::MAX, |s| s.len());
+    if base_len.saturating_add(4) > max_item_bytes {
+        return None;
+    }
+    // Binary search for the largest UTF-8 prefix of `slice.content` whose JSON serialization fits.
+    let mut lo = 0usize;
+    let mut hi = slice.content.len().min(max_item_bytes.saturating_sub(base_len));
+    let mut best = String::new();
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let prefix = truncate_utf8_to_bytes(&slice.content, mid);
+        let cand_content = format!("{prefix}...");
+        probe.content = cand_content;
+        let len = serde_json::to_string(&probe).map_or(usize::MAX, |s| s.len());
+        if len <= max_item_bytes {
+            best = probe.content.clone();
+            lo = mid.saturating_add(1);
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    probe.content = best;
+    Some(probe)
+}
+
+fn budget_json_items<T: Serialize>(items: &[T], budget_bytes: usize) -> (Vec<Value>, usize) {
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        let Ok(val) = serde_json::to_value(item) else {
+            continue;
+        };
+        let item_len = serde_json::to_string(&val).map_or(usize::MAX, |s| s.len());
+        let sep = usize::from(!kept.is_empty());
+        if used.saturating_add(sep).saturating_add(item_len) > budget_bytes {
+            return (kept, items.len().saturating_sub(idx));
+        }
+        used = used.saturating_add(sep).saturating_add(item_len);
+        kept.push(val);
+    }
+    (kept, 0)
+}
+
+fn budget_json_slices(
+    slices: &[SliceEntry],
+    budget_bytes: usize,
+) -> (Vec<SliceEntry>, usize, bool) {
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    let mut content_truncated = false;
+    for (idx, slice) in slices.iter().enumerate() {
+        let item_len = serde_json::to_string(slice).map_or(usize::MAX, |s| s.len());
+        let sep = usize::from(!kept.is_empty());
+        if used.saturating_add(sep).saturating_add(item_len) <= budget_bytes {
+            used = used.saturating_add(sep).saturating_add(item_len);
+            kept.push(slice.clone());
+            continue;
+        }
+        if kept.is_empty() {
+            if let Some(clipped) = truncate_slice_entry_for_json(slice, budget_bytes) {
+                kept.push(clipped);
+                content_truncated = true;
+                return (kept, slices.len().saturating_sub(idx + 1), content_truncated);
+            }
+        }
+        return (kept, slices.len().saturating_sub(idx), content_truncated);
+    }
+    (kept, 0, content_truncated)
+}
+
+fn format_list_json_budgeted<T: Serialize>(
+    field: &str,
+    items: &[T],
+    extra_fields: Value,
+    fresh: &FreshnessSnapshot,
+    max_tokens: usize,
+) -> String {
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    let fresh_val = freshness_value_for_budget(fresh, max_bytes);
+    let max_meta_str = (max_bytes / 4).min(160);
+
+    let mut base = match extra_fields {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    let mut meta_clipped = false;
+    for key in ["query", "target"] {
+        if let Some(Value::String(s)) = base.get(key).cloned() {
+            let (clipped, did_clip) = clip_json_text_field(&s, max_meta_str);
+            if did_clip {
+                base.insert(key.to_owned(), Value::String(clipped));
+                meta_clipped = true;
+            }
+        }
+    }
+    base.insert(field.to_owned(), Value::Array(Vec::new()));
+    base.insert("truncated".to_owned(), Value::Bool(true));
+    base.insert("omitted".to_owned(), json!(items.len()));
+    base.insert("freshness".to_owned(), fresh_val);
+    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
+    let item_budget = max_bytes.saturating_sub(overhead);
+    let (kept, omitted) = budget_json_items(items, item_budget);
+
+    base.insert(field.to_owned(), Value::Array(kept));
+    base.insert(
+        "truncated".to_owned(),
+        Value::Bool(meta_clipped || omitted > 0),
+    );
+    base.insert("omitted".to_owned(), json!(omitted));
+    finalize_budgeted_json(base, max_tokens)
+}
+
+fn format_slices_json_budgeted(
+    slices: &[SliceEntry],
+    fresh: &FreshnessSnapshot,
+    max_tokens: usize,
+) -> String {
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    let fresh_val = freshness_value_for_budget(fresh, max_bytes);
+    let mut base = serde_json::Map::new();
+    base.insert("slices".to_owned(), Value::Array(Vec::new()));
+    base.insert("total".to_owned(), json!(slices.len()));
+    base.insert("truncated".to_owned(), Value::Bool(true));
+    base.insert("omitted".to_owned(), json!(slices.len()));
+    base.insert("freshness".to_owned(), fresh_val);
+    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
+    let slice_budget = max_bytes.saturating_sub(overhead);
+    let (kept, omitted, content_truncated) = budget_json_slices(slices, slice_budget);
+
+    base.insert(
+        "slices".to_owned(),
+        serde_json::to_value(kept).unwrap_or(Value::Array(Vec::new())),
+    );
+    base.insert(
+        "truncated".to_owned(),
+        Value::Bool(content_truncated || omitted > 0),
+    );
+    base.insert("omitted".to_owned(), json!(omitted));
+    finalize_budgeted_json(base, max_tokens)
+}
+
+fn format_impact_bundle_json_budgeted(
+    target: &str,
+    slices: &[SliceEntry],
+    hits: &[fcg_core::graph::ImpactHit],
+    hidden_tests: usize,
+    fresh: &FreshnessSnapshot,
+    max_tokens: usize,
+) -> String {
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    let fresh_val = freshness_value_for_budget(fresh, max_bytes);
+    let (target_fit, target_clipped) = clip_json_text_field(target, (max_bytes / 4).min(160));
+    let total_items = slices.len().saturating_add(hits.len());
+
+    let mut base = serde_json::Map::new();
+    base.insert("target".to_owned(), Value::String(target_fit));
+    base.insert("slices".to_owned(), Value::Array(Vec::new()));
+    base.insert("hits".to_owned(), Value::Array(Vec::new()));
+    base.insert("total".to_owned(), json!(hits.len()));
+    base.insert("hidden_tests".to_owned(), json!(hidden_tests));
+    base.insert("truncated".to_owned(), Value::Bool(true));
+    base.insert("omitted".to_owned(), json!(total_items));
+    base.insert("freshness".to_owned(), fresh_val);
+
+    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
+    let avail = max_bytes.saturating_sub(overhead);
+    let slice_budget = avail * 55 / 100;
+    let (kept_slices, omitted_slices, slice_clipped) = budget_json_slices(slices, slice_budget);
+    let slices_used = serde_json::to_string(&kept_slices).map_or(2, |s| s.len().saturating_sub(2));
+    let hits_budget = avail.saturating_sub(slices_used);
+    let (kept_hits, omitted_hits) = budget_json_items(hits, hits_budget);
+    let omitted = omitted_slices.saturating_add(omitted_hits);
+
+    base.insert(
+        "slices".to_owned(),
+        serde_json::to_value(kept_slices).unwrap_or(Value::Array(Vec::new())),
+    );
+    base.insert("hits".to_owned(), Value::Array(kept_hits));
+    base.insert(
+        "truncated".to_owned(),
+        Value::Bool(target_clipped || slice_clipped || omitted > 0),
+    );
+    base.insert("omitted".to_owned(), json!(omitted));
+    finalize_budgeted_json(base, max_tokens)
+}
+
+fn format_explore_json_budgeted(
+    result: &ExploreResult,
+    fresh: &FreshnessSnapshot,
+    max_tokens: usize,
+) -> String {
+    let max_bytes = max_bytes_for_tokens(max_tokens);
+    let fresh_val = freshness_value_for_budget(fresh, max_bytes);
+    let (query_fit, query_clipped) = clip_json_text_field(&result.query, (max_bytes / 4).min(160));
+    let total_items = result
+        .entries
+        .len()
+        .saturating_add(result.slices.len())
+        .saturating_add(result.related.len());
+
+    let mut base = serde_json::Map::new();
+    base.insert("query".to_owned(), Value::String(query_fit));
+    base.insert("entries".to_owned(), Value::Array(Vec::new()));
+    base.insert("slices".to_owned(), Value::Array(Vec::new()));
+    base.insert("related".to_owned(), Value::Array(Vec::new()));
+    base.insert("hidden_tests".to_owned(), json!(result.hidden_tests));
+    base.insert("truncated".to_owned(), Value::Bool(true));
+    base.insert("omitted".to_owned(), json!(total_items));
+    base.insert("freshness".to_owned(), fresh_val);
+
+    let overhead = serde_json::to_string(&Value::Object(base.clone())).map_or(0, |s| s.len());
+    let avail = max_bytes.saturating_sub(overhead);
+
+    let entry_budget = avail * 30 / 100;
+    let (kept_entries, omitted_entries) = budget_json_items(&result.entries, entry_budget);
+    let entries_used =
+        serde_json::to_string(&kept_entries).map_or(2, |s| s.len().saturating_sub(2));
+
+    let rem_after_entries = avail.saturating_sub(entries_used);
+    let slice_budget = if result.related.is_empty() {
+        rem_after_entries
+    } else {
+        rem_after_entries * 65 / 100
+    };
+    let (kept_slices, omitted_slices, slice_clipped) =
+        budget_json_slices(&result.slices, slice_budget);
+    let slices_used = serde_json::to_string(&kept_slices).map_or(2, |s| s.len().saturating_sub(2));
+
+    let rel_budget = rem_after_entries.saturating_sub(slices_used);
+    let (kept_related, omitted_related) = budget_json_items(&result.related, rel_budget);
+
+    let omitted = omitted_entries
+        .saturating_add(omitted_slices)
+        .saturating_add(omitted_related);
+
+    base.insert("entries".to_owned(), Value::Array(kept_entries));
+    base.insert(
+        "slices".to_owned(),
+        serde_json::to_value(kept_slices).unwrap_or(Value::Array(Vec::new())),
+    );
+    base.insert("related".to_owned(), Value::Array(kept_related));
+    base.insert(
+        "truncated".to_owned(),
+        Value::Bool(query_clipped || slice_clipped || omitted > 0),
+    );
+    base.insert("omitted".to_owned(), json!(omitted));
+    finalize_budgeted_json(base, max_tokens)
 }
 
 fn fnv1a_64_bytes(bytes: &[u8]) -> u64 {
@@ -652,6 +1408,24 @@ fn fnv1a_64_bytes(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_temp_repo(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fcg-mcp-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let src_dir = dir.join("src");
+        std::fs::create_dir_all(&src_dir).expect("create temp repo");
+        std::fs::write(
+            src_dir.join("lib.rs"),
+            "pub fn target_fn() -> i32 {\n    42\n}\n\npub fn caller_fn() -> i32 {\n    target_fn()\n}\n\npub fn validate_session_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n\npub fn authenticate_request(tok: &str) -> bool {\n    validate_session_token(tok)\n}\n",
+        )
+        .expect("write lib.rs");
+        dir
+    }
 
     #[test]
     fn slice_session_dedup_detects_unchanged_and_edited_spans() {
@@ -683,24 +1457,11 @@ mod tests {
 
     #[test]
     fn impact_bundle_returns_definition_and_callers_with_session_dedup() {
-        let dir = std::env::temp_dir().join(format!(
-            "fcg-mcp-bundle-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        let src_dir = dir.join("src");
-        std::fs::create_dir_all(&src_dir).expect("create temp repo");
-        std::fs::write(
-            src_dir.join("lib.rs"),
-            "pub fn target_fn() -> i32 {\n    42\n}\n\npub fn caller_fn() -> i32 {\n    target_fn()\n}\n",
-        )
-        .expect("write lib.rs");
-
+        let dir = make_temp_repo("bundle");
         let engine = Engine::open(&dir).expect("open engine");
         engine.sync().expect("sync repo");
 
+        let freshness = FreshnessState::default();
         let mut cache = SliceSessionCache::new();
         let req = json!({
             "jsonrpc": "2.0",
@@ -716,7 +1477,7 @@ mod tests {
             }
         });
 
-        let resp1 = handle_request(&engine, &mut cache, &req).expect("first response");
+        let resp1 = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp1");
         let text1 = resp1["result"]["content"][0]["text"]
             .as_str()
             .expect("text1");
@@ -724,7 +1485,7 @@ mod tests {
         assert!(text1.contains("# fcg_impact"), "text1={text1}");
         assert!(text1.contains("caller_fn"), "text1={text1}");
 
-        let resp2 = handle_request(&engine, &mut cache, &req).expect("second response");
+        let resp2 = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp2");
         let text2 = resp2["result"]["content"][0]["text"]
             .as_str()
             .expect("text2");
@@ -733,6 +1494,216 @@ mod tests {
             "text2={text2}"
         );
         assert!(text2.contains("caller_fn"), "text2={text2}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn freshness_banner_warns_on_pending_files_and_clears_after_sync() {
+        let dir = make_temp_repo("freshness");
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        assert!(freshness.banner().is_none());
+
+        freshness.record_pending(&["src/auth.ts".to_owned(), "src/session.ts".to_owned()]);
+        let banner = freshness.banner().expect("banner expected");
+        assert!(banner.contains("2 pending file(s)"), "banner={banner}");
+        assert!(banner.contains("src/auth.ts"), "banner={banner}");
+        assert!(banner.contains("src/session.ts"), "banner={banner}");
+
+        let mut cache = SliceSessionCache::new();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_find",
+                "arguments": { "query": "target_fn" }
+            }
+        });
+        let resp = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp");
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text.starts_with("⚠️ Index freshness:"), "text={text}");
+
+        let seq = freshness.mark_sync_started();
+        freshness.mark_sync_succeeded(seq, 12);
+        assert!(freshness.banner().is_none());
+        assert_eq!(freshness.snapshot().generation, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explore_handles_natural_language_queries_with_dedup_and_explore_only_mode() {
+        let dir = make_temp_repo("explore");
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        let mut cache = SliceSessionCache::new();
+
+        // explore_only=true exposes only 1 tool (`fcg_explore`)
+        let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let list_resp =
+            handle_request(&engine, &freshness, true, &mut cache, &list_req).expect("list");
+        let tools = list_resp["result"]["tools"].as_array().expect("tools");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "fcg_explore");
+
+        // Natural-language question finds session token validation + caller in one call
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_explore",
+                "arguments": {
+                    "query": "how does session token validation work?"
+                }
+            }
+        });
+        let resp1 = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp1");
+        let text1 = resp1["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text1");
+        assert!(text1.contains("# fcg_explore"), "text1={text1}");
+        assert!(
+            text1.contains("validate_session_token"),
+            "text1={text1}"
+        );
+        assert!(text1.contains("authenticate_request"), "text1={text1}");
+
+        // Second identical call deduplicates already-shown code spans
+        let resp2 = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp2");
+        let text2 = resp2["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text2");
+        assert!(
+            text2.contains("unchanged; already shown earlier in session"),
+            "text2={text2}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_strictly_enforces_token_budget_on_long_single_line_and_banner() {
+        let dir = make_temp_repo("longline");
+        let long_line = format!("export const BIG_PAYLOAD = \"{}\";\n", "x".repeat(8_000));
+        std::fs::write(dir.join("src/minified.js"), &long_line).expect("write minified.js");
+
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        freshness.record_pending(&["src/minified.js".to_owned()]);
+        let mut cache = SliceSessionCache::new();
+
+        // 1. Text mode with freshness banner + 8KB single-line file under 128-token budget
+        let slice_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_slice",
+                "arguments": {
+                    "spans": ["src/minified.js:1"],
+                    "maxTokens": 128
+                }
+            }
+        });
+        let resp =
+            handle_request(&engine, &freshness, false, &mut cache, &slice_req).expect("slice resp");
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(
+            estimate_tokens(text) <= 128,
+            "expected <= 128 tokens, got {} tokens:\n{text}",
+            estimate_tokens(text)
+        );
+        assert!(text.starts_with("⚠️ Index freshness:"), "expected banner");
+
+        // 2. JSON mode with 8KB single-line file under 128-token budget: valid JSON, includes freshness, <= 128 tokens
+        let json_slice_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_slice",
+                "arguments": {
+                    "spans": ["src/minified.js:1"],
+                    "maxTokens": 128,
+                    "json": true
+                }
+            }
+        });
+        let jresp = handle_request(&engine, &freshness, false, &mut cache, &json_slice_req)
+            .expect("json slice resp");
+        let jtext = jresp["result"]["content"][0]["text"].as_str().expect("jtext");
+        assert!(
+            estimate_tokens(jtext) <= 128,
+            "expected JSON <= 128 tokens, got {} tokens: {jtext}",
+            estimate_tokens(jtext)
+        );
+        let parsed: Value = serde_json::from_str(jtext).expect("valid JSON");
+        assert_eq!(parsed["truncated"], Value::Bool(true));
+        assert_eq!(parsed["freshness"]["state"], "syncing");
+        assert_eq!(parsed["freshness"]["pending_count"], 1);
+
+        // 3. fcg_find / fcg_explore JSON responses also carry structured freshness and obey maxTokens
+        for (tool, args) in [
+            ("fcg_find", json!({ "query": "target_fn", "maxTokens": 128, "json": true })),
+            ("fcg_explore", json!({ "query": "validate_session_token", "maxTokens": 256, "json": true })),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            });
+            let r = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp");
+            let t = r["result"]["content"][0]["text"].as_str().expect("text");
+            let budget = args["maxTokens"].as_u64().unwrap() as usize;
+            assert!(
+                estimate_tokens(t) <= budget,
+                "{tool} JSON exceeded {budget} tokens (got {}): {t}",
+                estimate_tokens(t)
+            );
+            let v: Value = serde_json::from_str(t).expect("valid JSON");
+            assert_eq!(v["freshness"]["state"], "syncing");
+            assert_eq!(v["freshness"]["pending_count"], 1);
+            assert!(v.get("truncated").is_some());
+            assert!(v.get("omitted").is_some());
+        }
+
+        // 4. Tight 64-token budget and 128-token long-query budget in fcg_explore / fcg_find JSON mode
+        let long_query = format!("validate_session_token {}", "context ".repeat(120));
+        for (tool, args) in [
+            ("fcg_explore", json!({ "query": "validate_session_token", "maxTokens": 64, "json": true })),
+            ("fcg_explore", json!({ "query": long_query, "maxTokens": 128, "json": true })),
+            ("fcg_find", json!({ "query": long_query, "maxTokens": 64, "json": true })),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            });
+            let r = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp");
+            let t = r["result"]["content"][0]["text"].as_str().expect("text");
+            let budget = args["maxTokens"].as_u64().unwrap() as usize;
+            assert!(
+                estimate_tokens(t) <= budget,
+                "{tool} JSON exceeded {budget} tokens (got {} tokens, {} bytes): {t}",
+                estimate_tokens(t),
+                t.len()
+            );
+            let v: Value = serde_json::from_str(t).expect("valid JSON");
+            assert_eq!(v["freshness"]["state"], "syncing");
+            assert_eq!(v["freshness"]["pending_count"], 1);
+            assert_eq!(v["truncated"], Value::Bool(true));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
