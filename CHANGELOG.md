@@ -11,6 +11,7 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 ### Fixed & Refactored
 - **Repo root safety guard**: `detect_repo_root` now refuses to fall back to the user's home directory or filesystem root (`validate_fallback_root`).
 - **Deduplication**: Consolidated duplicated helpers across `fcg-mcp`, `fcg-cli`, and `fcg-core` (`cas`, `bm25`, `trigram`, `graph`, `resolve`, `walker`, `extract`, `lib`), reducing cloned tokens from `5,290` to `2,072` (`0` in `fcg-cli` and `fcg-mcp`) and `0` anti-slop findings.
+- **Release docs, metadata & CI pin**: Updated README and benchmark chart to the live 6-tool / 959-token MCP schema, documented `fcg_explore`/`trace`/`affected`, navigation/event/middleware bridges, and `--explore-only`; bumped VS Code extension metadata to `0.3.1`, aligned sibling crate dependency versions to `0.3.1`, and corrected the `Swatinem/rust-cache` workflow pin to its commit SHA.
 
 ## [0.3.0] - 2026-12-15
 

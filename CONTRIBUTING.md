@@ -27,6 +27,19 @@ cargo test --workspace --locked
 cargo build --release
 ```
 
+## Releasing
+
+1. Bump the workspace version in `Cargo.toml`, the sibling `fcg-core`/`fcg-mcp` dependency versions in `crates/fcg-cli/Cargo.toml` and `crates/fcg-mcp/Cargo.toml`, and `editors/vscode/package.json` + `package-lock.json`. Update `CHANGELOG.md`.
+2. Run the full local verification above, push `main`, and wait for CI.
+3. Tag the release commit and push the tag (`git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`) so `release.yml` builds all platform archives and `SHA256SUMS.txt`.
+4. Publish crates in dependency order:
+   ```bash
+   cargo publish -p fcg-core --locked
+   cargo publish -p fcg-mcp --locked
+   cargo publish -p fcg-cli --locked
+   ```
+5. Update `TechDev009/homebrew-tap/Formula/fcg.rb` with the new version, archive URLs, and SHA-256 checksums from `SHA256SUMS.txt`.
+
 ## Workspace Layout
 
 - `crates/fcg-core`: Lock-free CAS storage, git worktree isolation, `.fcg.toml` rules, Tree-sitter + structured + generic extractors, CSR graph builder, Roaring trigram index, and token-budgeted formatters.

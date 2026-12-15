@@ -60,5 +60,6 @@ default_find_tokens = 600
 default_outline_tokens = 800
 default_impact_tokens = 1000
 default_slice_tokens = 1200
+default_explore_tokens = 650
 # Exclude TESTED_BY edges and test-only callers from fcg_impact unless explicitly requested.
 include_tests_by_default = false

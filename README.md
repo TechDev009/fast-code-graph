@@ -79,7 +79,7 @@ fcg update --check                          # Check for newer releases
 ## Benchmarks
 
 <p align="center">
-  <img src="docs/assets/benchmark-charts.svg" alt="fcg Benchmark Charts: 96.1% fewer tokens, 12x smaller disk, 10.6x leaner MCP schema" width="100%" />
+  <img src="docs/assets/benchmark-charts.svg" alt="fcg Benchmark Charts: 96.1% fewer tokens, 12x smaller disk, 7.6x leaner MCP schema" width="100%" />
 </p>
 
 ### 1. Head-to-Head vs. 6 Code-Graph MCP Competitors
@@ -88,7 +88,7 @@ Measured on a real **4,690-file** polyglot TypeScript/Rust/TOML/JSON/Markdown/YA
 
 | Tool | Cold Index | Warm Sync | Disk Size | MCP Init | Tools / Schema Tok | Find | Callers / Impact | Slice (`withToolMeta`) | Non-Code (`.toml/.json/.md/.yml`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **`fcg`** | 2,165.8 ms | **127.9 ms** | **59.9 MB** | **3.52 ms** | **5 / 685 tok** | 4.52 ms / 96 tok | **0.13 ms** / 401 tok | **0.61 ms / 315 tok** | **4/4** |
+| **`fcg`** | 2,165.8 ms | **127.9 ms** | **59.9 MB** | **3.52 ms** | **6 / 959 tok** | 4.52 ms / 96 tok | **0.13 ms** / 401 tok | **0.61 ms / 315 tok** | **4/4** |
 | **`leangraph`** | 1,239.3 ms | 346.3 ms | 49.6 MB | 6.54 ms | 2 / 285 tok | 0.24 ms / 920 tok | 0.06 ms / 275 tok | 0.06 ms / 275 tok | 0/4 |
 | **`narsil-mcp`** | 3,250.9 ms | 10.7 ms | 21.3 MB | 10.66 ms | 65 / 7,282 tok | — | 0.21 ms / 105 tok | — | 1/4 |
 | **`code-review-graph`** | *(pre-built)* | 3,922.0 ms | 721.9 MB | 1,982.2 ms | 30 / 7,179 tok | 9.21 ms / 207 tok | 7.73 ms / 85 tok | Timeout (>30 s) | 0/4 |
@@ -135,6 +135,10 @@ Comparing baseline `git grep` + full-file reads (up to 8 files) against `fcg` (`
 
 ## See It In Action
 
+### Launch Demo
+
+[Watch the 85-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
+
 ### 1. Surgical 3-Step Agent Loop (`812 tok` total vs. `2,569+ tok` per file read)
 
 ```bash
@@ -180,7 +184,7 @@ fcg ui . --target withToolMeta --hops 2 --open  # Focused 2-hop blast radius
 | **🔀** | **Lock-Free Multi-Worktree CAS** | Every `git worktree` gets isolated index files while sharing one sharded `blake3` Content-Addressed Store under `<git-common-dir>/fcg/`. Run 5 agents on 5 branches simultaneously with zero lock contention. |
 | **🎯** | **Static Type-Aware Dispatch (Zero LSP)** | Tracks scoped parameter, variable, `new`, `this`, and `self` types plus `implements`/`extends`/`impl Trait` hierarchies to resolve `svc.process()` to the right class method without spinning up a language server. |
 | **🌐** | **Cross-Boundary Polyglot Bridges** | Links frontend `fetch`/RPC/event calls directly to backend route handlers across Tauri, Next.js, Nifra, Express/Fastify/Hono, NestJS, GraphQL, tRPC, gRPC, Axum/Actix, FastAPI/Flask/Django, Go, Spring Boot, Laravel, and Rails. |
-| **🪶** | **5-Tool / 685-tok MCP + Session Dedup** | Avoids 30–65-tool schema bloat. `fcg_slice` resolves bare `SymbolName` or `path#Symbol` directly and replaces unchanged repeated spans within the same MCP session with a 1-line stub. |
+| **🪶** | **6-Tool / 959-tok MCP + Session Dedup** | Avoids 30–65-tool schema bloat. `fcg_explore` answers natural-language and symbol queries in one call, while `fcg_slice` resolves bare `SymbolName` or `path#Symbol` directly and replaces unchanged repeated spans within the same MCP session with a 1-line stub. |
 | **🔒** | **Hardened Local-Only Security** | Zero telemetry, zero network calls, read-only MCP annotations, FD-level TOCTOU path confinement blocking symlink/traversal escapes and `.gitignore`/`.env` secret reads, bounded 4 MiB JSON-RPC frames, and strict `git:<ref>` validation. |
 
 ---
@@ -215,10 +219,12 @@ Prefer a native editor integration? [`editors/vscode/`](editors/vscode/) ships a
 ## Languages & Cross-Boundary Bridges
 
 - **Full Tree-sitter AST (14):** TypeScript, TSX, JavaScript/JSX, Rust, Python, Go, Java, C, C++, C#, Ruby, PHP, Bash, plus Svelte & Vue SFC `<script>` blocks.
-- **Structured Config & Docs (4):** Markdown (headings), JSON, TOML, YAML (top-level keys).
+- **Structured Config & Docs (4):** Markdown (headings), JSON, TOML, YAML (nested dotted keys).
 - **Universal Trigram + BM25 Coverage:** Swift, Kotlin, Dart, Zig, Scala, Elixir, SQL, Solidity, Terraform/HCL, Protobuf, GraphQL, Nix, and **100% of other non-binary tracked files**.
 - **Automatic Cross-Boundary Call Edges:**
-  - **Tauri:** `invoke("cmd")`, `tauri-specta` (`commands.cmd(...)`), and `emit`/`listen` <-> `#[tauri::command]`
+  - **Tauri:** `invoke("cmd")`, `tauri-specta` (`commands.cmd(...)`), custom `invoke()` wrappers, and `emit`/`listen` <-> `#[tauri::command]`
+  - **Frontend Navigation:** Next.js App/Pages Router, Expo Router, React Router, Vue/Nuxt, and SvelteKit pages <-> `<Link href/to>`, `<a href>`, `<router-link>`, `router.push/replace/navigate`, and `redirect()` via `nav:<path>`
+  - **Events & Middleware:** JS/TS EventEmitter (`on`/`emit`) and `CustomEvent` (`addEventListener`/`dispatchEvent`) via `event:<name>`, plus Express `app.use`/`router.use` and Next.js `middleware`/`proxy` matcher chains attached to matching routes
   - **Next.js App Router:** `fetch("/api/...")` <-> `app/api/**/route.{ts,js}` (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`)
   - **Nifra:** `server().get("/users/:id", ...)` <-> `api.users({ id }).get()`, `defineAgentCapability({ name, execute })`, and `live("key")` <-> `publish("key")`
   - **Node / TS HTTP:** Express, Fastify, Hono, and **NestJS** (`@Controller` + `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`/`@All`)
@@ -231,15 +237,18 @@ Prefer a native editor integration? [`editors/vscode/`](editors/vscode/) ships a
 ## CLI & MCP Reference
 
 <details>
-<summary><strong>5-Tool MCP Reference (685 tok total · read-only hints · hard token budgets)</strong></summary>
+<summary><strong>6-Tool MCP Reference (959 tok total · read-only hints · hard token budgets)</strong></summary>
 
 | Tool | Purpose | Key Parameters | Default Budget |
 | :--- | :--- | :--- | ---: |
+| `fcg_explore` | Single-call code exploration: ranked entry points, session-deduped source slices, and related callers/callees for natural-language or symbol queries | `query`, `pathPrefix`, `maxEntries` (1–8), `hops` (1–3), `includeTests`, `maxTokens`, `json` | 650 tok |
 | `fcg_find` | Hybrid O(log N) symbol + BM25 + trigram full-text search across all indexed files | `query`, `kind` (`all\|symbol\|file\|text`), `pathPrefix`, `maxTokens`, `json` | 1,200 tok |
 | `fcg_outline` | Compact file skeletons (signatures & line ranges, no bodies) for 1–10 files | `paths`, `depth` (`1\|2`), `maxTokens`, `json` | 1,500 tok |
 | `fcg_impact` | Ranked blast radius (callers/callees/importers) for symbol, file, or `git:<ref>`; optional single-call Context Bundle | `target`, `direction` (`callers\|callees\|both`), `hops` (1–4), `includeTests`, `bundle`, `maxTokens`, `json` | 1,200 tok |
 | `fcg_slice` | Exact line-span reader (`path:start-end`, `path:line`, `path#Symbol`, or `Symbol`) with session dedup | `spans` (1–8), `contextLines` (0–10), `maxTokens`, `json` | 1,600 tok |
-| `fcg_status` | Worktree ID, shared CAS path, indexed file count, and per-index disk usage | `json` | — |
+| `fcg_status` | Worktree ID, shared CAS path, indexed file count, freshness state, and per-index disk usage | `json` | — |
+
+`fcg mcp --explore-only` exposes only `fcg_explore` (1 tool) for minimal single-tool agent setups.
 
 </details>
 
@@ -255,12 +264,15 @@ fcg update [--check] [--method auto|brew|cargo]  # Check for or install `fcg` up
 fcg status [PATH]                                # Worktree ID, CAS path, indexed file count, disk MB
 fcg clean [PATH] [--all-cas]                     # Remove worktree index files (and optionally shared CAS)
 fcg doctor [PATH]                                # Diagnose repo root, index health, config, and 14 AI agents
+fcg explore <QUERY> --path [PATH]                # Single-call exploration: entry points, slices, and related graph
 fcg find <QUERY> --path [PATH]                   # Hybrid symbol + filename + trigram/BM25 search
 fcg outline <FILE...> --repo [PATH]              # Compact signatures + line ranges (no bodies)
 fcg impact <TARGET> --path [PATH] [--bundle]     # Ranked callers/callees (+ optional definition body) for symbol, file, or git:HEAD
+fcg trace <FROM> <TO> --path [PATH]              # Shortest and alternative cross-file/cross-bridge execution paths
+fcg affected (<git:ref> | <PATHS...>) [--stdin]  # Direct and transitive affected test files (up to 16 hops)
 fcg slice <SPAN...> --repo [PATH]                # Exact line/symbol reader (FD-confined to indexed repo)
 fcg bench [PATH] --symbol <NAME>                 # Reproducible latency, disk, and token benchmark
-fcg mcp [PATH]                                   # Start pure-Rust MCP stdio server (+ live watcher)
+fcg mcp [PATH] [--explore-only]                  # Start pure-Rust MCP stdio server (+ live watcher)
 fcg install [TARGETS...] [--all] [--list] [--no-rules]  # Configure MCP, auto-allow & steering rules for 14 agents
 fcg uninstall [TARGETS...] [--all]               # Cleanly remove MCP config, auto-allow & steering rules
 ```
@@ -318,8 +330,8 @@ flowchart TB
     W2 -- "blake3 hash lookup / store" --> CAS
 
     Watch["Debounced OS File Watcher (notify)<br/>+ Non-Blocking Cold Background Sync"] -. "live sync" .-> W1
-    W1 -- "zero-copy mmap (FCGCSR03 / FCGTRIG2 / FCGBM251)" --> MCP1["fcg mcp (5 tools · 685 tok)"]
-    W2 -- "zero-copy mmap (FCGCSR03 / FCGTRIG2 / FCGBM251)" --> MCP2["fcg mcp (5 tools · 685 tok)"]
+    W1 -- "zero-copy mmap (FCGCSR03 / FCGTRIG2 / FCGBM251)" --> MCP1["fcg mcp (6 tools · 959 tok)"]
+    W2 -- "zero-copy mmap (FCGCSR03 / FCGTRIG2 / FCGBM251)" --> MCP2["fcg mcp (6 tools · 959 tok)"]
 ```
 
 </details>

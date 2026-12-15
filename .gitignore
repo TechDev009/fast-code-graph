@@ -6,3 +6,7 @@ node_modules/
 editors/vscode/out/
 __pycache__/
 *.pyc
+.cursor/
+.serena/
+.mcp.json
+opencode.json
