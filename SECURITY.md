@@ -1,8 +1,23 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Supported |
+| ------- | --------- |
+| `0.3.x` | Yes       |
+| `< 0.3` | No        |
+
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately using GitHub Security Advisories (`Security` -> `Advisories` -> `Report a vulnerability`) rather than opening a public issue. Include reproduction steps, affected version, and impact.
+Please report security vulnerabilities privately using [GitHub Security Advisories](https://github.com/TechDev009/fast-code-graph/security/advisories/new) rather than opening a public issue. Include reproduction steps, affected version, and impact.
+
+You can also review published advisories at <https://github.com/TechDev009/fast-code-graph/security/advisories>.
+
+### Disclosure Policy
+
+- We acknowledge new vulnerability reports within 72 hours.
+- We aim to provide an initial assessment and remediation plan within 7 days.
+- Please allow time for a fix and coordinated release before public disclosure.
 
 ## Security Model
 

@@ -1159,12 +1159,12 @@ export function loadPricing() {
     );
 
     // React Router `<Route path="/billing" element={<BillingPage />} />` <- `<NavLink to="/billing">`
-    let (billing_callers, _) = engine
+    let (route_callers, _) = engine
         .impact("BillingPage", ImpactDirection::Callers, 2, false)
         .expect("billing callers");
     assert!(
-        billing_callers.iter().any(|h| h.symbol == "Navbar"),
-        "expected Navbar caller for BillingPage via <NavLink to=\"/billing\">, got: {billing_callers:?}"
+        route_callers.iter().any(|h| h.symbol == "Navbar"),
+        "expected Navbar caller for BillingPage via <NavLink to=\"/billing\">, got: {route_callers:?}"
     );
 
     // Route config object `{ path: "/reports", component: ReportsView }` <- `navigate("/reports")`
@@ -1580,20 +1580,20 @@ export async function fetchGpuCrossFile() {
     engine.sync().expect("sync");
 
     // 1a. EventEmitter `bus.emit("order:paid")` -> `event:order:paid` -> `notifyBilling`
-    let (billing_callers, _) = engine
+    let (notify_callers, _) = engine
         .impact("notifyBilling", ImpactDirection::Callers, 2, false)
         .expect("event emitter callers");
     assert!(
-        billing_callers
+        notify_callers
             .iter()
             .any(|h| h.symbol == "event:order:paid"),
-        "expected event:order:paid route caller for notifyBilling, got: {billing_callers:?}"
+        "expected event:order:paid route caller for notifyBilling, got: {notify_callers:?}"
     );
     assert!(
-        billing_callers
+        notify_callers
             .iter()
             .any(|h| h.symbol == "completeCheckout"),
-        "expected completeCheckout emitter in notifyBilling callers, got: {billing_callers:?}"
+        "expected completeCheckout emitter in notifyBilling callers, got: {notify_callers:?}"
     );
 
     // 1b. CustomEvent `dispatchEvent(new CustomEvent("cart:updated"))` -> `event:cart:updated` -> `refreshCart`
