@@ -185,7 +185,7 @@ Comparing baseline `git grep` + full-file reads (up to 8 files) against `fcg` (`
 
 ### Launch Demo
 
-[Watch the 28-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
+[Watch the 39-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
 
 ### 1. Surgical 3-Step Agent Loop (`812 tok` total vs. `2,569+ tok` per file read)
 
