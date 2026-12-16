@@ -821,7 +821,8 @@ fn handle_tool_call(
                     .and_then(Value::as_u64)
                     .unwrap_or(2),
             )
-            .unwrap_or(2);
+            .unwrap_or(2)
+            .min(10);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_slice_tokens);
             let slices = engine
                 .slice(&spans, context_lines)

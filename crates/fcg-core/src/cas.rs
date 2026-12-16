@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::ir::ParsedFile;
 use crate::FcgError;
 
-const BLOB_MAGIC: &[u8; 8] = b"FCGBLB02";
-const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF02";
+const BLOB_MAGIC: &[u8; 8] = b"FCGBLB03";
+const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF04";
 const MAX_INDEX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub type CachedBlob = (ParsedFile, Vec<u32>);
@@ -82,7 +82,7 @@ impl CasStore {
     }
 
     pub fn contains(&self, hash: &[u8; 32]) -> bool {
-        self.blob_path(hash).is_file()
+        has_magic(&self.blob_path(hash), BLOB_MAGIC)
     }
 
     pub fn put_blobs(&self, blobs: &[NewCasBlob]) -> Result<(), FcgError> {
@@ -93,7 +93,7 @@ impl CasStore {
             .par_iter()
             .try_for_each(|blob| -> Result<(), FcgError> {
                 let final_path = self.blob_path(&blob.hash);
-                if final_path.is_file() {
+                if has_magic(&final_path, BLOB_MAGIC) {
                     return Ok(());
                 }
                 if let Some(parent) = final_path.parent() {
@@ -199,6 +199,10 @@ impl WorktreeManifest {
         })
     }
 
+    pub(crate) fn is_current(&self) -> bool {
+        has_magic(&self.path, MANIFEST_MAGIC)
+    }
+
     pub fn load(&self) -> Result<ManifestData, FcgError> {
         if !self.path.is_file() {
             return Ok(ManifestData::default());
@@ -285,14 +289,8 @@ pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), FcgErr
 }
 
 fn open_checked_regular_file(path: &Path) -> Result<(File, u64), FcgError> {
-    let file = File::open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(FcgError::CorruptIndex(
-            "index path is not a regular file".into(),
-        ));
-    }
-    let len = meta.len();
+    let file = crate::open_regular_file(path)?;
+    let len = file.metadata()?.len();
     if len > MAX_INDEX_FILE_BYTES {
         return Err(FcgError::CorruptIndex(format!(
             "index file exceeds safety cap ({len} bytes)"
@@ -362,6 +360,14 @@ pub(crate) fn fnv1a_64_lower(s: &str) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+fn has_magic(path: &Path, magic: &[u8; 8]) -> bool {
+    let Ok(mut file) = crate::open_regular_file(path) else {
+        return false;
+    };
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).is_ok() && &header == magic
 }
 
 fn hex_encode(bytes: &[u8; 32]) -> String {

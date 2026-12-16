@@ -29,6 +29,8 @@ pub enum Lang {
     Php = 18,
     Bash = 19,
     GenericCode = 20,
+    Kotlin = 21,
+    Swift = 22,
 }
 
 impl Lang {
@@ -55,6 +57,8 @@ impl Lang {
             18 => Self::Php,
             19 => Self::Bash,
             20 => Self::GenericCode,
+            21 => Self::Kotlin,
+            22 => Self::Swift,
             _ => return None,
         })
     }
@@ -97,6 +101,10 @@ impl Lang {
             Self::Php
         } else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") {
             Self::Bash
+        } else if lower.ends_with(".kt") || lower.ends_with(".kts") {
+            Self::Kotlin
+        } else if lower.ends_with(".swift") {
+            Self::Swift
         } else if lower.ends_with(".svelte") {
             Self::Svelte
         } else if lower.ends_with(".vue") {
@@ -135,6 +143,10 @@ impl Lang {
             || file_name.ends_with("_test.cpp")
             || file_name.ends_with("test.java")
             || file_name.ends_with("tests.java")
+            || file_name.ends_with("test.kt")
+            || file_name.ends_with("tests.kt")
+            || file_name.ends_with("test.swift")
+            || file_name.ends_with("tests.swift")
             || file_name.ends_with("test.cs")
             || file_name.ends_with("tests.cs")
             || file_name.ends_with("test.php")
@@ -149,9 +161,9 @@ impl Lang {
 
 fn is_generic_code_ext(lower: &str) -> bool {
     const EXTS: &[&str] = &[
-        ".swift", ".kt", ".kts", ".dart", ".zig", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl",
-        ".pm", ".r", ".sql", ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf",
-        ".hcl", ".proto", ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
+        ".dart", ".zig", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl", ".pm", ".r", ".sql",
+        ".prisma", ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf", ".hcl",
+        ".proto", ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
     ];
     EXTS.iter().any(|ext| lower.ends_with(ext))
 }

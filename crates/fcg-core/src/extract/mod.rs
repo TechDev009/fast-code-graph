@@ -1,6 +1,7 @@
 pub mod generic;
 pub mod polyglot;
 pub mod rust;
+pub mod schemas_infra;
 pub mod structured;
 pub mod ts_js;
 pub mod web_sfc;
@@ -90,12 +91,43 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         | Lang::CSharp
         | Lang::Ruby
         | Lang::Php
-        | Lang::Bash => polyglot::extract_polyglot(lang, bytes),
-        Lang::Markdown | Lang::Json | Lang::Toml | Lang::Yaml => {
-            structured::extract_structured(lang, bytes)
+        | Lang::Bash
+        | Lang::Kotlin
+        | Lang::Swift => polyglot::extract_polyglot(lang, bytes),
+        Lang::Markdown | Lang::Json | Lang::Toml => structured::extract_structured(lang, bytes),
+        Lang::Yaml => {
+            let mut pf = structured::extract_structured(lang, bytes);
+            if schemas_infra::is_github_workflow_path(rel_path) {
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    schemas_infra::enrich_github_actions(text, &mut pf);
+                }
+            }
+            pf
         }
-        Lang::GenericCode => generic::extract_generic_code(bytes),
-        Lang::Text => ParsedFile::empty(lang, bytes),
+        Lang::GenericCode => {
+            if schemas_infra::is_sql_path(rel_path) {
+                schemas_infra::extract_sql(bytes)
+            } else if schemas_infra::is_prisma_path(rel_path) {
+                schemas_infra::extract_prisma(bytes)
+            } else if schemas_infra::is_proto_path(rel_path) {
+                schemas_infra::extract_proto(bytes)
+            } else if schemas_infra::is_graphql_path(rel_path) {
+                schemas_infra::extract_graphql(bytes)
+            } else if schemas_infra::is_terraform_path(rel_path) {
+                schemas_infra::extract_terraform(bytes)
+            } else {
+                generic::extract_generic_code(bytes)
+            }
+        }
+        Lang::Text => {
+            if structured::is_stylesheet_path(rel_path) {
+                structured::extract_stylesheet(rel_path, bytes)
+            } else if schemas_infra::is_dockerfile_path(rel_path) {
+                schemas_infra::extract_dockerfile(bytes)
+            } else {
+                ParsedFile::empty(lang, bytes)
+            }
+        }
     }
 }
 

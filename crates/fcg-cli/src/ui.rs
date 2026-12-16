@@ -45,6 +45,9 @@ pub fn run_ui(
 
 fn open_in_browser(path: &Path) {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !target.is_file() {
+        return;
+    }
 
     #[cfg(target_os = "macos")]
     let _ = Command::new("open").arg("--").arg(&target).spawn();
@@ -87,9 +90,16 @@ fn render_html(
         .replace('"', "&quot;")
         .replace('\'', "&#39;");
 
-    let html = HTML_TEMPLATE
-        .replace("__TITLE__", &title_safe)
-        .replace("__GRAPH_JSON__", &json_safe);
+    // Split on `__GRAPH_JSON__` first so neither `__GRAPH_JSON__` in title nor `__TITLE__` in JSON
+    // can ever trigger cross-placeholder substitution.
+    let (head, tail) = HTML_TEMPLATE.split_once("__GRAPH_JSON__").ok_or_else(|| {
+        FcgError::InvalidInput("missing graph placeholder in HTML template".into())
+    })?;
+    let mut html =
+        String::with_capacity(HTML_TEMPLATE.len() + json_safe.len() + title_safe.len() * 2);
+    html.push_str(&head.replace("__TITLE__", &title_safe));
+    html.push_str(&json_safe);
+    html.push_str(&tail.replace("__TITLE__", &title_safe));
     Ok(html)
 }
 
@@ -449,3 +459,27 @@ requestAnimationFrame(step);
 </body>
 </html>
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_html_blocks_cross_placeholder_injection() {
+        let export = GraphExport {
+            total_files: 1,
+            total_symbols: 1,
+            total_edges: 0,
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+        let html = render_html(
+            Path::new("/tmp/demo"),
+            Some("__GRAPH_JSON__<script>"),
+            &export,
+        )
+        .expect("render html");
+        assert!(html.contains("<title>fcg graph — __GRAPH_JSON__&lt;script&gt; (demo)</title>"));
+        assert!(html.contains("const GRAPH = {\"total_files\":1"));
+    }
+}

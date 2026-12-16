@@ -123,6 +123,9 @@ pub fn read_git_head(paths: &StoragePaths) -> Option<String> {
     let trimmed = head_raw.trim();
     if let Some(ref_path) = trimmed.strip_prefix("ref:") {
         let ref_rel = ref_path.trim();
+        if !is_safe_git_ref_path(ref_rel) {
+            return Some(trimmed.to_owned());
+        }
         // Check loose ref in git_dir first, then common_dir/.. (the real `.git` dir).
         if let Ok(hash) = fs::read_to_string(git_dir.join(ref_rel)) {
             return Some(format!("{ref_rel}:{}", hash.trim()));
@@ -135,6 +138,23 @@ pub fn read_git_head(paths: &StoragePaths) -> Option<String> {
         return Some(trimmed.to_owned());
     }
     Some(trimmed.to_owned())
+}
+
+fn is_safe_git_ref_path(ref_rel: &str) -> bool {
+    if !ref_rel.starts_with("refs/")
+        || ref_rel.len() > 256
+        || ref_rel.contains('\0')
+        || ref_rel.contains('\\')
+        || ref_rel.contains("..")
+    {
+        return false;
+    }
+    let p = Path::new(ref_rel);
+    if p.is_absolute() {
+        return false;
+    }
+    p.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 fn compute_worktree_id(canonical_root: &Path) -> String {
@@ -230,5 +250,16 @@ mod tests {
         assert!(
             validate_fallback_root(Path::new("/Users/example/project"), Some(fake_home)).is_ok()
         );
+    }
+
+    #[test]
+    fn rejects_unsafe_git_head_ref_paths() {
+        assert!(is_safe_git_ref_path("refs/heads/main"));
+        assert!(is_safe_git_ref_path("refs/heads/feat/security-pass"));
+        assert!(!is_safe_git_ref_path("../../../../etc/passwd"));
+        assert!(!is_safe_git_ref_path("refs/heads/../../etc/passwd"));
+        assert!(!is_safe_git_ref_path("/etc/passwd"));
+        assert!(!is_safe_git_ref_path("refs\\heads\\main"));
+        assert!(!is_safe_git_ref_path("HEAD"));
     }
 }

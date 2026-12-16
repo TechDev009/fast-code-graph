@@ -39,6 +39,9 @@ const STARTER_FCGIGNORE: &str = "\
     about = "Fast, worktree-aware, token-budgeted code graph and full-text indexer."
 )]
 struct Cli {
+    /// Skip the filesystem freshness walk when an index already exists on disk (also via `FCG_NO_SYNC=1`).
+    #[arg(long, global = true)]
+    no_sync: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -330,6 +333,7 @@ fn main() -> ExitCode {
             json,
         } => run_explore(
             &path,
+            cli.no_sync,
             &query,
             path_prefix.as_deref(),
             max_entries,
@@ -347,6 +351,7 @@ fn main() -> ExitCode {
             json,
         } => run_find(
             &path,
+            cli.no_sync,
             &query,
             &kind,
             path_prefix.as_deref(),
@@ -359,7 +364,7 @@ fn main() -> ExitCode {
             depth,
             max_tokens,
             json,
-        } => run_outline(&repo, &paths, depth, max_tokens, json),
+        } => run_outline(&repo, cli.no_sync, &paths, depth, max_tokens, json),
         Command::Impact {
             target,
             path,
@@ -371,6 +376,7 @@ fn main() -> ExitCode {
             json,
         } => run_impact(ImpactOpts {
             path: &path,
+            no_sync: cli.no_sync,
             target: &target,
             direction_str: &direction,
             hops,
@@ -385,7 +391,7 @@ fn main() -> ExitCode {
             context,
             max_tokens,
             json,
-        } => run_slice(&repo, &spans, context, max_tokens, json),
+        } => run_slice(&repo, cli.no_sync, &spans, context, max_tokens, json),
         Command::Trace {
             from,
             to,
@@ -397,6 +403,7 @@ fn main() -> ExitCode {
             json,
         } => run_trace(
             &path,
+            cli.no_sync,
             &from,
             &to,
             max_hops,
@@ -412,7 +419,15 @@ fn main() -> ExitCode {
             max_hops,
             max_tokens,
             json,
-        } => run_affected(&path, &targets, stdin, max_hops, max_tokens, json),
+        } => run_affected(
+            &path,
+            cli.no_sync,
+            &targets,
+            stdin,
+            max_hops,
+            max_tokens,
+            json,
+        ),
         Command::Bench { path, symbol } => run_bench(&path, &symbol),
         Command::Mcp { path, explore_only } => {
             if explore_only {
@@ -644,6 +659,7 @@ fn run_status(path: &Path, as_json: bool) -> Result<(), FcgError> {
 #[allow(clippy::too_many_arguments)]
 fn run_explore(
     path: &Path,
+    no_sync: bool,
     query: &str,
     path_prefix: Option<&str>,
     max_entries: usize,
@@ -652,7 +668,7 @@ fn run_explore(
     max_tokens: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let result = engine.explore(query, path_prefix, max_entries, hops, include_tests)?;
     if as_json {
         println!(
@@ -667,13 +683,14 @@ fn run_explore(
 
 fn run_find(
     path: &Path,
+    no_sync: bool,
     query: &str,
     kind_str: &str,
     path_prefix: Option<&str>,
     max_tokens: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let kind = match kind_str {
         "symbol" => FindKind::Symbol,
         "file" => FindKind::File,
@@ -694,12 +711,13 @@ fn run_find(
 
 fn run_outline(
     repo: &Path,
+    no_sync: bool,
     paths: &[String],
     depth: u8,
     max_tokens: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(repo)?;
+    let engine = Engine::open(repo)?.with_no_sync(no_sync);
     let entries = engine.outline(paths, depth)?;
     if as_json {
         println!(
@@ -714,6 +732,7 @@ fn run_outline(
 
 struct ImpactOpts<'a> {
     path: &'a Path,
+    no_sync: bool,
     target: &'a str,
     direction_str: &'a str,
     hops: u8,
@@ -724,7 +743,7 @@ struct ImpactOpts<'a> {
 }
 
 fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
-    let engine = Engine::open(opts.path)?;
+    let engine = Engine::open(opts.path)?.with_no_sync(opts.no_sync);
     let direction = match opts.direction_str {
         "callees" => ImpactDirection::Callees,
         "both" => ImpactDirection::Both,
@@ -783,12 +802,13 @@ fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
 
 fn run_slice(
     repo: &Path,
+    no_sync: bool,
     spans: &[String],
     context: u32,
     max_tokens: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(repo)?;
+    let engine = Engine::open(repo)?.with_no_sync(no_sync);
     let slices = engine.slice(spans, context)?;
     if as_json {
         println!(
@@ -805,6 +825,7 @@ fn run_slice(
 #[allow(clippy::too_many_arguments)]
 fn run_trace(
     path: &Path,
+    no_sync: bool,
     from: &str,
     to: &str,
     max_hops: u8,
@@ -813,7 +834,7 @@ fn run_trace(
     max_tokens: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let result = engine.trace(from, to, max_hops, max_paths, include_tests)?;
     if as_json {
         println!(
@@ -828,6 +849,7 @@ fn run_trace(
 
 fn run_affected(
     path: &Path,
+    no_sync: bool,
     cli_targets: &[String],
     read_stdin: bool,
     max_hops: u8,
@@ -876,7 +898,7 @@ fn run_affected(
             "fcg affected requires at least one file path, `git:<ref>`, or `--stdin`".into(),
         ));
     }
-    let engine = Engine::open(path)?;
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let mut result = engine.affected(&targets, max_hops)?;
     if !stdin_reasons.is_empty() {
         result.input_truncated = true;

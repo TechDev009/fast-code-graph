@@ -2,6 +2,40 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.5] - 2026-12-16
+
+### Fixed
+- Recheck live ignore rules before reading source for text search or slices, including with `--no-sync`. Unix source and cache reads reject FIFOs without waiting for a writer.
+- Key cached extraction by repository-relative path, AST eligibility and content. Existing manifests rebuild once on upgrade. Linked worktrees still share results at matching paths.
+- Bound fallback call and type resolution to 128 candidates per name. Explicit and typed dispatch run first.
+- Keep unresolved receiver calls within their owner and exclude test-only targets from impact and trace unless tests are requested.
+- **Eliminate unrelated callers for common symbol names**:
+  - Tightened Tier 2 heuristic call resolution in `CodeGraph::build` to enforce language compatibility, skip built-in/stdlib receivers (e.g. `console`, `Math`, `JSON`, `Map`, `std`, `os`, `Vec`, `HashMap`), prevent arbitrary `obj.method()` calls from matching free functions, confine `this`/`self`/`super`/`cls` calls to the owning file/parent type, and require same-file, imported-file, or same-directory locality for programming-language calls (preserving cross-directory schema/infra and `Route` dispatches).
+  - Enhanced `Engine::impact` and `resolve_graph_seeds` to support `path#Symbol` and `Type.method` / `Type::method` disambiguation, prefer exported non-test symbols when bare common names match multiple definitions, and exclude test-only symbol seeds when `include_tests` is `false`.
+
+### Docs
+- Updated 1080p launch demo video asset for v0.3.4+ features and benchmarks.
+
+## [0.3.4] - 2026-12-16
+
+### Added
+- **JSX & CSS/SCSS/Tailwind cross-boundary extraction**: emit JSX component composition call edges (`<Component />`) and zero-grammar CSS/SCSS/Tailwind design-token (`--token`), `var(...)`, `@import`/`@use`, and `.module.css` import/reference edges.
+- **Kotlin & Swift Tree-sitter AST support**: add `tree-sitter-kotlin-ng` and `tree-sitter-swift` grammars with full symbol, import, call, and supertype/protocol/extension extraction plus deterministic `.kt`/`.kts` and `.swift` module resolution.
+- **Zero-grammar schema & infrastructure extractors**: extract SQL (`CREATE TABLE/VIEW/FUNCTION/PROCEDURE/TRIGGER/TYPE/INDEX`, `ALTER TABLE`, `REFERENCES`/`FROM`/`JOIN`), Prisma (`model`/`view`/`enum`/`type`/`datasource`/`generator`, field relations, `@@map`), Protobuf (`service`/`rpc` `grpc:` routes, `message`, `enum`, `import`, field & RPC type refs), GraphQL (`Query`/`Mutation`/`Subscription` `gql:` routes, `type`/`interface`/`input`/`enum`/`union`/`scalar`, `implements` & return-type refs), Terraform/HCL (`resource`/`data`/`module`/`variable`/`output`, local module `source` imports, cross-resource refs), Dockerfile (`FROM ... AS`, `COPY --from`, `ARG`/`ENV`/`EXPOSE`, local script/file refs), and GitHub Actions YAML (`needs:` job edges, local `uses: ./.github/...`, local script `run:` refs) with zero added grammar bloat.
+- **Fast CLI query paths**: add global `--no-sync` flag and `FCG_NO_SYNC=1` environment variable for instant read-only queries on already-indexed repositories.
+- **Benchmarks**: add `gpt-6-luna` (`effort=medium`) Vite benchmark results (3/3 pass, -39.1% tokens).
+
+### Performance
+- **Parallel repository walker**: switch initial and incremental scanning to `ignore::WalkBuilder::build_parallel()`.
+- **Lazy mmap index loading**: defer mapping `graph.csr`, `trigram.idx`, and `bm25.idx` until a command actually needs each index.
+- **Faster `outline`**: optimize `Engine::outline()` from `O(total_symbols)` to `O(files + target_symbols)`.
+
+### Security & Fixed
+- **CodeQL & OpenSSF Scorecard hardening**: resolve static-analysis and workflow security alerts.
+- **Git worktree & walker confinement**: validate `.git/HEAD` symbolic ref targets in `read_git_head` against path traversal, harden `force_include` against traversal segments, and confine `follow_symlinks` targets to `repo_root`.
+- **UI & file-read hardening**: prevent cross-placeholder injection in `fcg ui` HTML rendering (`split_once`), verify regular files before opening in browser, bound `sync_locked` file reads against TOCTOU/FIFO/OOM, clamp `context_lines` in `Engine::slice()` and MCP `fcg_slice`, and guard `estimate_tokens` against integer overflow.
+- **CAS v3 cache invalidation & extractor hardening**: bump CAS blob/manifest magic to `FCGBLB03`/`FCGMNF03` and validate blob magic before skipping writes so upgrades cleanly re-extract newly supported languages/schemas; make polyglot suffix/directory resolution deterministic with path-traversal guards; fix `O(N^2)` `@Test` body scan and Kotlin keyword matching; and harden Protobuf/GraphQL/Terraform parsing against unsafe import paths, inline `#` comments, and quoted braces.
+
 ## [0.3.3] - 2026-12-16
 
 ### Added

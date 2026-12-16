@@ -199,8 +199,12 @@ fn security_blocks_path_traversal_gitignored_secrets_and_git_flag_injection() {
     assert_eq!(slices.len(), 1);
     assert_eq!(slices[0].path, "app.ts");
 
+    fs::write(root.join(".gitignore"), "secret.env\napp.ts\n").unwrap();
+    let cached = engine.with_no_sync(true);
+    assert!(cached.slice(&["app.ts:1".into()], 0).unwrap().is_empty());
+
     // 2. Impact must reject git flag injection (refs starting with `-`).
-    let err = engine.impact("git:--output=/tmp/pwn", ImpactDirection::Callers, 2, false);
+    let err = cached.impact("git:--output=/tmp/pwn", ImpactDirection::Callers, 2, false);
     assert!(err.is_err(), "expected unsafe git ref to be rejected");
 }
 
@@ -237,4 +241,32 @@ force_include = ["generated/types.d.ts"]
     let engine = Engine::open(root).expect("open");
     let stats = engine.sync().expect("sync");
     assert_eq!(stats.files_indexed, 2);
+    assert_eq!(
+        engine
+            .slice(&["generated/types.d.ts:1".into()], 0)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn slice_clamps_huge_context_lines_to_preserve_requested_span() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mut src = String::new();
+    for i in 1..=200 {
+        src.push_str(&format!("export const line_{i} = {i};\n"));
+    }
+    fs::write(root.join("big.ts"), src).expect("write big.ts");
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let slices = engine
+        .slice(&["big.ts:150-152".to_owned()], 1_000_000)
+        .expect("slice");
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].line_start, 100);
+    assert_eq!(slices[0].line_end, 200);
 }

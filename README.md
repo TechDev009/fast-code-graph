@@ -112,6 +112,24 @@ Measured end-to-end with **Codex CLI** (`gpt-6-luna`, `effort=low`) on a real 3,
 
 </details>
 
+#### Higher-Effort Verification (`gpt-6-luna`, `effort=medium`, 3 hardest multi-hop tasks)
+
+Re-running the 3 hardest multi-hop tasks (`V01`, `V02`, `V04`) at `effort=medium` ([raw data](bench/vite_medium/AGENT_EVAL.md)) shows **`fcg` sweeping every task on pass rate, tokens, latency, and shell calls** once the model batches follow-up commands cleanly:
+
+| Metric (`V01`, `V02`, `V04`) | Baseline (`rg` + shell) | **`fcg` CLI** | CodeGraph CLI |
+| :--- | ---: | ---: | ---: |
+| **Ground-Truth Pass Rate** | 2 / 3 (67%) | **3 / 3 (100%)** | 1 / 3 (33%) |
+| **Total Context Tokens** | 611,518 | **372,208 (-39.1%)** | 491,582 (-19.6%) |
+| **Uncached / New Tokens** | 104,751 | **98,377 (-6.1%)** | 97,905 (-6.5%) |
+| **Median Latency** | 47.0 s | **30.9 s (-34.3%)** | 38.2 s (-18.8%) |
+| **Shell Tool Calls** | 15 | **10** | 14 |
+
+| Task | Category | Baseline Tok | **`fcg` CLI Tok** | CodeGraph Tok | `fcg` Savings | Recall (`Base / fcg / CG`) | Latency (`Base / fcg / CG`) |
+| :--- | :--- | ---: | ---: | ---: | ---: | :---: | :---: |
+| `V01_ssr_transform_blast_radius` | Blast radius | 184,193 | **156,822** | 218,548 | **14.9%** | 60% / **100%** / 40% | 47.0s / **30.9s** / 53.6s |
+| `V02_static_affected_tests` | CI impact | 206,062 | **52,017** | 105,211 | **74.8%** | 100% / **100%** / 0% | 84.2s / **21.3s** / 23.6s |
+| `V04_merge_config_impact` | Blast radius | 221,263 | **163,369** | 167,823 | **26.2%** | 100% / **100%** / 100% | 46.9s / **31.4s** / 38.2s |
+
 ### 2. Head-to-Head vs. 6 Code-Graph MCP Competitors
 
 Measured on a real **4,690-file** polyglot TypeScript/Rust/TOML/JSON/Markdown/YAML monorepo (`nifra`), targeting symbol `withToolMeta` (`2,569` tokens full file). Latencies are medians of 5 warm MCP `tools/call` round-trips; reproduce anytime with [`bench/head_to_head.py`](bench/head_to_head.py) (raw data: [`bench/HEAD_TO_HEAD.md`](bench/HEAD_TO_HEAD.md)).
@@ -167,7 +185,7 @@ Comparing baseline `git grep` + full-file reads (up to 8 files) against `fcg` (`
 
 ### Launch Demo
 
-[Watch the 28-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
+[Watch the 39-second launch demo (MP4, 1080p)](docs/assets/fcg-launch-demo.mp4)
 
 ### 1. Surgical 3-Step Agent Loop (`812 tok` total vs. `2,569+ tok` per file read)
 

@@ -1,10 +1,11 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use ignore::WalkBuilder;
+use ignore::{ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
 
 use crate::config::{CompiledRules, FcgConfig};
 use crate::FcgError;
@@ -74,17 +75,7 @@ pub fn walk_repository(
 
     let (force_patterns, has_fcgignore_negations) = load_fcgignore_negations(repo_root, cfg);
     if !force_patterns.is_empty() {
-        let effective_force = if !has_fcgignore_negations {
-            rules.force_include.clone()
-        } else {
-            let mut b = globset::GlobSetBuilder::new();
-            for pat in &force_patterns {
-                if let Ok(g) = globset::Glob::new(pat) {
-                    b.add(g);
-                }
-            }
-            b.build().unwrap_or_else(|_| rules.force_include.clone())
-        };
+        let effective_force = effective_force_glob(rules, &force_patterns, has_fcgignore_negations);
         collect_force_include(
             repo_root,
             cfg,
@@ -117,15 +108,96 @@ fn is_pruned_dir_name(name: &str) -> bool {
     PRUNED_DIRS.contains(&name)
 }
 
-fn collect_pass(
-    repo_root: &Path,
-    cfg: &FcgConfig,
-    rules: &CompiledRules,
-    force_glob: &globset::GlobSet,
+struct WalkCollectorBuilder<'a> {
+    repo_root: &'a Path,
+    cfg: &'a FcgConfig,
+    rules: &'a CompiledRules,
+    force_glob: &'a globset::GlobSet,
     force_include_only: bool,
-    seen: &mut HashSet<String>,
-    report: &mut WalkReport,
-) -> Result<(), FcgError> {
+    shared: &'a Mutex<(Vec<WalkedFile>, usize)>,
+}
+
+struct WalkCollectorVisitor<'a> {
+    repo_root: &'a Path,
+    cfg: &'a FcgConfig,
+    rules: &'a CompiledRules,
+    force_glob: &'a globset::GlobSet,
+    force_include_only: bool,
+    shared: &'a Mutex<(Vec<WalkedFile>, usize)>,
+    local_files: Vec<WalkedFile>,
+    local_skipped_size: usize,
+}
+
+impl<'s> ParallelVisitorBuilder<'s> for WalkCollectorBuilder<'s> {
+    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+        Box::new(WalkCollectorVisitor {
+            repo_root: self.repo_root,
+            cfg: self.cfg,
+            rules: self.rules,
+            force_glob: self.force_glob,
+            force_include_only: self.force_include_only,
+            shared: self.shared,
+            local_files: Vec::new(),
+            local_skipped_size: 0,
+        })
+    }
+}
+
+impl ParallelVisitor for WalkCollectorVisitor<'_> {
+    fn visit(&mut self, entry_res: Result<ignore::DirEntry, ignore::Error>) -> WalkState {
+        let Ok(entry) = entry_res else {
+            return WalkState::Continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            return WalkState::Continue;
+        }
+        match classify_walked_file(
+            self.repo_root,
+            entry.path(),
+            entry.metadata().ok(),
+            self.cfg,
+            self.rules,
+            self.force_glob,
+            self.force_include_only,
+        ) {
+            ClassifiedFile::Accepted(wf) => self.local_files.push(wf),
+            ClassifiedFile::SkippedSize(_) => self.local_skipped_size += 1,
+            ClassifiedFile::Ignored => {}
+        }
+        WalkState::Continue
+    }
+}
+
+impl Drop for WalkCollectorVisitor<'_> {
+    fn drop(&mut self) {
+        if self.local_files.is_empty() && self.local_skipped_size == 0 {
+            return;
+        }
+        let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.append(&mut self.local_files);
+        guard.1 += self.local_skipped_size;
+    }
+}
+
+fn effective_force_glob(
+    rules: &CompiledRules,
+    force_patterns: &[String],
+    has_fcgignore_negations: bool,
+) -> globset::GlobSet {
+    if !has_fcgignore_negations {
+        rules.force_include.clone()
+    } else {
+        let mut b = globset::GlobSetBuilder::new();
+        for pat in force_patterns {
+            if let Ok(g) = globset::Glob::new(pat) {
+                b.add(g);
+            }
+        }
+        b.build().unwrap_or_else(|_| rules.force_include.clone())
+    }
+}
+
+fn walk_builder(repo_root: &Path, cfg: &FcgConfig, force_include_only: bool) -> WalkBuilder {
     let mut builder = WalkBuilder::new(repo_root);
     builder
         .standard_filters(false)
@@ -153,26 +225,93 @@ fn collect_pass(
     if !force_include_only {
         builder.add_custom_ignore_filename(".fcgignore");
     }
+    builder
+}
+
+// Reapply current ignore rules only along paths needed for a live source read.
+pub(crate) fn readable_paths<'a>(
+    root: &Path,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<HashSet<String>, FcgError> {
+    let cfg = FcgConfig::load(root)?;
+    let mut scope = HashSet::new();
+    for path in paths.filter(|p| crate::is_safe_rel_path(p)) {
+        scope.extend(Path::new(path).ancestors().map(|p| root.join(p)));
+        if cfg.index.follow_symlinks {
+            if let Ok(target) = fs::canonicalize(root.join(path)) {
+                if let Ok(rel) = target.strip_prefix(root) {
+                    scope.extend(rel.ancestors().map(|p| root.join(p)));
+                }
+            }
+        }
+    }
+    let mut readable = HashSet::new();
+    if scope.is_empty() {
+        return Ok(readable);
+    }
+    let scope = std::sync::Arc::new(scope);
+    let rules = cfg.compile_rules()?;
+    let (patterns, negations) = load_fcgignore_negations(root, &cfg);
+    let force_glob = effective_force_glob(&rules, &patterns, negations);
+    for force in [false, true] {
+        if force && patterns.is_empty() {
+            break;
+        }
+        let wanted = scope.clone();
+        let mut builder = walk_builder(root, &cfg, force);
+        builder.filter_entry(move |entry| {
+            wanted.contains(entry.path()) && should_descend_entry(entry)
+        });
+        for entry in builder.build().flatten() {
+            if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                continue;
+            }
+            if let ClassifiedFile::Accepted(file) = classify_walked_file(
+                root,
+                entry.path(),
+                entry.metadata().ok(),
+                &cfg,
+                &rules,
+                &force_glob,
+                force,
+            ) {
+                readable.insert(file.rel_path);
+            }
+        }
+    }
+    Ok(readable)
+}
+
+fn collect_pass(
+    repo_root: &Path,
+    cfg: &FcgConfig,
+    rules: &CompiledRules,
+    force_glob: &globset::GlobSet,
+    force_include_only: bool,
+    seen: &mut HashSet<String>,
+    report: &mut WalkReport,
+) -> Result<(), FcgError> {
+    let mut builder = walk_builder(repo_root, cfg, force_include_only);
     builder.filter_entry(|entry| entry.depth() == 0 || should_descend_entry(entry));
 
-    for entry_res in builder.build() {
-        let entry = match entry_res {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
+    let shared = Mutex::new((Vec::new(), 0usize));
+    let mut visitor_builder = WalkCollectorBuilder {
+        repo_root,
+        cfg,
+        rules,
+        force_glob,
+        force_include_only,
+        shared: &shared,
+    };
+    builder.build_parallel().visit(&mut visitor_builder);
+
+    let (files, skipped_size) = shared.into_inner().unwrap_or_else(|e| e.into_inner());
+    report.skipped_size += skipped_size;
+    report.files.reserve(files.len());
+    for f in files {
+        if seen.insert(f.rel_path.clone()) {
+            report.files.push(f);
         }
-        record_walked_file(
-            repo_root,
-            entry.path(),
-            cfg,
-            rules,
-            force_glob,
-            force_include_only,
-            seen,
-            report,
-        );
     }
 
     Ok(())
@@ -196,7 +335,13 @@ fn collect_force_include(
 
     for pat in patterns {
         let trimmed = pat.trim_start_matches("./");
+        if trimmed.starts_with('/') || trimmed.contains("..") || trimmed.contains('\0') {
+            continue;
+        }
         if let Some((first, _)) = trimmed.split_once('/') {
+            if first.is_empty() || first == "." || first == ".." || first.contains('\\') {
+                continue;
+            }
             if first.contains('*') || first.contains('?') || first.contains('[') {
                 needs_full_scan = true;
                 break;
@@ -308,6 +453,76 @@ fn load_fcgignore_negations(repo_root: &Path, cfg: &FcgConfig) -> (Vec<String>, 
     (combined, has_negations)
 }
 
+enum ClassifiedFile {
+    Accepted(WalkedFile),
+    SkippedSize(String),
+    Ignored,
+}
+
+fn classify_walked_file(
+    repo_root: &Path,
+    abs_path: &Path,
+    pre_meta: Option<fs::Metadata>,
+    cfg: &FcgConfig,
+    rules: &CompiledRules,
+    force_glob: &globset::GlobSet,
+    force_include_only: bool,
+) -> ClassifiedFile {
+    let Ok(rel) = abs_path.strip_prefix(repo_root) else {
+        return ClassifiedFile::Ignored;
+    };
+    let rel_path = normalize_rel_path(rel);
+    if rel_path.is_empty() {
+        return ClassifiedFile::Ignored;
+    }
+    if force_include_only {
+        if !force_glob.is_match(&rel_path) {
+            return ClassifiedFile::Ignored;
+        }
+    } else if rules.global_exclude.is_match(&rel_path) {
+        return ClassifiedFile::Ignored;
+    }
+    if cfg.index.follow_symlinks
+        && !fs::canonicalize(abs_path).is_ok_and(|c| c.starts_with(repo_root))
+    {
+        return ClassifiedFile::Ignored;
+    }
+    let meta = match pre_meta {
+        Some(m) => m,
+        None => {
+            let res = if cfg.index.follow_symlinks {
+                fs::metadata(abs_path)
+            } else {
+                fs::symlink_metadata(abs_path)
+            };
+            let Ok(m) = res else {
+                return ClassifiedFile::Ignored;
+            };
+            m
+        }
+    };
+    if !meta.is_file() {
+        return ClassifiedFile::Ignored;
+    }
+    let size = meta.len();
+    if size > cfg.index.max_file_size_bytes {
+        return ClassifiedFile::SkippedSize(rel_path);
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+    let ast_eligible = !rules.ast_exclude.is_match(&rel_path);
+    ClassifiedFile::Accepted(WalkedFile {
+        rel_path,
+        abs_path: abs_path.to_path_buf(),
+        size,
+        mtime_ns,
+        ast_eligible,
+    })
+}
+
 // Internal walker helper passing pre-compiled rule sets and mutable accumulators without extra struct allocation.
 #[allow(clippy::too_many_arguments)]
 fn record_walked_file(
@@ -320,66 +535,38 @@ fn record_walked_file(
     seen: &mut HashSet<String>,
     report: &mut WalkReport,
 ) {
-    let Ok(rel) = abs_path.strip_prefix(repo_root) else {
-        return;
-    };
-    let rel_path = normalize_rel_path(rel);
-    if rel_path.is_empty() || seen.contains(&rel_path) {
-        return;
-    }
-
-    if force_include_only {
-        if !force_glob.is_match(&rel_path) {
-            return;
+    match classify_walked_file(
+        repo_root,
+        abs_path,
+        None,
+        cfg,
+        rules,
+        force_glob,
+        force_include_only,
+    ) {
+        ClassifiedFile::Accepted(wf) => {
+            if seen.insert(wf.rel_path.clone()) {
+                report.files.push(wf);
+            }
         }
-    } else if rules.global_exclude.is_match(&rel_path) {
-        return;
+        ClassifiedFile::SkippedSize(rel_path) => {
+            if seen.insert(rel_path) {
+                report.skipped_size += 1;
+            }
+        }
+        ClassifiedFile::Ignored => {}
     }
-
-    let meta = if cfg.index.follow_symlinks {
-        fs::metadata(abs_path)
-    } else {
-        fs::symlink_metadata(abs_path)
-    };
-    let Ok(meta) = meta else {
-        return;
-    };
-    if !meta.is_file() {
-        return;
-    }
-    let size = meta.len();
-    if size > cfg.index.max_file_size_bytes {
-        report.skipped_size += 1;
-        seen.insert(rel_path);
-        return;
-    }
-
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
-
-    let ast_eligible = !rules.ast_exclude.is_match(&rel_path);
-    seen.insert(rel_path.clone());
-    report.files.push(WalkedFile {
-        rel_path,
-        abs_path: abs_path.to_path_buf(),
-        size,
-        mtime_ns,
-        ast_eligible,
-    });
 }
 
 /// Checks the first 8 KiB of a file for NUL bytes to quickly reject binaries.
 pub fn is_likely_binary(path: &Path) -> Result<bool, FcgError> {
-    let mut file = File::open(path)?;
+    let mut file = crate::open_regular_file(path)?;
     let mut buf = [0u8; BINARY_SNIFF_BYTES];
     let n = file.read(&mut buf)?;
     Ok(buf[..n].contains(&0))
 }
 
-fn normalize_rel_path(rel: &Path) -> String {
+pub(crate) fn normalize_rel_path(rel: &Path) -> String {
     let s = rel.to_string_lossy();
     if std::path::MAIN_SEPARATOR == '/' {
         s.into_owned()

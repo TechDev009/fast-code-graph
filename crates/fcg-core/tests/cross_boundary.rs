@@ -1864,3 +1864,973 @@ fn git_affected_handles_unicode_and_spaced_filenames() {
         res.direct
     );
 }
+
+#[test]
+fn jsx_component_composition_and_css_design_tokens_connect() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    write(
+        root,
+        "src/styles/theme.css",
+        ":root {\n  --color-accent: #10b981;\n  --radius-card: 16px;\n  --commented-out: #000;\n}\n",
+    );
+    write(
+        root,
+        "src/components/Button.module.css",
+        ".primaryBtn {\n  --btn-pad: 8px;\n  &:hover { color: red; }\n  background: var(--color-accent); /* start\n  border-color: var(--commented-out);\n  */ border-radius: var( --radius-card );\n  --ignored: myvar(--commented-out);\n}\n",
+    );
+    write(
+        root,
+        "src/components/Button.tsx",
+        "import styles from './Button.module.css';\nexport function Button() {\n  return <button className={styles.primaryBtn}>Go</button>;\n}\n",
+    );
+    write(
+        root,
+        "src/components/Dialog.tsx",
+        "export const Dialog = { Trigger: () => <button /> };\n",
+    );
+    write(
+        root,
+        "src/pages/DashboardPage.tsx",
+        "import { Button } from '../components/Button';\nimport { Dialog } from '../components/Dialog';\nexport function DashboardPage() {\n  return <div><Button /><Dialog.Trigger /></div>;\n}\n",
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // 1. JSX component composition: impact on Button & Dialog traces to DashboardPage
+    let (btn_callers, _) = engine
+        .impact("Button", ImpactDirection::Callers, 2, false)
+        .expect("Button impact");
+    assert!(
+        btn_callers.iter().any(|h| h.symbol == "DashboardPage"),
+        "expected DashboardPage in Button impact, got: {btn_callers:?}"
+    );
+    let (dlg_callers, _) = engine
+        .impact("Dialog", ImpactDirection::Callers, 2, false)
+        .expect("Dialog impact");
+    assert!(
+        dlg_callers.iter().any(|h| h.symbol == "DashboardPage"),
+        "expected DashboardPage in Dialog impact, got: {dlg_callers:?}"
+    );
+
+    // 2. CSS design tokens & CSS modules: find + impact on --color-accent and primaryBtn
+    let token_hits = engine
+        .find("--color-accent", FindKind::All, None)
+        .expect("find --color-accent");
+    assert!(
+        token_hits.iter().any(|h| h.path.ends_with("theme.css")),
+        "expected theme.css in --color-accent symbol search, got: {token_hits:?}"
+    );
+    let (token_callers, _) = engine
+        .impact("--color-accent", ImpactDirection::Callers, 2, false)
+        .expect("--color-accent impact");
+    assert!(
+        token_callers
+            .iter()
+            .any(|h| h.file_path.ends_with("Button.module.css") && h.symbol == "primaryBtn"),
+        "expected Button.module.css::primaryBtn in --color-accent impact, got: {token_callers:?}"
+    );
+    let (radius_callers, _) = engine
+        .impact("--radius-card", ImpactDirection::Callers, 2, false)
+        .expect("--radius-card impact");
+    assert!(
+        radius_callers
+            .iter()
+            .any(|h| h.file_path.ends_with("Button.module.css") && h.symbol == "primaryBtn"),
+        "expected Button.module.css::primaryBtn in --radius-card impact after block comment, got: {radius_callers:?}"
+    );
+    let (commented_callers, _) = engine
+        .impact("--commented-out", ImpactDirection::Callers, 2, false)
+        .expect("--commented-out impact");
+    assert!(
+        !commented_callers
+            .iter()
+            .any(|h| h.file_path.ends_with("Button.module.css")),
+        "did not expect commented/myvar --commented-out in Button.module.css callers, got: {commented_callers:?}"
+    );
+    let cls_hits = engine
+        .find("primaryBtn", FindKind::All, None)
+        .expect("find primaryBtn");
+    assert!(
+        cls_hits
+            .iter()
+            .any(|h| h.path.ends_with("Button.module.css")),
+        "expected Button.module.css in primaryBtn symbol search, got: {cls_hits:?}"
+    );
+}
+
+#[test]
+fn sql_prisma_dockerfile_and_github_actions_connect() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    // 1. SQL schema with IF NOT EXISTS, quoted schema prefix, foreign keys, views, enums
+    write(
+        root,
+        "db/migrations/001_init.sql",
+        r#"
+CREATE TYPE order_status AS ENUM ('pending', 'paid');
+
+CREATE TABLE IF NOT EXISTS public."users" (
+    id BIGINT PRIMARY KEY,
+    email TEXT NOT NULL
+);
+
+CREATE TABLE invoices (
+    id BIGINT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES public."users"(id),
+    status order_status NOT NULL
+);
+
+CREATE OR REPLACE VIEW active_invoices AS
+SELECT i.id, u.email
+FROM invoices i
+JOIN users u ON u.id = i.user_id;
+"#,
+    );
+
+    // 2. Prisma schema linking models, enums, and SQL table via @@map
+    write(
+        root,
+        "prisma/schema.prisma",
+        r#"
+enum OrderStatus {
+  PENDING
+  PAID
+}
+
+model UserAccount {
+  id       Int             @id
+  invoices InvoiceRecord[]
+  @@map("users")
+}
+
+model InvoiceRecord {
+  id     Int         @id
+  author UserAccount @relation(fields: [userId], references: [id])
+  status OrderStatus
+}
+"#,
+    );
+
+    // 3. Multi-stage Dockerfile + local scripts
+    write(root, "scripts/start.sh", "#!/bin/sh\necho start\n");
+    write(
+        root,
+        "scripts/check.py",
+        "def run_check():\n    return True\n",
+    );
+    write(
+        root,
+        "Dockerfile",
+        r#"
+FROM node:20-alpine AS builder
+ARG NODE_ENV=production
+COPY scripts/start.sh /app/start.sh
+
+FROM node:20-slim AS runtime
+COPY --from=builder /app/start.sh /app/start.sh
+EXPOSE 8080
+CMD ["sh", "./scripts/start.sh"]
+"#,
+    );
+
+    // 4. GitHub Actions workflow with job `needs`, reusable workflow, and script `run:`
+    write(
+        root,
+        ".github/workflows/reusable.yml",
+        "name: Reusable\non: workflow_call\njobs:\n  sub:\n    runs-on: ubuntu-latest\n",
+    );
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        r#"
+name: CI
+on: [push]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/check.py
+  test:
+    needs: lint
+    uses: ./.github/workflows/reusable.yml
+  deploy:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // SQL: `users` extracted cleanly (not "IF"), referenced by `invoices`, `active_invoices`, and Prisma `UserAccount`
+    let user_tbl_hits = engine
+        .find("users", FindKind::All, None)
+        .expect("find users");
+    assert!(
+        user_tbl_hits
+            .iter()
+            .any(|h| h.path == "db/migrations/001_init.sql"),
+        "expected SQL table users in 001_init.sql, got: {user_tbl_hits:?}"
+    );
+    let (sql_callers, _) = engine
+        .impact("users", ImpactDirection::Callers, 1, false)
+        .expect("impact users");
+    assert!(
+        sql_callers.iter().any(|h| h.symbol == "invoices"),
+        "expected SQL FK table invoices in users impact, got: {sql_callers:?}"
+    );
+    assert!(
+        sql_callers.iter().any(|h| h.symbol == "active_invoices"),
+        "expected SQL view active_invoices in users impact, got: {sql_callers:?}"
+    );
+    assert!(
+        sql_callers
+            .iter()
+            .any(|h| h.symbol == "UserAccount" && h.file_path == "prisma/schema.prisma"),
+        "expected Prisma model UserAccount via @@map(\"users\") in users impact, got: {sql_callers:?}"
+    );
+
+    // Prisma: `UserAccount` and `OrderStatus` impact -> `InvoiceRecord`
+    let (prisma_callers, _) = engine
+        .impact("UserAccount", ImpactDirection::Callers, 1, false)
+        .expect("impact UserAccount");
+    assert!(
+        prisma_callers.iter().any(|h| h.symbol == "InvoiceRecord"),
+        "expected InvoiceRecord in UserAccount impact, got: {prisma_callers:?}"
+    );
+    let (enum_callers, _) = engine
+        .impact("OrderStatus", ImpactDirection::Callers, 1, false)
+        .expect("impact OrderStatus");
+    assert!(
+        enum_callers.iter().any(|h| h.symbol == "InvoiceRecord"),
+        "expected InvoiceRecord in OrderStatus impact, got: {enum_callers:?}"
+    );
+
+    // Dockerfile: `builder` stage -> `runtime` stage, `port:8080`, and `scripts/start.sh` -> `Dockerfile`
+    let (stage_callers, _) = engine
+        .impact("builder", ImpactDirection::Callers, 1, false)
+        .expect("impact builder");
+    assert!(
+        stage_callers
+            .iter()
+            .any(|h| h.symbol == "runtime" && h.file_path == "Dockerfile"),
+        "expected runtime stage in builder impact, got: {stage_callers:?}"
+    );
+    let port_hits = engine
+        .find("port:8080", FindKind::All, None)
+        .expect("find port:8080");
+    assert!(
+        port_hits.iter().any(|h| h.path == "Dockerfile"),
+        "expected Dockerfile in port:8080 search, got: {port_hits:?}"
+    );
+    let (start_callers, _) = engine
+        .impact("scripts/start.sh", ImpactDirection::Callers, 1, false)
+        .expect("impact scripts/start.sh");
+    assert!(
+        start_callers.iter().any(|h| h.file_path == "Dockerfile"),
+        "expected Dockerfile in scripts/start.sh callers, got: {start_callers:?}"
+    );
+
+    // GitHub Actions: `lint` -> `test`/`deploy`, `scripts/check.py` -> `ci.yml`, `reusable.yml` -> `ci.yml`
+    let (lint_callers, _) = engine
+        .impact("lint", ImpactDirection::Callers, 1, false)
+        .expect("impact lint");
+    assert!(
+        lint_callers
+            .iter()
+            .any(|h| h.symbol == "test" && h.file_path == ".github/workflows/ci.yml"),
+        "expected test job in lint impact, got: {lint_callers:?}"
+    );
+    assert!(
+        lint_callers
+            .iter()
+            .any(|h| h.symbol == "deploy" && h.file_path == ".github/workflows/ci.yml"),
+        "expected deploy job in lint impact, got: {lint_callers:?}"
+    );
+    let (check_callers, _) = engine
+        .impact("scripts/check.py", ImpactDirection::Callers, 1, false)
+        .expect("impact scripts/check.py");
+    assert!(
+        check_callers
+            .iter()
+            .any(|h| h.file_path == ".github/workflows/ci.yml"),
+        "expected ci.yml in scripts/check.py callers, got: {check_callers:?}"
+    );
+    let (reusable_callers, _) = engine
+        .impact(
+            ".github/workflows/reusable.yml",
+            ImpactDirection::Callers,
+            1,
+            false,
+        )
+        .expect("impact reusable.yml");
+    assert!(
+        reusable_callers
+            .iter()
+            .any(|h| h.file_path == ".github/workflows/ci.yml"),
+        "expected ci.yml in reusable.yml callers, got: {reusable_callers:?}"
+    );
+}
+
+#[test]
+fn kotlin_and_swift_ast_extraction_and_resolution() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    write(
+        root,
+        "android/com/acme/AuthRepo.kt",
+        r#"package com.acme
+
+interface TokenStore {
+    fun loadToken(): String
+}
+
+class AuthRepo : TokenStore {
+    override fun loadToken(): String {
+        return "tok"
+    }
+}
+"#,
+    );
+
+    write(
+        root,
+        "android/com/acme/LoginUseCase.kt",
+        r#"package com.acme
+
+import com.acme.AuthRepo
+
+class LoginUseCase(private val repo: AuthRepo) {
+    fun execute(): String {
+        return repo.loadToken()
+    }
+}
+"#,
+    );
+
+    write(
+        root,
+        "ios/Sources/Core/SessionStore.swift",
+        r#"protocol SessionStoring {
+    func fetchSession() -> String
+}
+
+struct SessionStore: SessionStoring {
+    init() {}
+    func fetchSession() -> String {
+        return "ok"
+    }
+}
+"#,
+    );
+
+    write(
+        root,
+        "ios/Sources/App/HomeViewModel.swift",
+        r#"import Core
+
+final class HomeViewModel {
+    let store = SessionStore()
+    func onAppear() -> String {
+        return store.fetchSession()
+    }
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // Kotlin: LoginUseCase.kt imports AuthRepo.kt and calls loadToken
+    let (kt_callers, _) = engine
+        .impact("loadToken", ImpactDirection::Callers, 1, false)
+        .expect("impact loadToken");
+    assert!(
+        kt_callers
+            .iter()
+            .any(|h| h.file_path == "android/com/acme/LoginUseCase.kt"),
+        "expected Kotlin LoginUseCase.kt to call loadToken, got: {kt_callers:?}"
+    );
+
+    // Kotlin: AuthRepo implements TokenStore
+    let (kt_impact, _) = engine
+        .impact("TokenStore", ImpactDirection::Callers, 2, false)
+        .expect("impact TokenStore");
+    assert!(
+        kt_impact
+            .iter()
+            .any(|h| h.file_path == "android/com/acme/AuthRepo.kt"),
+        "expected Kotlin AuthRepo.kt to reference TokenStore, got: {kt_impact:?}"
+    );
+
+    // Swift: HomeViewModel.swift calls fetchSession across files without explicit file import
+    let (sw_callers, _) = engine
+        .impact("fetchSession", ImpactDirection::Callers, 1, false)
+        .expect("impact fetchSession");
+    assert!(
+        sw_callers
+            .iter()
+            .any(|h| h.file_path == "ios/Sources/App/HomeViewModel.swift"),
+        "expected Swift HomeViewModel.swift to call fetchSession, got: {sw_callers:?}"
+    );
+
+    // Swift: SessionStore conforms to SessionStoring
+    let (sw_impact, _) = engine
+        .impact("SessionStoring", ImpactDirection::Callers, 2, false)
+        .expect("impact SessionStoring");
+    assert!(
+        sw_impact
+            .iter()
+            .any(|h| h.file_path == "ios/Sources/Core/SessionStore.swift"),
+        "expected Swift SessionStore.swift to conform to SessionStoring, got: {sw_impact:?}"
+    );
+}
+
+#[test]
+fn proto_graphql_and_terraform_extractors_connect() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    write(
+        root,
+        "proto/common.proto",
+        r#"syntax = "proto3";
+message Money {
+  int64 cents = 1;
+}
+"#,
+    );
+
+    write(
+        root,
+        "proto/billing.proto",
+        r#"syntax = "proto3";
+import "proto/common.proto";
+
+message ChargeRequest {
+  Money amount = 1;
+}
+
+message ChargeResponse {
+  bool ok = 1;
+}
+
+service BillingService {
+  rpc ChargeCard(ChargeRequest) returns (ChargeResponse);
+}
+"#,
+    );
+
+    write(
+        root,
+        "schema/api.graphql",
+        r#"interface Node {
+  id: ID!
+}
+
+type Invoice implements Node {
+  id: ID!
+  total: Int!
+}
+
+type Query {
+  invoice(id: ID!): Invoice
+}
+"#,
+    );
+
+    write(
+        root,
+        "infra/modules/vpc/main.tf",
+        r#"resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+}
+"#,
+    );
+
+    write(
+        root,
+        "infra/main.tf",
+        r#"variable "env" {
+  type = string
+}
+
+module "vpc" {
+  source = "./modules/vpc"
+}
+
+resource "aws_s3_bucket" "uploads" {
+  bucket = var.env
+}
+
+output "bucket_arn" {
+  value = aws_s3_bucket.uploads.arn
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // Protobuf: ChargeRequest references Money, and grpc:BillingService.ChargeCard references ChargeRequest
+    let (money_callers, _) = engine
+        .impact("Money", ImpactDirection::Callers, 1, false)
+        .expect("impact Money");
+    assert!(
+        money_callers
+            .iter()
+            .any(|h| h.file_path == "proto/billing.proto" && h.symbol == "ChargeRequest"),
+        "expected ChargeRequest to reference Money, got: {money_callers:?}"
+    );
+    let (req_callers, _) = engine
+        .impact("ChargeRequest", ImpactDirection::Callers, 1, false)
+        .expect("impact ChargeRequest");
+    assert!(
+        req_callers
+            .iter()
+            .any(|h| h.symbol == "grpc:BillingService.ChargeCard"),
+        "expected grpc:BillingService.ChargeCard to reference ChargeRequest, got: {req_callers:?}"
+    );
+
+    // GraphQL: gql:Query.invoice references Invoice, Invoice implements Node
+    let (inv_callers, _) = engine
+        .impact("Invoice", ImpactDirection::Callers, 1, false)
+        .expect("impact Invoice");
+    assert!(
+        inv_callers.iter().any(|h| h.symbol == "gql:Query.invoice"),
+        "expected gql:Query.invoice to reference Invoice, got: {inv_callers:?}"
+    );
+
+    // Terraform: aws_s3_bucket.uploads references var.env, output.bucket_arn references aws_s3_bucket.uploads
+    let (var_callers, _) = engine
+        .impact("var.env", ImpactDirection::Callers, 1, false)
+        .expect("impact var.env");
+    assert!(
+        var_callers
+            .iter()
+            .any(|h| h.symbol == "aws_s3_bucket.uploads"),
+        "expected aws_s3_bucket.uploads to reference var.env, got: {var_callers:?}"
+    );
+    let (bucket_callers, _) = engine
+        .impact("aws_s3_bucket.uploads", ImpactDirection::Callers, 1, false)
+        .expect("impact aws_s3_bucket.uploads");
+    assert!(
+        bucket_callers
+            .iter()
+            .any(|h| h.symbol == "output.bucket_arn"),
+        "expected output.bucket_arn to reference aws_s3_bucket.uploads, got: {bucket_callers:?}"
+    );
+}
+
+#[test]
+fn audit_regressions_kotlin_schemas_and_cas_invalidation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Kotlin: body containing "@Test" string must not mark function as test,
+    //    and annotation containing "interface " must not misclassify class as interface.
+    let kt_src = r#"
+@Suppress("interface ")
+class PaymentRunner {
+    fun renderHelp(): String {
+        return "Annotate tests with @Test"
+    }
+
+    @Test
+    fun checksBilling() {
+        renderHelp()
+    }
+}
+"#;
+    let parsed_kt =
+        fcg_core::extract::extract_file("src/PaymentRunner.kt", kt_src.as_bytes(), true);
+    let cls = parsed_kt
+        .symbols
+        .iter()
+        .find(|s| s.name == "PaymentRunner")
+        .expect("PaymentRunner class");
+    assert_eq!(cls.kind, fcg_core::ir::SymbolKind::Class);
+
+    let render_help = parsed_kt
+        .symbols
+        .iter()
+        .find(|s| s.name == "renderHelp")
+        .expect("renderHelp fn");
+    assert_eq!(render_help.flags & fcg_core::ir::SYM_FLAG_IS_TEST, 0);
+
+    let checks = parsed_kt
+        .symbols
+        .iter()
+        .find(|s| s.name == "checksBilling")
+        .expect("checksBilling fn");
+    assert_ne!(checks.flags & fcg_core::ir::SYM_FLAG_IS_TEST, 0);
+
+    // 2. Protobuf: reject traversal import, keep safe import.
+    let proto_src = r#"
+syntax = "proto3";
+import "../../etc/passwd";
+import "common/types.proto";
+message Order {
+    string id = 1;
+}
+"#;
+    let parsed_proto =
+        fcg_core::extract::extract_file("proto/order.proto", proto_src.as_bytes(), true);
+    assert!(parsed_proto
+        .imports
+        .iter()
+        .any(|i| i.specifier == "common/types.proto"));
+    assert!(!parsed_proto
+        .imports
+        .iter()
+        .any(|i| i.specifier.contains("passwd")));
+
+    // 3. GraphQL: inline `#` comment after implements/union must not leak into type refs.
+    let gql_src = r#"
+type User implements Node # primary user entity
+{
+    id: ID!
+}
+union SearchResult = User | Order # search union
+"#;
+    let parsed_gql = fcg_core::extract::extract_file("schema.graphql", gql_src.as_bytes(), true);
+    assert!(parsed_gql.type_refs.iter().any(|r| r.target_name == "Node"));
+    assert!(parsed_gql
+        .type_refs
+        .iter()
+        .any(|r| r.target_name == "Order"));
+    assert!(!parsed_gql
+        .type_refs
+        .iter()
+        .any(|r| r.target_name == "primary" || r.target_name == "search"));
+
+    // 4. Terraform: `#` and `}` inside quoted string must not break block or drop refs.
+    let tf_src = r##"
+resource "aws_s3_bucket" "assets" {
+    tags = {
+        color = "#ffffff"
+        note  = "brace } inside string"
+    }
+    bucket = var.bucket_name
+}
+"##;
+    let parsed_tf = fcg_core::extract::extract_file("infra/main.tf", tf_src.as_bytes(), true);
+    assert!(parsed_tf
+        .symbols
+        .iter()
+        .any(|s| s.name == "aws_s3_bucket.assets"));
+    assert!(parsed_tf
+        .calls
+        .iter()
+        .any(|c| c.callee == "var.bucket_name"));
+
+    // 5. CAS: stale FCGBLB02 blob on disk is treated as a miss and overwritten with FCGBLB03.
+    let cas = fcg_core::cas::CasStore::open(&dir.path().join("cas")).expect("cas open");
+    let hash = *blake3::hash(b"hello world").as_bytes();
+    let blob_path = cas.blob_path(&hash);
+    std::fs::create_dir_all(blob_path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&blob_path, b"FCGBLB02stale").expect("write stale blob");
+
+    assert!(
+        !cas.contains(&hash),
+        "stale FCGBLB02 blob must not count as a hit"
+    );
+    cas.put_blobs(&[fcg_core::cas::NewCasBlob {
+        hash,
+        size: 11,
+        flags: 0,
+        parsed: fcg_core::ir::ParsedFile::empty(fcg_core::ir::Lang::Text, b"hello world"),
+        trigrams: Vec::new(),
+    }])
+    .expect("overwrite stale blob");
+    assert!(
+        cas.contains(&hash),
+        "new FCGBLB03 blob must be written over stale blob"
+    );
+    let loaded = cas.load_blobs(&[hash]).expect("load");
+    assert!(loaded.contains_key(&hash));
+}
+
+#[test]
+fn common_symbol_names_avoid_unrelated_callers_and_support_disambiguation() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write(
+        root,
+        "src/ui/button.ts",
+        r#"
+export function render() {
+    return "<button/>";
+}
+"#,
+    );
+    write(
+        root,
+        "src/ui/page.ts",
+        r#"
+import { render } from "./button";
+export function mountPage() {
+    return render();
+}
+"#,
+    );
+    write(
+        root,
+        "src/legacy/table.ts",
+        r#"
+function render() {
+    return "<table/>";
+}
+"#,
+    );
+    write(
+        root,
+        "src/legacy/app.ts",
+        r#"
+export function runLegacy() {
+    return render();
+}
+"#,
+    );
+    write(
+        root,
+        "src/other/logger.ts",
+        r#"
+export function logStuff(client: any) {
+    console.log("hi");
+    client.render();
+    render();
+}
+"#,
+    );
+    write(
+        root,
+        "server/template.py",
+        r#"
+def render():
+    return "html"
+
+def view():
+    return render()
+"#,
+    );
+    write(
+        root,
+        "src/services/pool.ts",
+        r#"
+export class ServiceA {
+    close() { return 1; }
+}
+export class ServiceB {
+    close() { return 2; }
+}
+export function stopA(a: ServiceA) {
+    return a.close();
+}
+export function stopB(b: ServiceB) {
+    return b.close();
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // 1. Bare common symbol name prefers exported symbols and excludes unimported/method callers.
+    let (callers, _) = engine
+        .impact("render", ImpactDirection::Callers, 1, false)
+        .expect("impact render");
+    assert!(
+        callers.iter().any(|h| h.symbol == "mountPage"),
+        "expected mountPage in render callers, got: {callers:?}"
+    );
+    assert!(
+        !callers
+            .iter()
+            .any(|h| matches!(h.symbol.as_str(), "logStuff" | "runLegacy")),
+        "unrelated callers must not appear for common symbol `render`, got: {callers:?}"
+    );
+
+    // 1b. `path#Symbol` disambiguates even when multiple files export `render`.
+    let (ui_callers, _) = engine
+        .impact(
+            "src/ui/button.ts#render",
+            ImpactDirection::Callers,
+            1,
+            false,
+        )
+        .expect("impact src/ui/button.ts#render");
+    assert!(
+        ui_callers.iter().any(|h| h.symbol == "mountPage"),
+        "expected mountPage for src/ui/button.ts#render, got: {ui_callers:?}"
+    );
+    assert!(
+        !ui_callers.iter().any(|h| h.symbol == "view"),
+        "Python view must not appear for src/ui/button.ts#render, got: {ui_callers:?}"
+    );
+
+    // 2. `path#Symbol` targets the specific file's symbol in `impact`.
+    let (legacy_callers, _) = engine
+        .impact(
+            "src/legacy/table.ts#render",
+            ImpactDirection::Callers,
+            1,
+            false,
+        )
+        .expect("impact path#Symbol");
+    assert!(
+        legacy_callers.iter().any(|h| h.symbol == "runLegacy"),
+        "expected runLegacy for src/legacy/table.ts#render, got: {legacy_callers:?}"
+    );
+    assert!(
+        !legacy_callers.iter().any(|h| h.symbol == "mountPage"),
+        "mountPage must not appear for src/legacy/table.ts#render, got: {legacy_callers:?}"
+    );
+
+    // 3. `Type.method` disambiguates same-named methods across classes.
+    let (a_callers, _) = engine
+        .impact("ServiceA.close", ImpactDirection::Callers, 1, false)
+        .expect("impact ServiceA.close");
+    assert!(
+        a_callers.iter().any(|h| h.symbol == "stopA"),
+        "expected stopA for ServiceA.close, got: {a_callers:?}"
+    );
+    assert!(
+        !a_callers.iter().any(|h| h.symbol == "stopB"),
+        "stopB must not appear for ServiceA.close, got: {a_callers:?}"
+    );
+}
+
+#[test]
+fn cached_graph_rechecks_live_ignore_rules_for_text_and_slices() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write(root, "src/notes.txt", "visible marker");
+    let engine = Engine::open(root).unwrap().with_no_sync(true);
+    engine.sync().unwrap();
+    let spans = ["src/notes.txt:1".to_owned()];
+    assert_eq!(engine.slice(&spans, 0).unwrap().len(), 1);
+    assert!(!engine
+        .find("marker", FindKind::Text, None)
+        .unwrap()
+        .is_empty());
+    write(root, "src/.fcgignore", "notes.txt\n");
+    write(root, "src/notes.txt", "private marker");
+    assert!(engine.slice(&spans, 0).unwrap().is_empty());
+    assert!(engine
+        .find("marker", FindKind::Text, None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn identical_bytes_do_not_share_path_dependent_extraction() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let sql = "CREATE TABLE customer (id INT);";
+    write(root, "a.sql", sql);
+    let engine = Engine::open(root).unwrap();
+    engine.sync().unwrap();
+    write(root, "notes.txt", sql);
+    assert_eq!(engine.sync().unwrap().cas_misses, 1);
+    assert!(engine.outline(&["notes.txt".into()], 2).unwrap().is_empty());
+    assert_eq!(engine.outline(&["a.sql".into()], 2).unwrap().len(), 1);
+}
+
+#[test]
+fn unresolved_this_does_not_dispatch_to_a_sibling_class() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "code.ts",
+        "class A { run() { this.save(); } }\nclass B { save() {} invoke() { this.save(); } }",
+    );
+    let engine = Engine::open(dir.path()).unwrap();
+    let (hits, _) = engine
+        .impact("B.save", ImpactDirection::Callers, 1, false)
+        .unwrap();
+    assert!(hits.iter().any(|h| h.symbol == "invoke"));
+    assert!(!hits.iter().any(|h| h.symbol == "run"));
+}
+
+#[test]
+fn common_method_buckets_preserve_typed_dispatch() {
+    let dir = TempDir::new().unwrap();
+    let mut src = String::new();
+    for i in 0..200 {
+        src.push_str(&format!("class C{i} {{ save() {{}} }}\n"));
+    }
+    src.push_str(
+        "function typed(c: C199) { c.save(); }\nfunction unknown(obj: any) { obj.save(); }",
+    );
+    write(dir.path(), "code.ts", &src);
+    let engine = Engine::open(dir.path()).unwrap();
+    let (hits, _) = engine
+        .impact("C199.save", ImpactDirection::Callers, 1, false)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].symbol, "typed");
+}
+
+#[test]
+fn test_only_targets_require_explicit_opt_in() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "tests/helper.ts",
+        "export function testHelper() {}",
+    );
+    write(
+        dir.path(),
+        "app.ts",
+        "import { testHelper } from './tests/helper';\nexport function run() { testHelper(); }",
+    );
+    let engine = Engine::open(dir.path()).unwrap();
+    for target in [
+        "testHelper",
+        "tests/helper.ts#testHelper",
+        "tests/helper.ts",
+    ] {
+        let hits = |include| {
+            engine
+                .impact(target, ImpactDirection::Callers, 1, include)
+                .unwrap()
+                .0
+        };
+        assert!(hits(false).is_empty(), "{target}");
+        assert!(hits(true).iter().any(|h| h.symbol == "run"), "{target}");
+    }
+    assert!(engine
+        .trace("run", "testHelper", 2, 1, false)
+        .unwrap()
+        .paths
+        .is_empty());
+    assert!(!engine
+        .trace("run", "testHelper", 2, 1, true)
+        .unwrap()
+        .paths
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn binary_probe_rejects_fifo_without_a_writer() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(fcg_core::walker::is_likely_binary(&path).is_err())
+            .unwrap()
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap());
+}

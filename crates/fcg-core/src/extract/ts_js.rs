@@ -2045,6 +2045,39 @@ impl<'a> ExtractCtx<'a> {
         let leaf_tag = tag_name.rsplit('.').next().unwrap_or(tag_name);
         let line = Self::line_start(node);
 
+        // Emit component composition call edges for PascalCase JSX components
+        // (e.g. `<Button />`, `<Dialog.Trigger />`) so `impact` and `trace` follow UI usage.
+        if leaf_tag != "Fragment" && tag_name != "React.Fragment" {
+            if let Some((root, member)) = tag_name.split_once('.') {
+                let first_ok = root.bytes().next().is_some_and(|b| b.is_ascii_uppercase());
+                if first_ok && !member.is_empty() {
+                    self.parsed.calls.push(RawCall {
+                        caller_sym_idx: enclosing_sym,
+                        receiver: Some(root.to_owned()),
+                        callee: member.rsplit('.').next().unwrap_or(member).to_owned(),
+                        line,
+                    });
+                    self.parsed.calls.push(RawCall {
+                        caller_sym_idx: enclosing_sym,
+                        receiver: None,
+                        callee: root.to_owned(),
+                        line,
+                    });
+                }
+            } else if tag_name
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_uppercase())
+            {
+                self.parsed.calls.push(RawCall {
+                    caller_sym_idx: enclosing_sym,
+                    receiver: None,
+                    callee: tag_name.to_owned(),
+                    line,
+                });
+            }
+        }
+
         if leaf_tag == "Route" {
             let mut path_raw: Option<String> = None;
             let mut targets: Vec<String> = Vec::new();
