@@ -2,6 +2,24 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.4] - 2026-12-16
+
+### Added
+- **JSX & CSS/SCSS/Tailwind cross-boundary extraction**: emit JSX component composition call edges (`<Component />`) and zero-grammar CSS/SCSS/Tailwind design-token (`--token`), `var(...)`, `@import`/`@use`, and `.module.css` import/reference edges.
+- **Zero-grammar schema & infrastructure extractors**: extract SQL (`CREATE TABLE/VIEW/FUNCTION/PROCEDURE/TRIGGER/TYPE/INDEX`, `ALTER TABLE`, `REFERENCES`/`FROM`/`JOIN`), Prisma (`model`/`view`/`enum`/`type`/`datasource`/`generator`, field relations, `@@map`), Dockerfile (`FROM ... AS`, `COPY --from`, `ARG`/`ENV`/`EXPOSE`, local script/file refs), and GitHub Actions YAML (`needs:` job edges, local `uses: ./.github/...`, local script `run:` refs) with zero added grammar bloat.
+- **Fast CLI query paths**: add global `--no-sync` flag and `FCG_NO_SYNC=1` environment variable for instant read-only queries on already-indexed repositories.
+- **Benchmarks**: add `gpt-6-luna` (`effort=medium`) Vite benchmark results (3/3 pass, -39.1% tokens).
+
+### Performance
+- **Parallel repository walker**: switch initial and incremental scanning to `ignore::WalkBuilder::build_parallel()`.
+- **Lazy mmap index loading**: defer mapping `graph.csr`, `trigram.idx`, and `bm25.idx` until a command actually needs each index.
+- **Faster `outline`**: optimize `Engine::outline()` from `O(total_symbols)` to `O(files + target_symbols)`.
+
+### Security & Fixed
+- **CodeQL & OpenSSF Scorecard hardening**: resolve static-analysis and workflow security alerts.
+- **Git worktree & walker confinement**: validate `.git/HEAD` symbolic ref targets in `read_git_head` against path traversal, harden `force_include` against traversal segments, and confine `follow_symlinks` targets to `repo_root`.
+- **UI & file-read hardening**: prevent cross-placeholder injection in `fcg ui` HTML rendering (`split_once`), verify regular files before opening in browser, bound `sync_locked` file reads against TOCTOU/FIFO/OOM, clamp `context_lines` in `Engine::slice()` and MCP `fcg_slice`, and guard `estimate_tokens` against integer overflow.
+
 ## [0.3.3] - 2026-12-16
 
 ### Added
