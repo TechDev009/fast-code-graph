@@ -30,7 +30,7 @@ ignore = "0.4"
 libc = "0.2"
 memchr = "2.8"
 memmap2 = "0.9"
-notify = "8"
+notify = "9"
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 rayon = "1.12"
 roaring = "0.12"
