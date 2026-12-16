@@ -1712,7 +1712,9 @@ fn resolve_import_for_lang(
         | Lang::Ruby
         | Lang::Php
         | Lang::Bash
-        | Lang::GenericCode => resolver.resolve_polyglot_import(lang, from_file, specifier),
+        | Lang::GenericCode
+        | Lang::Yaml
+        | Lang::Text => resolver.resolve_polyglot_import(lang, from_file, specifier),
         _ => None,
     }
 }

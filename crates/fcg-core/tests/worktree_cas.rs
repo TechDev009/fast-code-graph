@@ -238,3 +238,24 @@ force_include = ["generated/types.d.ts"]
     let stats = engine.sync().expect("sync");
     assert_eq!(stats.files_indexed, 2);
 }
+
+#[test]
+fn slice_clamps_huge_context_lines_to_preserve_requested_span() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let mut src = String::new();
+    for i in 1..=200 {
+        src.push_str(&format!("export const line_{i} = {i};\n"));
+    }
+    fs::write(root.join("big.ts"), src).expect("write big.ts");
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let slices = engine
+        .slice(&["big.ts:150-152".to_owned()], 1_000_000)
+        .expect("slice");
+    assert_eq!(slices.len(), 1);
+    assert_eq!(slices[0].line_start, 100);
+    assert_eq!(slices[0].line_end, 200);
+}

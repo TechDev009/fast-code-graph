@@ -150,8 +150,9 @@ impl Lang {
 fn is_generic_code_ext(lower: &str) -> bool {
     const EXTS: &[&str] = &[
         ".swift", ".kt", ".kts", ".dart", ".zig", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl",
-        ".pm", ".r", ".sql", ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf",
-        ".hcl", ".proto", ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
+        ".pm", ".r", ".sql", ".prisma", ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1",
+        ".jl", ".tf", ".hcl", ".proto", ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr",
+        ".erl",
     ];
     EXTS.iter().any(|ext| lower.ends_with(ext))
 }

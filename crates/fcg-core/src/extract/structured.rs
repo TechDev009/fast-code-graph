@@ -1,8 +1,15 @@
-use crate::ir::{compact_signature, Lang, ParsedFile, RawSymbol, SymbolKind, SYM_FLAG_EXPORTED};
+use std::borrow::Cow;
+use std::collections::HashSet;
+
+use crate::ir::{
+    compact_signature, Lang, ParsedFile, RawCall, RawSymbol, SymbolKind, SYM_FLAG_EXPORTED,
+};
 
 const MAX_CONFIG_SYMBOLS: usize = 512;
 const MAX_CONFIG_DEPTH: usize = 16;
 const MAX_JSON_STACK: usize = 64;
+const MAX_STYLESHEET_CALLS: usize = 2048;
+const MAX_STYLESHEET_LINE_LEN: usize = 2048;
 
 pub fn extract_structured(lang: Lang, bytes: &[u8]) -> ParsedFile {
     let mut parsed = ParsedFile::empty(lang, bytes);
@@ -320,4 +327,215 @@ fn parse_json_key_line(trimmed: &str) -> Option<(&str, &str)> {
         i += 1;
     }
     None
+}
+
+fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+/// Zero-allocation check for stylesheet file extensions (`.css`, `.scss`, `.sass`, `.less`).
+pub fn is_stylesheet_path(rel_path: &str) -> bool {
+    ends_with_ignore_ascii_case(rel_path, ".css")
+        || ends_with_ignore_ascii_case(rel_path, ".scss")
+        || ends_with_ignore_ascii_case(rel_path, ".sass")
+        || ends_with_ignore_ascii_case(rel_path, ".less")
+}
+
+fn is_css_module_path(rel_path: &str) -> bool {
+    ends_with_ignore_ascii_case(rel_path, ".module.css")
+        || ends_with_ignore_ascii_case(rel_path, ".module.scss")
+        || ends_with_ignore_ascii_case(rel_path, ".module.sass")
+        || ends_with_ignore_ascii_case(rel_path, ".module.less")
+}
+
+fn is_css_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Strips `/* ... */` block comments (tracking multi-line state) and `//` line comments
+/// (ignoring `://` URLs). Borrows without allocating when no comment markers are present.
+fn strip_css_comments<'a>(line: &'a str, in_block_comment: &mut bool) -> Cow<'a, str> {
+    if !*in_block_comment && !line.contains("/*") && !line.contains("//") {
+        return Cow::Borrowed(line);
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+
+    while i < bytes.len() {
+        if *in_block_comment {
+            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                *in_block_comment = false;
+                i += 2;
+                seg_start = i;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            out.push_str(&line[seg_start..i]);
+            out.push(' ');
+            *in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if i + 1 < bytes.len()
+            && bytes[i] == b'/'
+            && bytes[i + 1] == b'/'
+            && (i == 0 || bytes[i - 1] != b':')
+        {
+            out.push_str(&line[seg_start..i]);
+            return Cow::Owned(out);
+        }
+        i += 1;
+    }
+
+    if !*in_block_comment && seg_start < line.len() {
+        out.push_str(&line[seg_start..]);
+    }
+    Cow::Owned(out)
+}
+
+/// Extracts CSS/SCSS/Tailwind design tokens (`--token: value`), `var(--token)` usages as call
+/// edges, and `.module.css`/`.module.scss` class selectors as structured symbols.
+pub fn extract_stylesheet(rel_path: &str, bytes: &[u8]) -> ParsedFile {
+    let mut parsed = ParsedFile::empty(Lang::Text, bytes);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return parsed;
+    };
+    let is_css_module = is_css_module_path(rel_path);
+
+    let mut brace_depth: usize = 0;
+    let mut rule_sym: Option<(u32, usize)> = None;
+    let mut in_block_comment = false;
+    let mut seen_calls: HashSet<(Option<u32>, String)> = HashSet::new();
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        // Skip minified single-line CSS bundles.
+        if raw_line.len() > MAX_STYLESHEET_LINE_LEN {
+            continue;
+        }
+        let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+        let cleaned = strip_css_comments(raw_line, &mut in_block_comment);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let mut line_sym: Option<u32> = None;
+
+        // CSS module class selector (e.g. `.primaryButton {`)
+        if is_css_module && trimmed.starts_with('.') && trimmed.contains('{') {
+            let after_dot = &trimmed[1..];
+            let end = after_dot
+                .bytes()
+                .take_while(|&b| is_css_ident_byte(b))
+                .count();
+            let class_name = &after_dot[..end];
+            if !class_name.is_empty() && parsed.symbols.len() < MAX_CONFIG_SYMBOLS {
+                let sym_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+                parsed.symbols.push(RawSymbol {
+                    name: class_name.to_owned(),
+                    parent: None,
+                    kind: SymbolKind::ConfigKey,
+                    line_start: line_no,
+                    line_end: line_no,
+                    signature: compact_signature(trimmed, 120),
+                    flags: SYM_FLAG_EXPORTED,
+                });
+                rule_sym = Some((sym_idx, brace_depth + 1));
+            }
+        }
+
+        // CSS custom property / Tailwind @theme token definition (`--color-primary: #10b981;`)
+        if trimmed.starts_with("--") {
+            if let Some((lhs, _rhs)) = trimmed.split_once(':') {
+                let token = lhs.trim();
+                if token.len() > 2
+                    && token.bytes().all(is_css_ident_byte)
+                    && parsed.symbols.len() < MAX_CONFIG_SYMBOLS
+                {
+                    let sym_idx = u32::try_from(parsed.symbols.len()).unwrap_or(u32::MAX);
+                    parsed.symbols.push(RawSymbol {
+                        name: token.to_owned(),
+                        parent: None,
+                        kind: SymbolKind::ConfigKey,
+                        line_start: line_no,
+                        line_end: line_no,
+                        signature: compact_signature(trimmed, 120),
+                        flags: SYM_FLAG_EXPORTED,
+                    });
+                    line_sym = Some(sym_idx);
+                }
+            }
+        }
+
+        // Extract `var(--token)` references as deduplicated, bounded graph call edges.
+        let caller = line_sym.or_else(|| rule_sym.map(|(s, _)| s));
+        extract_css_var_calls(trimmed, caller, line_no, &mut parsed.calls, &mut seen_calls);
+
+        // Update brace depth and extend/close active CSS module rule span.
+        for b in trimmed.bytes() {
+            match b {
+                b'{' => brace_depth = brace_depth.saturating_add(1),
+                b'}' => brace_depth = brace_depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if let Some((sidx, open_depth)) = rule_sym {
+            if let Some(sym) = parsed.symbols.get_mut(sidx as usize) {
+                sym.line_end = line_no;
+            }
+            if brace_depth < open_depth {
+                rule_sym = None;
+            }
+        }
+    }
+
+    parsed
+}
+
+fn extract_css_var_calls(
+    trimmed: &str,
+    caller: Option<u32>,
+    line_no: u32,
+    calls: &mut Vec<RawCall>,
+    seen: &mut HashSet<(Option<u32>, String)>,
+) {
+    let bytes = trimmed.as_bytes();
+    let mut offset = 0usize;
+    while calls.len() < MAX_STYLESHEET_CALLS {
+        let Some(rel) = trimmed[offset..].find("var(") else {
+            break;
+        };
+        let pos = offset + rel;
+        let boundary_ok = pos == 0 || !is_css_ident_byte(bytes[pos - 1]);
+        offset = pos + 4;
+        if !boundary_ok {
+            continue;
+        }
+        let after_ws = trimmed[offset..].trim_start();
+        if !after_ws.starts_with("--") {
+            continue;
+        }
+        let end = after_ws
+            .bytes()
+            .take_while(|&b| is_css_ident_byte(b))
+            .count();
+        if end > 2 {
+            let token = &after_ws[..end];
+            let key = (caller, token.to_owned());
+            if seen.insert(key) {
+                calls.push(RawCall {
+                    caller_sym_idx: caller,
+                    receiver: None,
+                    callee: token.to_owned(),
+                    line: line_no,
+                });
+            }
+        }
+    }
 }

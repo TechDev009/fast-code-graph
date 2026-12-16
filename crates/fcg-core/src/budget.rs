@@ -1,6 +1,6 @@
 /// Conservative token estimator (~3.8 bytes per token for code/paths).
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.len() * 10).div_ceil(38)
+    text.len().saturating_mul(10).div_ceil(38)
 }
 
 /// Exact maximum byte length whose `estimate_tokens` is `<= max_tokens`.

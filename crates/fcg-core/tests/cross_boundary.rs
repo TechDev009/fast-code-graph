@@ -1864,3 +1864,314 @@ fn git_affected_handles_unicode_and_spaced_filenames() {
         res.direct
     );
 }
+
+#[test]
+fn jsx_component_composition_and_css_design_tokens_connect() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    write(
+        root,
+        "src/styles/theme.css",
+        ":root {\n  --color-accent: #10b981;\n  --radius-card: 16px;\n  --commented-out: #000;\n}\n",
+    );
+    write(
+        root,
+        "src/components/Button.module.css",
+        ".primaryBtn {\n  --btn-pad: 8px;\n  &:hover { color: red; }\n  background: var(--color-accent); /* start\n  border-color: var(--commented-out);\n  */ border-radius: var( --radius-card );\n  --ignored: myvar(--commented-out);\n}\n",
+    );
+    write(
+        root,
+        "src/components/Button.tsx",
+        "import styles from './Button.module.css';\nexport function Button() {\n  return <button className={styles.primaryBtn}>Go</button>;\n}\n",
+    );
+    write(
+        root,
+        "src/components/Dialog.tsx",
+        "export const Dialog = { Trigger: () => <button /> };\n",
+    );
+    write(
+        root,
+        "src/pages/DashboardPage.tsx",
+        "import { Button } from '../components/Button';\nimport { Dialog } from '../components/Dialog';\nexport function DashboardPage() {\n  return <div><Button /><Dialog.Trigger /></div>;\n}\n",
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // 1. JSX component composition: impact on Button & Dialog traces to DashboardPage
+    let (btn_callers, _) = engine
+        .impact("Button", ImpactDirection::Callers, 2, false)
+        .expect("Button impact");
+    assert!(
+        btn_callers.iter().any(|h| h.symbol == "DashboardPage"),
+        "expected DashboardPage in Button impact, got: {btn_callers:?}"
+    );
+    let (dlg_callers, _) = engine
+        .impact("Dialog", ImpactDirection::Callers, 2, false)
+        .expect("Dialog impact");
+    assert!(
+        dlg_callers.iter().any(|h| h.symbol == "DashboardPage"),
+        "expected DashboardPage in Dialog impact, got: {dlg_callers:?}"
+    );
+
+    // 2. CSS design tokens & CSS modules: find + impact on --color-accent and primaryBtn
+    let token_hits = engine
+        .find("--color-accent", FindKind::All, None)
+        .expect("find --color-accent");
+    assert!(
+        token_hits.iter().any(|h| h.path.ends_with("theme.css")),
+        "expected theme.css in --color-accent symbol search, got: {token_hits:?}"
+    );
+    let (token_callers, _) = engine
+        .impact("--color-accent", ImpactDirection::Callers, 2, false)
+        .expect("--color-accent impact");
+    assert!(
+        token_callers
+            .iter()
+            .any(|h| h.file_path.ends_with("Button.module.css") && h.symbol == "primaryBtn"),
+        "expected Button.module.css::primaryBtn in --color-accent impact, got: {token_callers:?}"
+    );
+    let (radius_callers, _) = engine
+        .impact("--radius-card", ImpactDirection::Callers, 2, false)
+        .expect("--radius-card impact");
+    assert!(
+        radius_callers
+            .iter()
+            .any(|h| h.file_path.ends_with("Button.module.css") && h.symbol == "primaryBtn"),
+        "expected Button.module.css::primaryBtn in --radius-card impact after block comment, got: {radius_callers:?}"
+    );
+    let (commented_callers, _) = engine
+        .impact("--commented-out", ImpactDirection::Callers, 2, false)
+        .expect("--commented-out impact");
+    assert!(
+        !commented_callers
+            .iter()
+            .any(|h| h.file_path.ends_with("Button.module.css")),
+        "did not expect commented/myvar --commented-out in Button.module.css callers, got: {commented_callers:?}"
+    );
+    let cls_hits = engine
+        .find("primaryBtn", FindKind::All, None)
+        .expect("find primaryBtn");
+    assert!(
+        cls_hits
+            .iter()
+            .any(|h| h.path.ends_with("Button.module.css")),
+        "expected Button.module.css in primaryBtn symbol search, got: {cls_hits:?}"
+    );
+}
+
+#[test]
+fn sql_prisma_dockerfile_and_github_actions_connect() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    // 1. SQL schema with IF NOT EXISTS, quoted schema prefix, foreign keys, views, enums
+    write(
+        root,
+        "db/migrations/001_init.sql",
+        r#"
+CREATE TYPE order_status AS ENUM ('pending', 'paid');
+
+CREATE TABLE IF NOT EXISTS public."users" (
+    id BIGINT PRIMARY KEY,
+    email TEXT NOT NULL
+);
+
+CREATE TABLE invoices (
+    id BIGINT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES public."users"(id),
+    status order_status NOT NULL
+);
+
+CREATE OR REPLACE VIEW active_invoices AS
+SELECT i.id, u.email
+FROM invoices i
+JOIN users u ON u.id = i.user_id;
+"#,
+    );
+
+    // 2. Prisma schema linking models, enums, and SQL table via @@map
+    write(
+        root,
+        "prisma/schema.prisma",
+        r#"
+enum OrderStatus {
+  PENDING
+  PAID
+}
+
+model UserAccount {
+  id       Int             @id
+  invoices InvoiceRecord[]
+  @@map("users")
+}
+
+model InvoiceRecord {
+  id     Int         @id
+  author UserAccount @relation(fields: [userId], references: [id])
+  status OrderStatus
+}
+"#,
+    );
+
+    // 3. Multi-stage Dockerfile + local scripts
+    write(root, "scripts/start.sh", "#!/bin/sh\necho start\n");
+    write(
+        root,
+        "scripts/check.py",
+        "def run_check():\n    return True\n",
+    );
+    write(
+        root,
+        "Dockerfile",
+        r#"
+FROM node:20-alpine AS builder
+ARG NODE_ENV=production
+COPY scripts/start.sh /app/start.sh
+
+FROM node:20-slim AS runtime
+COPY --from=builder /app/start.sh /app/start.sh
+EXPOSE 8080
+CMD ["sh", "./scripts/start.sh"]
+"#,
+    );
+
+    // 4. GitHub Actions workflow with job `needs`, reusable workflow, and script `run:`
+    write(
+        root,
+        ".github/workflows/reusable.yml",
+        "name: Reusable\non: workflow_call\njobs:\n  sub:\n    runs-on: ubuntu-latest\n",
+    );
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        r#"
+name: CI
+on: [push]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/check.py
+  test:
+    needs: lint
+    uses: ./.github/workflows/reusable.yml
+  deploy:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // SQL: `users` extracted cleanly (not "IF"), referenced by `invoices`, `active_invoices`, and Prisma `UserAccount`
+    let user_tbl_hits = engine
+        .find("users", FindKind::All, None)
+        .expect("find users");
+    assert!(
+        user_tbl_hits
+            .iter()
+            .any(|h| h.path == "db/migrations/001_init.sql"),
+        "expected SQL table users in 001_init.sql, got: {user_tbl_hits:?}"
+    );
+    let (sql_callers, _) = engine
+        .impact("users", ImpactDirection::Callers, 1, false)
+        .expect("impact users");
+    assert!(
+        sql_callers.iter().any(|h| h.symbol == "invoices"),
+        "expected SQL FK table invoices in users impact, got: {sql_callers:?}"
+    );
+    assert!(
+        sql_callers.iter().any(|h| h.symbol == "active_invoices"),
+        "expected SQL view active_invoices in users impact, got: {sql_callers:?}"
+    );
+    assert!(
+        sql_callers
+            .iter()
+            .any(|h| h.symbol == "UserAccount" && h.file_path == "prisma/schema.prisma"),
+        "expected Prisma model UserAccount via @@map(\"users\") in users impact, got: {sql_callers:?}"
+    );
+
+    // Prisma: `UserAccount` and `OrderStatus` impact -> `InvoiceRecord`
+    let (prisma_callers, _) = engine
+        .impact("UserAccount", ImpactDirection::Callers, 1, false)
+        .expect("impact UserAccount");
+    assert!(
+        prisma_callers.iter().any(|h| h.symbol == "InvoiceRecord"),
+        "expected InvoiceRecord in UserAccount impact, got: {prisma_callers:?}"
+    );
+    let (enum_callers, _) = engine
+        .impact("OrderStatus", ImpactDirection::Callers, 1, false)
+        .expect("impact OrderStatus");
+    assert!(
+        enum_callers.iter().any(|h| h.symbol == "InvoiceRecord"),
+        "expected InvoiceRecord in OrderStatus impact, got: {enum_callers:?}"
+    );
+
+    // Dockerfile: `builder` stage -> `runtime` stage, `port:8080`, and `scripts/start.sh` -> `Dockerfile`
+    let (stage_callers, _) = engine
+        .impact("builder", ImpactDirection::Callers, 1, false)
+        .expect("impact builder");
+    assert!(
+        stage_callers
+            .iter()
+            .any(|h| h.symbol == "runtime" && h.file_path == "Dockerfile"),
+        "expected runtime stage in builder impact, got: {stage_callers:?}"
+    );
+    let port_hits = engine
+        .find("port:8080", FindKind::All, None)
+        .expect("find port:8080");
+    assert!(
+        port_hits.iter().any(|h| h.path == "Dockerfile"),
+        "expected Dockerfile in port:8080 search, got: {port_hits:?}"
+    );
+    let (start_callers, _) = engine
+        .impact("scripts/start.sh", ImpactDirection::Callers, 1, false)
+        .expect("impact scripts/start.sh");
+    assert!(
+        start_callers.iter().any(|h| h.file_path == "Dockerfile"),
+        "expected Dockerfile in scripts/start.sh callers, got: {start_callers:?}"
+    );
+
+    // GitHub Actions: `lint` -> `test`/`deploy`, `scripts/check.py` -> `ci.yml`, `reusable.yml` -> `ci.yml`
+    let (lint_callers, _) = engine
+        .impact("lint", ImpactDirection::Callers, 1, false)
+        .expect("impact lint");
+    assert!(
+        lint_callers
+            .iter()
+            .any(|h| h.symbol == "test" && h.file_path == ".github/workflows/ci.yml"),
+        "expected test job in lint impact, got: {lint_callers:?}"
+    );
+    assert!(
+        lint_callers
+            .iter()
+            .any(|h| h.symbol == "deploy" && h.file_path == ".github/workflows/ci.yml"),
+        "expected deploy job in lint impact, got: {lint_callers:?}"
+    );
+    let (check_callers, _) = engine
+        .impact("scripts/check.py", ImpactDirection::Callers, 1, false)
+        .expect("impact scripts/check.py");
+    assert!(
+        check_callers
+            .iter()
+            .any(|h| h.file_path == ".github/workflows/ci.yml"),
+        "expected ci.yml in scripts/check.py callers, got: {check_callers:?}"
+    );
+    let (reusable_callers, _) = engine
+        .impact(
+            ".github/workflows/reusable.yml",
+            ImpactDirection::Callers,
+            1,
+            false,
+        )
+        .expect("impact reusable.yml");
+    assert!(
+        reusable_callers
+            .iter()
+            .any(|h| h.file_path == ".github/workflows/ci.yml"),
+        "expected ci.yml in reusable.yml callers, got: {reusable_callers:?}"
+    );
+}
