@@ -958,6 +958,18 @@ impl CodeGraph {
         })
     }
 
+    /// Iterates over all outgoing forward edges from `sym_id` without allocating.
+    pub fn outgoing_edges(&self, sym_id: u32) -> impl Iterator<Item = PackedEdge> + '_ {
+        let (start, end) = self.edge_range(sym_id, false);
+        (start..end).filter_map(|idx| self.read_edge(idx, false))
+    }
+
+    /// Iterates over all incoming reverse edges into `sym_id` without allocating.
+    pub fn incoming_edges(&self, sym_id: u32) -> impl Iterator<Item = PackedEdge> + '_ {
+        let (start, end) = self.edge_range(sym_id, true);
+        (start..end).filter_map(|idx| self.read_edge(idx, true))
+    }
+
     /// Hub-dampened BFS blast-radius query from seed symbol IDs.
     pub fn impact(
         &self,

@@ -2,6 +2,23 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Multi-repo / microservices workspace graph (`fcg workspace`)**: discover `fcg.workspace.toml` (or `[workspace]` in `.fcg.toml`) and run `fcg workspace sync`, `status`, `find`, `impact`, `trace`, and `affected` across multiple repositories. Bridges shared `SymbolKind::Route` endpoints (HTTP, gRPC, GraphQL) and trigram-indexed client consumers (e.g., `fetch('/api/orders')`) across repo boundaries without merging indexes or duplicating CAS storage.
+- **PR & diff risk briefings (`fcg review`)**: analyze any git ref or two-dot/three-dot range (`HEAD`, `main..HEAD`, `git:main...HEAD`) to report changed files, exported/route symbol changes, transitive blast radius, untested changed symbols, affected test suites, and boundary violations. Supports `--markdown` (PR-comment-ready output) and `--json`.
+- **Graph-powered code health (`fcg dead`, `fcg cycles`, `fcg boundaries`)**:
+  - `fcg dead`: detect unused non-test symbols with zero incoming graph references (`--exported-only`, `--ignore`, `--limit`, `--json`).
+  - `fcg cycles`: detect circular file/module import dependencies via iterative Tarjan SCC (`--fail-on-cycle` for CI gates).
+  - `fcg boundaries`: enforce architectural layer rules configured via `[[boundaries]]` in `.fcg.toml` (`--fail-on-violation` for CI gates).
+- **Conceptual / synonym retrieval layer (`[search]`)**: zero-embedding, zero-index-format-change query-time synonym expansion across built-in software engineering concepts (auth, billing, database, cache, queue, retry, logging, etc.) plus custom `[search.synonyms]` in `.fcg.toml`. Exact matches score at `1.0x` and synonym-expanded terms at `0.55x` in `Engine::find` and `Engine::explore`.
+
+### Security & Fixed
+- **Hardened git ref validation**: `is_safe_git_ref` accepts safe two-dot (`a..b`) and three-dot (`a...b`) ranges while rejecting flag injection (`-` on either side), `....`, leading/trailing `.` or `/`, and multi-range strings (`a..b..c`).
+- **Markdown injection protection**: sanitized inline code, newlines, and control characters in `fcg review --markdown` output.
+- **Workspace & health resource bounds**: added canonical path deduplication, repo name validation, and DoS/memory caps across workspace repos/routes/hops/trace paths, boundary violations, and synonym expansion.
+- **BM25 single-token precision**: gated single-token BM25 fallback in `Engine::find` on active synonym expansion to prevent unrelated substring/BM25 false positives on exact identifier queries.
+
 ## [0.3.5] - 2026-12-16
 
 ### Fixed

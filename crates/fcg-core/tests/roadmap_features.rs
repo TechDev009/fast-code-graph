@@ -1,0 +1,379 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use fcg_core::graph::ImpactDirection;
+use fcg_core::review::format_review_markdown;
+use fcg_core::workspace::WorkspaceEngine;
+use fcg_core::{Engine, FindKind};
+use tempfile::tempdir;
+
+fn write_file(root: &Path, rel: &str, content: &str) {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(full, content).unwrap();
+}
+
+#[test]
+fn feature4_conceptual_synonyms_builtin_and_custom() {
+    let dir = tempdir().unwrap();
+    write_file(
+        dir.path(),
+        ".fcg.toml",
+        r#"
+[search]
+enable_synonyms = true
+
+[search.synonyms]
+"order pipeline" = ["fulfillment_engine"]
+"#,
+    );
+    write_file(
+        dir.path(),
+        "src/limiter.ts",
+        r#"
+export function throttleRequests(clientId: string): boolean {
+    return clientId.length > 0;
+}
+export function fulfillmentEngine(orderId: string): string {
+    return orderId;
+}
+"#,
+    );
+
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+
+    // Built-in synonym: "rate limit" -> "throttle"
+    let hits = engine.find("rate limit", FindKind::All, None).unwrap();
+    assert!(
+        hits.iter().any(|h| h.label.contains("throttleRequests")),
+        "expected synonym hit for throttleRequests, got: {hits:?}"
+    );
+
+    // Custom multi-word synonym: "order pipeline" -> "fulfillment_engine"
+    let custom_hits = engine.find("order pipeline", FindKind::All, None).unwrap();
+    assert!(
+        custom_hits
+            .iter()
+            .any(|h| h.label.contains("fulfillmentEngine")),
+        "expected custom synonym hit for fulfillmentEngine, got: {custom_hits:?}"
+    );
+}
+
+#[test]
+fn feature3_health_dead_cycles_and_boundaries() {
+    let dir = tempdir().unwrap();
+    write_file(
+        dir.path(),
+        ".fcg.toml",
+        r#"
+[[boundaries]]
+name = "ui-no-db"
+from = ["src/ui/**"]
+deny = ["src/db/**"]
+allow = ["src/db/types.ts"]
+"#,
+    );
+
+    // Circular import chain: a -> b -> c -> a
+    write_file(
+        dir.path(),
+        "src/cycle/a.ts",
+        r#"
+import { fnB } from './b';
+export function fnA() { return fnB(); }
+"#,
+    );
+    write_file(
+        dir.path(),
+        "src/cycle/b.ts",
+        r#"
+import { fnC } from './c';
+export function fnB() { return fnC(); }
+"#,
+    );
+    write_file(
+        dir.path(),
+        "src/cycle/c.ts",
+        r#"
+import { fnA } from './a';
+export function fnC() { return fnA(); }
+"#,
+    );
+
+    // Dead symbol vs live symbol
+    write_file(
+        dir.path(),
+        "src/dead.ts",
+        r#"
+export function unusedLegacyHelper(): number { return 42; }
+export function main() { return 0; }
+"#,
+    );
+
+    // Boundary violation (ui -> db/client.ts denied, ui -> db/types.ts allowed)
+    write_file(
+        dir.path(),
+        "src/db/types.ts",
+        "export interface UserRow { id: string; }\n",
+    );
+    write_file(
+        dir.path(),
+        "src/db/client.ts",
+        "export function queryUsers() { return []; }\n",
+    );
+    write_file(
+        dir.path(),
+        "src/ui/page.ts",
+        r#"
+import type { UserRow } from '../db/types';
+import { queryUsers } from '../db/client';
+export function renderPage(): UserRow[] { return queryUsers(); }
+"#,
+    );
+
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+
+    // 1. Dead code
+    let dead = engine.dead(&[], false, 50).unwrap();
+    assert!(
+        dead.symbols.iter().any(|s| s.name == "unusedLegacyHelper"),
+        "expected unusedLegacyHelper to be reported as dead, got: {:?}",
+        dead.symbols
+    );
+    assert!(
+        !dead.symbols.iter().any(|s| s.name == "main"),
+        "entrypoint `main` should not be reported as dead"
+    );
+    assert!(
+        !dead.symbols.iter().any(|s| s.name == "queryUsers"),
+        "called function `queryUsers` should not be reported as dead"
+    );
+
+    // 2. Cycles
+    let cycles = engine.cycles(20).unwrap();
+    assert!(
+        cycles.total_cycles >= 1,
+        "expected at least 1 circular import cycle, got: {cycles:?}"
+    );
+    assert!(
+        cycles.cycles[0].files.len() >= 3,
+        "expected 3-node cycle chain, got: {:?}",
+        cycles.cycles[0].files
+    );
+
+    // 3. Boundaries
+    let bounds = engine.boundaries().unwrap();
+    assert_eq!(bounds.rules_checked, 1);
+    assert!(
+        bounds
+            .violations
+            .iter()
+            .any(|v| v.from_file == "src/ui/page.ts" && v.to_file == "src/db/client.ts"),
+        "expected ui -> db/client.ts violation, got: {:?}",
+        bounds.violations
+    );
+    assert!(
+        !bounds
+            .violations
+            .iter()
+            .any(|v| v.to_file == "src/db/types.ts"),
+        "allowed db/types.ts should not be flagged"
+    );
+}
+
+#[test]
+fn feature2_pr_review_and_git_ref_security() {
+    let dir = tempdir().unwrap();
+    let run_git = |args: &[&str]| {
+        let st = Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?} failed");
+    };
+
+    run_git(&["init", "-b", "main"]);
+    write_file(
+        dir.path(),
+        "src/core.ts",
+        r#"
+export function computePrice(n: number): number { return n * 2; }
+export function untestedHelper(n: number): number { return n + 1; }
+"#,
+    );
+    write_file(
+        dir.path(),
+        "src/app.ts",
+        r#"
+import { computePrice } from './core';
+export function checkout(n: number): number { return computePrice(n); }
+"#,
+    );
+    write_file(
+        dir.path(),
+        "tests/core.test.ts",
+        r#"
+import { computePrice } from '../src/core';
+export function testComputePrice() { return computePrice(5); }
+"#,
+    );
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+
+    // Modify src/core.ts in a second commit
+    write_file(
+        dir.path(),
+        "src/core.ts",
+        r#"
+export function computePrice(n: number): number { return n * 3; }
+export function untestedHelper(n: number): number { return n + 2; }
+"#,
+    );
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "update pricing"]);
+
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+
+    // Valid commit range `git:HEAD~1..HEAD`
+    let rev = engine.review("git:HEAD~1..HEAD", 3).unwrap();
+    assert_eq!(rev.changed_files, vec!["src/core.ts".to_string()]);
+    assert!(
+        rev.changed_exports.iter().any(|s| s.name == "computePrice"),
+        "expected computePrice in changed_exports"
+    );
+    assert!(
+        rev.impacted_files_count >= 1,
+        "expected src/app.ts in blast radius, got: {rev:?}"
+    );
+    assert!(
+        rev.affected_tests.iter().any(|t| t == "tests/core.test.ts"),
+        "expected tests/core.test.ts in affected_tests, got: {:?}",
+        rev.affected_tests
+    );
+    assert!(
+        rev.untested_changed
+            .iter()
+            .any(|s| s.name == "untestedHelper"),
+        "expected untestedHelper in untested_changed, got: {:?}",
+        rev.untested_changed
+    );
+
+    let md = format_review_markdown(&rev);
+    assert!(md.contains("## FCG PR Risk Briefing"));
+    assert!(md.contains("tests/core.test.ts"));
+
+    // Security: unsafe git refs must be rejected
+    for bad in [
+        "--exec=sh",
+        "HEAD....HEAD~1",
+        "main..--option",
+        "../escape",
+        "HEAD..HEAD~1..HEAD~2",
+        ".hidden",
+        "branch/",
+    ] {
+        assert!(
+            engine.review(bad, 2).is_err(),
+            "unsafe git ref `{bad}` should be rejected"
+        );
+    }
+}
+
+#[test]
+fn feature1_workspace_multi_repo_bridging_and_validation() {
+    let dir = tempdir().unwrap();
+    let api_dir = dir.path().join("orders-api");
+    let web_dir = dir.path().join("web-app");
+
+    write_file(
+        &api_dir,
+        "src/routes.ts",
+        r#"
+export function listOrders() { return []; }
+app.get('/api/orders', listOrders);
+"#,
+    );
+    write_file(
+        &api_dir,
+        "tests/orders.test.ts",
+        r#"
+import { listOrders } from '../src/routes';
+export function testOrders() { return listOrders(); }
+"#,
+    );
+    write_file(
+        &web_dir,
+        "src/client.ts",
+        r#"
+export async function fetchOrders() {
+    return fetch('/api/orders');
+}
+"#,
+    );
+
+    let ws_file = dir.path().join("fcg.workspace.toml");
+    fs::write(
+        &ws_file,
+        r#"
+[[repos]]
+name = "orders-api"
+path = "orders-api"
+
+[[repos]]
+name = "web-app"
+path = "web-app"
+"#,
+    )
+    .unwrap();
+
+    let ws = WorkspaceEngine::open_from_file(&ws_file).unwrap();
+    let sync = ws.sync().unwrap();
+    assert_eq!(sync.repos.len(), 2);
+
+    let st = ws.status().unwrap();
+    assert!(
+        st.bridges.iter().any(|b| b.contract == "/api/orders"),
+        "expected cross-repo /api/orders bridge, got: {:?}",
+        st.bridges
+    );
+
+    let hits = ws.find("fetchOrders", FindKind::All, None, 10).unwrap();
+    assert!(hits.iter().any(|h| h.repo == "web-app"));
+
+    let imp = ws
+        .impact("orders-api:listOrders", ImpactDirection::Callers, 3, false)
+        .unwrap();
+    assert!(
+        imp.crossed_bridges.iter().any(|b| b == "/api/orders"),
+        "expected impact to cross /api/orders bridge, got: {imp:?}"
+    );
+    assert!(
+        imp.hits.iter().any(|h| h.repo == "web-app"),
+        "expected downstream hit in web-app, got: {:?}",
+        imp.hits
+    );
+
+    // Security: invalid repo name containing `:` must be rejected
+    let bad_ws = dir.path().join("bad.workspace.toml");
+    fs::write(
+        &bad_ws,
+        r#"
+[[repos]]
+name = "bad:name"
+path = "orders-api"
+"#,
+    )
+    .unwrap();
+    assert!(WorkspaceEngine::open_from_file(&bad_ws).is_err());
+}

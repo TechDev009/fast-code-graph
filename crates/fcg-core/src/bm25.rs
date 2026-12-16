@@ -11,6 +11,8 @@ const HEADER_LEN: usize = 20;
 const DIR_ENTRY_LEN: usize = 16;
 const POSTING_LEN: usize = 6;
 const MAX_TERMS_PER_DOC: usize = 96;
+const MAX_QUERY_TERMS: usize = 32;
+const MAX_SYNONYM_TERMS: usize = 48;
 
 fn split_identifier_parts_raw(input: &str) -> Vec<String> {
     let bytes = input.as_bytes();
@@ -168,6 +170,256 @@ pub fn is_query_stopword(tok: &str) -> bool {
     )
 }
 
+/// Built-in zero-dependency software-engineering concept groups for query-time BM25 expansion.
+/// Matching any term in a group adds its sibling terms at a lower secondary weight so exact
+/// matches always outrank conceptual matches while conceptual queries still find idiomatic code.
+const CONCEPT_GROUPS: &[&[&str]] = &[
+    &[
+        "auth",
+        "authentication",
+        "authorize",
+        "authorization",
+        "login",
+        "signin",
+        "jwt",
+        "oauth",
+        "token",
+        "session",
+        "credential",
+        "password",
+        "rbac",
+        "permission",
+    ],
+    &[
+        "ratelimit",
+        "ratelimiting",
+        "limiting",
+        "throttle",
+        "throttling",
+        "quota",
+        "limiter",
+        "bucket",
+        "backoff",
+    ],
+    &[
+        "cache",
+        "caching",
+        "lru",
+        "ttl",
+        "memoize",
+        "redis",
+        "memcached",
+        "invalidate",
+    ],
+    &[
+        "database",
+        "db",
+        "sql",
+        "postgres",
+        "sqlite",
+        "mysql",
+        "orm",
+        "prisma",
+        "repository",
+        "migration",
+    ],
+    &[
+        "queue", "worker", "job", "broker", "kafka", "sqs", "rabbitmq", "pubsub", "consumer",
+        "producer", "webhook",
+    ],
+    &[
+        "billing",
+        "payment",
+        "invoice",
+        "stripe",
+        "checkout",
+        "subscription",
+        "charge",
+        "refund",
+        "ledger",
+    ],
+    &[
+        "search",
+        "bm25",
+        "fulltext",
+        "embedding",
+        "vector",
+        "ranking",
+    ],
+    &[
+        "logging",
+        "logger",
+        "telemetry",
+        "metrics",
+        "tracing",
+        "span",
+        "audit",
+        "observability",
+    ],
+    &["config", "configuration", "settings", "env", "featureflag"],
+    &[
+        "retry",
+        "circuit",
+        "breaker",
+        "timeout",
+        "resilience",
+        "fallback",
+    ],
+    &[
+        "route",
+        "router",
+        "endpoint",
+        "handler",
+        "controller",
+        "middleware",
+        "grpc",
+        "graphql",
+    ],
+    &[
+        "encrypt",
+        "encryption",
+        "decrypt",
+        "cipher",
+        "crypto",
+        "hmac",
+        "tls",
+        "certificate",
+    ],
+    &["upload", "download", "storage", "s3", "blob", "stream"],
+    &[
+        "email",
+        "mail",
+        "smtp",
+        "notification",
+        "notify",
+        "sms",
+        "alert",
+    ],
+    &[
+        "graph",
+        "cycle",
+        "dependency",
+        "impact",
+        "caller",
+        "callee",
+        "blast",
+    ],
+];
+
+/// Expands query terms into secondary synonym term hashes, excluding any hash already present
+/// in `primary_hashes`.
+pub fn expand_query_synonyms(
+    terms: &[&str],
+    primary_hashes: &[u64],
+    enable_builtin: bool,
+    extra_synonyms: &HashMap<String, Vec<String>>,
+) -> Vec<u64> {
+    if !enable_builtin && extra_synonyms.is_empty() {
+        return Vec::new();
+    }
+
+    let mut candidates: Vec<String> = Vec::with_capacity(terms.len() + 2);
+    for t in terms {
+        candidates.push(t.to_ascii_lowercase());
+    }
+    for pair in terms.windows(2) {
+        if pair[0].len() + pair[1].len() <= 24 {
+            candidates.push(format!(
+                "{}{}",
+                pair[0].to_ascii_lowercase(),
+                pair[1].to_ascii_lowercase()
+            ));
+        }
+    }
+
+    let mut expanded: Vec<u64> = Vec::new();
+    let mut push_term = |tok: &str| {
+        if tok.len() < 2 || is_stopword(tok) || is_query_stopword(tok) {
+            return;
+        }
+        let h = fnv1a_64_lower(tok);
+        if primary_hashes.binary_search(&h).is_err() {
+            expanded.push(h);
+        }
+    };
+
+    if enable_builtin {
+        for group in CONCEPT_GROUPS {
+            let matched = candidates.iter().any(|c| group.contains(&c.as_str()));
+            if matched {
+                for &syn in *group {
+                    push_term(syn);
+                }
+            }
+        }
+    }
+
+    let norm_key = |s: &str| -> String {
+        s.bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|b| b.to_ascii_lowercase() as char)
+            .collect()
+    };
+
+    if !extra_synonyms.is_empty() {
+        for (k, vals) in extra_synonyms {
+            let k_norm = norm_key(k);
+            let key_hit = !k_norm.is_empty() && candidates.contains(&k_norm);
+            let val_hit = !key_hit
+                && vals.iter().any(|v| {
+                    let vn = norm_key(v);
+                    !vn.is_empty() && candidates.contains(&vn)
+                });
+            let k_low = k.to_ascii_lowercase();
+            if key_hit || val_hit {
+                for tok in split_identifiers(&k_low) {
+                    push_term(&tok);
+                }
+                for v in vals {
+                    for tok in split_identifiers(v) {
+                        push_term(&tok);
+                    }
+                }
+            }
+        }
+    }
+
+    expanded.sort_unstable();
+    expanded.dedup();
+    expanded.truncate(MAX_SYNONYM_TERMS);
+    expanded
+}
+
+/// Returns true if `query_str` triggers at least one built-in or user-configured synonym.
+pub fn has_synonym_expansion(
+    query_str: &str,
+    enable_builtin: bool,
+    extra_synonyms: &HashMap<String, Vec<String>>,
+) -> bool {
+    if !enable_builtin && extra_synonyms.is_empty() {
+        return false;
+    }
+    let all_terms = split_identifiers(query_str);
+    let filtered: Vec<&str> = all_terms
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !is_query_stopword(t))
+        .collect();
+    let mut active: Vec<&str> = if filtered.is_empty() {
+        all_terms.iter().map(String::as_str).collect()
+    } else {
+        filtered
+    };
+    active.truncate(MAX_QUERY_TERMS);
+    let mut q_hashes: Vec<u64> = active.iter().map(|t| fnv1a_64_lower(t)).collect();
+    q_hashes.sort_unstable();
+    q_hashes.dedup();
+    if q_hashes.is_empty() {
+        return false;
+    }
+    !expand_query_synonyms(&active, &q_hashes, enable_builtin, extra_synonyms).is_empty()
+}
+
 /// Zero-copy `mmap`-backed identifier-split BM25 index (`FCGBM251`) over symbols and paths.
 /// Opening validates only header and section bounds (<0.1 ms); queries binary-search only the
 /// 2-6 terms present in the search string.
@@ -202,8 +454,6 @@ impl Bm25Index {
             let mut tf_map: HashMap<u64, u16> = HashMap::new();
             let mut count = 0usize;
 
-            // Weight symbol name tokens 2x, plus glued adjacent pairs (e.g. `re_export` -> `reexport`)
-            // at 1x so compound queries without underscores/hyphens still match symbol definitions.
             let raw_name_parts = split_identifier_parts_raw(sym_name);
             for tok in &raw_name_parts {
                 if count >= MAX_TERMS_PER_DOC {
@@ -331,23 +581,46 @@ impl Bm25Index {
 
     /// Returns top-`limit` `(sym_id, normalized_score)` pairs in `0.40..=0.68`.
     pub fn query(&self, query_str: &str, limit: usize) -> Vec<(u32, f32)> {
+        self.query_with_synonyms(query_str, false, &HashMap::new(), limit)
+    }
+
+    /// Returns top-`limit` `(sym_id, normalized_score)` pairs in `0.40..=0.68`, optionally
+    /// expanding conceptual terms via built-in and user-configured synonyms at a secondary weight.
+    pub fn query_with_synonyms(
+        &self,
+        query_str: &str,
+        enable_builtin_synonyms: bool,
+        extra_synonyms: &HashMap<String, Vec<String>>,
+        limit: usize,
+    ) -> Vec<(u32, f32)> {
         if self.num_docs == 0 || self.term_count == 0 || limit == 0 {
             return Vec::new();
         }
         let all_terms = split_identifiers(query_str);
-        let mut q_hashes: Vec<u64> = all_terms
+        let filtered_terms: Vec<&str> = all_terms
             .iter()
+            .map(String::as_str)
             .filter(|t| !is_query_stopword(t))
-            .map(|t| fnv1a_64_lower(t))
             .collect();
-        if q_hashes.is_empty() {
-            q_hashes = all_terms.iter().map(|t| fnv1a_64_lower(t)).collect();
-        }
+        let mut active_terms: Vec<&str> = if filtered_terms.is_empty() {
+            all_terms.iter().map(String::as_str).collect()
+        } else {
+            filtered_terms
+        };
+        active_terms.truncate(MAX_QUERY_TERMS);
+        let mut q_hashes: Vec<u64> = active_terms.iter().map(|t| fnv1a_64_lower(t)).collect();
         q_hashes.sort_unstable();
         q_hashes.dedup();
         if q_hashes.is_empty() {
             return Vec::new();
         }
+
+        let syn_hashes = expand_query_synonyms(
+            &active_terms,
+            &q_hashes,
+            enable_builtin_synonyms,
+            extra_synonyms,
+        );
 
         let bytes: &[u8] = &self.backing;
         let doc_lens_end = HEADER_LEN + (self.num_docs as usize) * 2;
@@ -358,11 +631,12 @@ impl Bm25Index {
         let avgdl = self.avg_doc_len.max(1.0);
 
         let mut scores: HashMap<u32, f32> = HashMap::new();
-        let mut matched_terms: HashMap<u32, u32> = HashMap::new();
+        let mut matched_primary: HashMap<u32, u32> = HashMap::new();
+        let mut matched_synonym: HashMap<u32, u32> = HashMap::new();
 
-        for qh in &q_hashes {
-            let Some((off, pcount)) = self.lookup_term(*qh, doc_lens_end, dir_end) else {
-                continue;
+        let mut score_term = |qh: u64, weight: f32, is_primary: bool| {
+            let Some((off, pcount)) = self.lookup_term(qh, doc_lens_end, dir_end) else {
+                return;
             };
             let df = pcount as f32;
             let idf = ((n_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.05);
@@ -381,39 +655,51 @@ impl Bm25Index {
                 let dl = read_u16_le(bytes, HEADER_LEN + (sym_id as usize) * 2).unwrap_or(1) as f32;
                 let tf = f32::from(tf_u16);
                 let denom = tf + k1 * (1.0 - b + b * (dl / avgdl));
-                let contrib = idf * (tf * (k1 + 1.0)) / denom.max(0.001);
+                let contrib = weight * idf * (tf * (k1 + 1.0)) / denom.max(0.001);
                 *scores.entry(sym_id).or_insert(0.0) += contrib;
-                *matched_terms.entry(sym_id).or_insert(0) += 1;
+                if is_primary {
+                    *matched_primary.entry(sym_id).or_insert(0) += 1;
+                } else {
+                    *matched_synonym.entry(sym_id).or_insert(0) += 1;
+                }
             }
+        };
+
+        for &qh in &q_hashes {
+            score_term(qh, 1.0, true);
+        }
+        for &sh in &syn_hashes {
+            score_term(sh, 0.55, false);
         }
 
         if scores.is_empty() {
             return Vec::new();
         }
 
-        // Prefer multi-term matches when 2+ query terms exist, falling back to 1-term
-        // matches so natural-language questions with one key domain term still return hits.
         let min_terms = if q_hashes.len() >= 2 { 2 } else { 1 };
         let q_len = q_hashes.len() as f32;
         let mut ranked: Vec<(u32, f32)> = scores
             .iter()
             .filter_map(|(&sym_id, &raw)| {
-                let matched = matched_terms.get(&sym_id).copied().unwrap_or(0);
-                if matched < min_terms {
+                let prim = matched_primary.get(&sym_id).copied().unwrap_or(0);
+                if prim < min_terms {
                     return None;
                 }
-                let cov = matched as f32 / q_len;
+                let cov = prim as f32 / q_len;
                 Some((sym_id, raw * (0.7 + 0.3 * cov)))
             })
             .collect();
 
-        if ranked.is_empty() && min_terms > 1 {
+        if ranked.is_empty() {
             ranked = scores
                 .into_iter()
                 .map(|(sym_id, raw)| {
-                    let matched = matched_terms.get(&sym_id).copied().unwrap_or(1);
-                    let cov = matched as f32 / q_len;
-                    (sym_id, raw * (0.7 + 0.3 * cov))
+                    let prim = matched_primary.get(&sym_id).copied().unwrap_or(0);
+                    let syn = matched_synonym.get(&sym_id).copied().unwrap_or(0);
+                    let eff = (prim as f32 + 0.5 * (syn.min(2) as f32)).min(q_len);
+                    let cov = eff / q_len;
+                    let prim_mult = if prim > 0 { 1.0 } else { 0.8 };
+                    (sym_id, raw * prim_mult * (0.7 + 0.3 * cov))
                 })
                 .collect();
         }

@@ -5,10 +5,13 @@ pub mod config;
 pub mod extract;
 pub mod git_worktree;
 pub mod graph;
+pub mod health;
 pub mod ir;
 pub mod resolve;
+pub mod review;
 pub mod trigram;
 pub mod walker;
+pub mod workspace;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -584,7 +587,7 @@ impl Engine {
         }
     }
 
-    fn load_graph(&self) -> Result<Arc<CodeGraph>, FcgError> {
+    pub(crate) fn load_graph(&self) -> Result<Arc<CodeGraph>, FcgError> {
         let _ = self.ensure_fresh()?;
         self.load_with_corrupt_recovery(|| self.load_graph_no_fresh_check())
     }
@@ -797,10 +800,23 @@ impl Engine {
             }
         }
 
-        // 4. Identifier-split BM25 conceptual matches for multi-word natural-language queries
-        if kind == FindKind::All && query.contains(char::is_whitespace) {
+        // 4. Identifier-split BM25 conceptual + synonym matches
+        if kind == FindKind::All
+            && (query.contains(char::is_whitespace)
+                || (hits.len() < 5
+                    && crate::bm25::has_synonym_expansion(
+                        query,
+                        self.config.search.enable_synonyms,
+                        &self.config.search.synonyms,
+                    )))
+        {
             let bm25_idx = self.load_bm25()?;
-            for (sym_id, bm25_score) in bm25_idx.query(query, 24) {
+            for (sym_id, bm25_score) in bm25_idx.query_with_synonyms(
+                query,
+                self.config.search.enable_synonyms,
+                &self.config.search.synonyms,
+                24,
+            ) {
                 let Some(sym) = graph.symbol(sym_id) else {
                     continue;
                 };
@@ -1461,8 +1477,13 @@ impl Engine {
             }
         }
 
-        // 3. Identifier-split BM25 conceptual ranking across symbol names, paths, and signatures.
-        for (sym_id, bm25_score) in bm25_idx.query(trimmed, 32) {
+        // 3. Identifier-split BM25 conceptual + synonym ranking across symbol names, paths, and signatures.
+        for (sym_id, bm25_score) in bm25_idx.query_with_synonyms(
+            trimmed,
+            self.config.search.enable_synonyms,
+            &self.config.search.synonyms,
+            32,
+        ) {
             let Some(sym) = graph.symbol(sym_id) else {
                 continue;
             };
@@ -1722,6 +1743,49 @@ impl Engine {
         })
     }
 
+    /// Detects unused non-test symbols with zero incoming graph references.
+    pub fn dead(
+        &self,
+        ignore_patterns: &[String],
+        exported_only: bool,
+        limit: usize,
+    ) -> Result<crate::health::DeadCodeResult, FcgError> {
+        let graph = self.load_graph()?;
+        crate::health::find_dead_symbols(&graph, ignore_patterns, exported_only, limit)
+    }
+
+    /// Detects file-level circular import dependencies.
+    pub fn cycles(&self, max_cycles: usize) -> Result<crate::health::CyclesResult, FcgError> {
+        let graph = self.load_graph()?;
+        Ok(crate::health::find_import_cycles(&graph, max_cycles))
+    }
+
+    /// Evaluates configured `[[boundaries]]` rules in `.fcg.toml` against graph edges.
+    pub fn boundaries(&self) -> Result<crate::health::BoundaryCheckResult, FcgError> {
+        let graph = self.load_graph()?;
+        crate::health::check_boundaries(&graph, &self.config.boundaries, None)
+    }
+
+    /// Builds a PR / diff risk briefing for a git ref or range (e.g. `HEAD`, `main..HEAD`).
+    pub fn review(
+        &self,
+        git_ref_or_prefixed: &str,
+        hops: u8,
+    ) -> Result<crate::review::ReviewResult, FcgError> {
+        let graph = self.load_graph()?;
+        let git_ref = git_ref_or_prefixed
+            .strip_prefix("git:")
+            .unwrap_or(git_ref_or_prefixed);
+        let changed_files = git_changed_files(&self.paths.repo_root, git_ref)?;
+        crate::review::build_review_briefing(
+            &graph,
+            git_ref,
+            &changed_files,
+            &self.config.boundaries,
+            hops,
+        )
+    }
+
     pub fn status(&self) -> Result<IndexStatus, FcgError> {
         let (cas_blobs, cas_db_bytes) = self.cas.stats();
         let manifest_data = self.manifest.load()?;
@@ -1950,14 +2014,35 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -> bool {
     false
 }
 
-fn is_safe_git_ref(git_ref: &str) -> bool {
-    !git_ref.is_empty()
-        && git_ref.len() <= 128
-        && !git_ref.starts_with('-')
-        && !git_ref.contains("..")
-        && git_ref.bytes().all(|b| {
+fn is_safe_git_ref_atom(atom: &str) -> bool {
+    !atom.is_empty()
+        && atom.len() <= 128
+        && !atom.starts_with('-')
+        && !atom.starts_with('.')
+        && !atom.ends_with('.')
+        && !atom.starts_with('/')
+        && !atom.ends_with('/')
+        && !atom.contains("..")
+        && atom.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'~' | b'^' | b'@' | b'-')
         })
+}
+
+fn is_safe_git_ref(git_ref: &str) -> bool {
+    if git_ref.is_empty()
+        || git_ref.len() > 260
+        || git_ref.starts_with('-')
+        || git_ref.contains("....")
+    {
+        return false;
+    }
+    if let Some((left, right)) = git_ref.split_once("...") {
+        return is_safe_git_ref_atom(left) && is_safe_git_ref_atom(right);
+    }
+    if let Some((left, right)) = git_ref.split_once("..") {
+        return is_safe_git_ref_atom(left) && is_safe_git_ref_atom(right);
+    }
+    is_safe_git_ref_atom(git_ref)
 }
 
 fn file_seeds(graph: &CodeGraph, fid: u32, include_tests: bool) -> Vec<u32> {
