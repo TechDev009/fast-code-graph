@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::ir::ParsedFile;
 use crate::FcgError;
 
-const BLOB_MAGIC: &[u8; 8] = b"FCGBLB02";
-const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF02";
+const BLOB_MAGIC: &[u8; 8] = b"FCGBLB03";
+const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF03";
 const MAX_INDEX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub type CachedBlob = (ParsedFile, Vec<u32>);
@@ -82,7 +82,7 @@ impl CasStore {
     }
 
     pub fn contains(&self, hash: &[u8; 32]) -> bool {
-        self.blob_path(hash).is_file()
+        has_current_blob_magic(&self.blob_path(hash))
     }
 
     pub fn put_blobs(&self, blobs: &[NewCasBlob]) -> Result<(), FcgError> {
@@ -93,7 +93,7 @@ impl CasStore {
             .par_iter()
             .try_for_each(|blob| -> Result<(), FcgError> {
                 let final_path = self.blob_path(&blob.hash);
-                if final_path.is_file() {
+                if has_current_blob_magic(&final_path) {
                     return Ok(());
                 }
                 if let Some(parent) = final_path.parent() {
@@ -362,6 +362,14 @@ pub(crate) fn fnv1a_64_lower(s: &str) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+fn has_current_blob_magic(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).is_ok() && &header == BLOB_MAGIC
 }
 
 fn hex_encode(bytes: &[u8; 32]) -> String {

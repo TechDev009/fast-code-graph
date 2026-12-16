@@ -2175,3 +2175,382 @@ jobs:
         "expected ci.yml in reusable.yml callers, got: {reusable_callers:?}"
     );
 }
+
+#[test]
+fn kotlin_and_swift_ast_extraction_and_resolution() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    write(
+        root,
+        "android/com/acme/AuthRepo.kt",
+        r#"package com.acme
+
+interface TokenStore {
+    fun loadToken(): String
+}
+
+class AuthRepo : TokenStore {
+    override fun loadToken(): String {
+        return "tok"
+    }
+}
+"#,
+    );
+
+    write(
+        root,
+        "android/com/acme/LoginUseCase.kt",
+        r#"package com.acme
+
+import com.acme.AuthRepo
+
+class LoginUseCase(private val repo: AuthRepo) {
+    fun execute(): String {
+        return repo.loadToken()
+    }
+}
+"#,
+    );
+
+    write(
+        root,
+        "ios/Sources/Core/SessionStore.swift",
+        r#"protocol SessionStoring {
+    func fetchSession() -> String
+}
+
+struct SessionStore: SessionStoring {
+    init() {}
+    func fetchSession() -> String {
+        return "ok"
+    }
+}
+"#,
+    );
+
+    write(
+        root,
+        "ios/Sources/App/HomeViewModel.swift",
+        r#"import Core
+
+final class HomeViewModel {
+    let store = SessionStore()
+    func onAppear() -> String {
+        return store.fetchSession()
+    }
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // Kotlin: LoginUseCase.kt imports AuthRepo.kt and calls loadToken
+    let (kt_callers, _) = engine
+        .impact("loadToken", ImpactDirection::Callers, 1, false)
+        .expect("impact loadToken");
+    assert!(
+        kt_callers
+            .iter()
+            .any(|h| h.file_path == "android/com/acme/LoginUseCase.kt"),
+        "expected Kotlin LoginUseCase.kt to call loadToken, got: {kt_callers:?}"
+    );
+
+    // Kotlin: AuthRepo implements TokenStore
+    let (kt_impact, _) = engine
+        .impact("TokenStore", ImpactDirection::Callers, 2, false)
+        .expect("impact TokenStore");
+    assert!(
+        kt_impact
+            .iter()
+            .any(|h| h.file_path == "android/com/acme/AuthRepo.kt"),
+        "expected Kotlin AuthRepo.kt to reference TokenStore, got: {kt_impact:?}"
+    );
+
+    // Swift: HomeViewModel.swift calls fetchSession across files without explicit file import
+    let (sw_callers, _) = engine
+        .impact("fetchSession", ImpactDirection::Callers, 1, false)
+        .expect("impact fetchSession");
+    assert!(
+        sw_callers
+            .iter()
+            .any(|h| h.file_path == "ios/Sources/App/HomeViewModel.swift"),
+        "expected Swift HomeViewModel.swift to call fetchSession, got: {sw_callers:?}"
+    );
+
+    // Swift: SessionStore conforms to SessionStoring
+    let (sw_impact, _) = engine
+        .impact("SessionStoring", ImpactDirection::Callers, 2, false)
+        .expect("impact SessionStoring");
+    assert!(
+        sw_impact
+            .iter()
+            .any(|h| h.file_path == "ios/Sources/Core/SessionStore.swift"),
+        "expected Swift SessionStore.swift to conform to SessionStoring, got: {sw_impact:?}"
+    );
+}
+
+#[test]
+fn proto_graphql_and_terraform_extractors_connect() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    write(
+        root,
+        "proto/common.proto",
+        r#"syntax = "proto3";
+message Money {
+  int64 cents = 1;
+}
+"#,
+    );
+
+    write(
+        root,
+        "proto/billing.proto",
+        r#"syntax = "proto3";
+import "proto/common.proto";
+
+message ChargeRequest {
+  Money amount = 1;
+}
+
+message ChargeResponse {
+  bool ok = 1;
+}
+
+service BillingService {
+  rpc ChargeCard(ChargeRequest) returns (ChargeResponse);
+}
+"#,
+    );
+
+    write(
+        root,
+        "schema/api.graphql",
+        r#"interface Node {
+  id: ID!
+}
+
+type Invoice implements Node {
+  id: ID!
+  total: Int!
+}
+
+type Query {
+  invoice(id: ID!): Invoice
+}
+"#,
+    );
+
+    write(
+        root,
+        "infra/modules/vpc/main.tf",
+        r#"resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+}
+"#,
+    );
+
+    write(
+        root,
+        "infra/main.tf",
+        r#"variable "env" {
+  type = string
+}
+
+module "vpc" {
+  source = "./modules/vpc"
+}
+
+resource "aws_s3_bucket" "uploads" {
+  bucket = var.env
+}
+
+output "bucket_arn" {
+  value = aws_s3_bucket.uploads.arn
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // Protobuf: ChargeRequest references Money, and grpc:BillingService.ChargeCard references ChargeRequest
+    let (money_callers, _) = engine
+        .impact("Money", ImpactDirection::Callers, 1, false)
+        .expect("impact Money");
+    assert!(
+        money_callers
+            .iter()
+            .any(|h| h.file_path == "proto/billing.proto" && h.symbol == "ChargeRequest"),
+        "expected ChargeRequest to reference Money, got: {money_callers:?}"
+    );
+    let (req_callers, _) = engine
+        .impact("ChargeRequest", ImpactDirection::Callers, 1, false)
+        .expect("impact ChargeRequest");
+    assert!(
+        req_callers
+            .iter()
+            .any(|h| h.symbol == "grpc:BillingService.ChargeCard"),
+        "expected grpc:BillingService.ChargeCard to reference ChargeRequest, got: {req_callers:?}"
+    );
+
+    // GraphQL: gql:Query.invoice references Invoice, Invoice implements Node
+    let (inv_callers, _) = engine
+        .impact("Invoice", ImpactDirection::Callers, 1, false)
+        .expect("impact Invoice");
+    assert!(
+        inv_callers.iter().any(|h| h.symbol == "gql:Query.invoice"),
+        "expected gql:Query.invoice to reference Invoice, got: {inv_callers:?}"
+    );
+
+    // Terraform: aws_s3_bucket.uploads references var.env, output.bucket_arn references aws_s3_bucket.uploads
+    let (var_callers, _) = engine
+        .impact("var.env", ImpactDirection::Callers, 1, false)
+        .expect("impact var.env");
+    assert!(
+        var_callers
+            .iter()
+            .any(|h| h.symbol == "aws_s3_bucket.uploads"),
+        "expected aws_s3_bucket.uploads to reference var.env, got: {var_callers:?}"
+    );
+    let (bucket_callers, _) = engine
+        .impact("aws_s3_bucket.uploads", ImpactDirection::Callers, 1, false)
+        .expect("impact aws_s3_bucket.uploads");
+    assert!(
+        bucket_callers
+            .iter()
+            .any(|h| h.symbol == "output.bucket_arn"),
+        "expected output.bucket_arn to reference aws_s3_bucket.uploads, got: {bucket_callers:?}"
+    );
+}
+
+#[test]
+fn audit_regressions_kotlin_schemas_and_cas_invalidation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    // 1. Kotlin: body containing "@Test" string must not mark function as test,
+    //    and annotation containing "interface " must not misclassify class as interface.
+    let kt_src = r#"
+@Suppress("interface ")
+class PaymentRunner {
+    fun renderHelp(): String {
+        return "Annotate tests with @Test"
+    }
+
+    @Test
+    fun checksBilling() {
+        renderHelp()
+    }
+}
+"#;
+    let parsed_kt =
+        fcg_core::extract::extract_file("src/PaymentRunner.kt", kt_src.as_bytes(), true);
+    let cls = parsed_kt
+        .symbols
+        .iter()
+        .find(|s| s.name == "PaymentRunner")
+        .expect("PaymentRunner class");
+    assert_eq!(cls.kind, fcg_core::ir::SymbolKind::Class);
+
+    let render_help = parsed_kt
+        .symbols
+        .iter()
+        .find(|s| s.name == "renderHelp")
+        .expect("renderHelp fn");
+    assert_eq!(render_help.flags & fcg_core::ir::SYM_FLAG_IS_TEST, 0);
+
+    let checks = parsed_kt
+        .symbols
+        .iter()
+        .find(|s| s.name == "checksBilling")
+        .expect("checksBilling fn");
+    assert_ne!(checks.flags & fcg_core::ir::SYM_FLAG_IS_TEST, 0);
+
+    // 2. Protobuf: reject traversal import, keep safe import.
+    let proto_src = r#"
+syntax = "proto3";
+import "../../etc/passwd";
+import "common/types.proto";
+message Order {
+    string id = 1;
+}
+"#;
+    let parsed_proto =
+        fcg_core::extract::extract_file("proto/order.proto", proto_src.as_bytes(), true);
+    assert!(parsed_proto
+        .imports
+        .iter()
+        .any(|i| i.specifier == "common/types.proto"));
+    assert!(!parsed_proto
+        .imports
+        .iter()
+        .any(|i| i.specifier.contains("passwd")));
+
+    // 3. GraphQL: inline `#` comment after implements/union must not leak into type refs.
+    let gql_src = r#"
+type User implements Node # primary user entity
+{
+    id: ID!
+}
+union SearchResult = User | Order # search union
+"#;
+    let parsed_gql = fcg_core::extract::extract_file("schema.graphql", gql_src.as_bytes(), true);
+    assert!(parsed_gql.type_refs.iter().any(|r| r.target_name == "Node"));
+    assert!(parsed_gql
+        .type_refs
+        .iter()
+        .any(|r| r.target_name == "Order"));
+    assert!(!parsed_gql
+        .type_refs
+        .iter()
+        .any(|r| r.target_name == "primary" || r.target_name == "search"));
+
+    // 4. Terraform: `#` and `}` inside quoted string must not break block or drop refs.
+    let tf_src = r##"
+resource "aws_s3_bucket" "assets" {
+    tags = {
+        color = "#ffffff"
+        note  = "brace } inside string"
+    }
+    bucket = var.bucket_name
+}
+"##;
+    let parsed_tf = fcg_core::extract::extract_file("infra/main.tf", tf_src.as_bytes(), true);
+    assert!(parsed_tf
+        .symbols
+        .iter()
+        .any(|s| s.name == "aws_s3_bucket.assets"));
+    assert!(parsed_tf
+        .calls
+        .iter()
+        .any(|c| c.callee == "var.bucket_name"));
+
+    // 5. CAS: stale FCGBLB02 blob on disk is treated as a miss and overwritten with FCGBLB03.
+    let cas = fcg_core::cas::CasStore::open(&dir.path().join("cas")).expect("cas open");
+    let hash = *blake3::hash(b"hello world").as_bytes();
+    let blob_path = cas.blob_path(&hash);
+    std::fs::create_dir_all(blob_path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&blob_path, b"FCGBLB02stale").expect("write stale blob");
+
+    assert!(
+        !cas.contains(&hash),
+        "stale FCGBLB02 blob must not count as a hit"
+    );
+    cas.put_blobs(&[fcg_core::cas::NewCasBlob {
+        hash,
+        size: 11,
+        flags: 0,
+        parsed: fcg_core::ir::ParsedFile::empty(fcg_core::ir::Lang::Text, b"hello world"),
+        trigrams: Vec::new(),
+    }])
+    .expect("overwrite stale blob");
+    assert!(
+        cas.contains(&hash),
+        "new FCGBLB03 blob must be written over stale blob"
+    );
+    let loaded = cas.load_blobs(&[hash]).expect("load");
+    assert!(loaded.contains_key(&hash));
+}

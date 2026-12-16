@@ -91,7 +91,9 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         | Lang::CSharp
         | Lang::Ruby
         | Lang::Php
-        | Lang::Bash => polyglot::extract_polyglot(lang, bytes),
+        | Lang::Bash
+        | Lang::Kotlin
+        | Lang::Swift => polyglot::extract_polyglot(lang, bytes),
         Lang::Markdown | Lang::Json | Lang::Toml => structured::extract_structured(lang, bytes),
         Lang::Yaml => {
             let mut pf = structured::extract_structured(lang, bytes);
@@ -107,6 +109,12 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
                 schemas_infra::extract_sql(bytes)
             } else if schemas_infra::is_prisma_path(rel_path) {
                 schemas_infra::extract_prisma(bytes)
+            } else if schemas_infra::is_proto_path(rel_path) {
+                schemas_infra::extract_proto(bytes)
+            } else if schemas_infra::is_graphql_path(rel_path) {
+                schemas_infra::extract_graphql(bytes)
+            } else if schemas_infra::is_terraform_path(rel_path) {
+                schemas_infra::extract_terraform(bytes)
             } else {
                 generic::extract_generic_code(bytes)
             }

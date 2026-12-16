@@ -507,21 +507,14 @@ pub fn extract_prisma(bytes: &[u8]) -> ParsedFile {
             }
         }
 
-        for b in trimmed.bytes() {
-            match b {
-                b'{' => brace_depth = brace_depth.saturating_add(1),
-                b'}' => brace_depth = brace_depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-
-        if let Some((sidx, _)) = active_block {
-            if let Some(sym) = parsed.symbols.get_mut(sidx as usize) {
-                sym.line_end = line_no;
-            }
-            if brace_depth == 0 && trimmed.contains('}') {
-                active_block = None;
-            }
+        if advance_brace_block(
+            trimmed,
+            line_no,
+            &mut brace_depth,
+            &mut parsed.symbols,
+            active_block.map(|(sidx, _)| sidx),
+        ) {
+            active_block = None;
         }
     });
 
@@ -856,4 +849,765 @@ fn collect_local_script_imports(
             push_unique_import(imports, seen, tok.to_owned(), line_no);
         }
     }
+}
+
+pub fn is_proto_path(rel_path: &str) -> bool {
+    ends_with_ignore_ascii_case(rel_path, ".proto")
+}
+
+pub fn is_graphql_path(rel_path: &str) -> bool {
+    ends_with_ignore_ascii_case(rel_path, ".graphql")
+        || ends_with_ignore_ascii_case(rel_path, ".gql")
+}
+
+pub fn is_terraform_path(rel_path: &str) -> bool {
+    ends_with_ignore_ascii_case(rel_path, ".tf")
+}
+
+fn push_type_and_call(
+    parsed: &mut ParsedFile,
+    seen_calls: &mut HashSet<(Option<u32>, String)>,
+    source_sym: Option<u32>,
+    target: String,
+    is_implements: bool,
+    line_no: u32,
+) {
+    if target.is_empty() {
+        return;
+    }
+    push_unique_call(
+        &mut parsed.calls,
+        seen_calls,
+        source_sym,
+        target.clone(),
+        line_no,
+    );
+    if parsed.type_refs.len() < MAX_SCHEMA_CALLS {
+        parsed.type_refs.push(RawTypeRef {
+            source_sym_idx: source_sym,
+            target_name: target,
+            is_implements,
+            line: line_no,
+        });
+    }
+}
+
+fn push_schema_route(
+    parsed: &mut ParsedFile,
+    seen_calls: &mut HashSet<(Option<u32>, String)>,
+    route_name: String,
+    parent_name: &str,
+    callee_name: String,
+    line_no: u32,
+    sig: &str,
+) -> Option<u32> {
+    let route_idx = push_exported_symbol(
+        &mut parsed.symbols,
+        route_name,
+        SymbolKind::Route,
+        line_no,
+        sig,
+        140,
+    )?;
+    if let Some(sym) = parsed.symbols.get_mut(route_idx as usize) {
+        sym.parent = Some(parent_name.to_owned());
+    }
+    push_unique_call(
+        &mut parsed.calls,
+        seen_calls,
+        Some(route_idx),
+        callee_name,
+        line_no,
+    );
+    Some(route_idx)
+}
+
+fn strip_hash_comment(line: &str) -> &str {
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, b) in line.bytes().enumerate() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'#' => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn advance_brace_block(
+    trimmed: &str,
+    line_no: u32,
+    brace_depth: &mut usize,
+    symbols: &mut [RawSymbol],
+    active_sym_idx: Option<u32>,
+) -> bool {
+    let mut in_quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut saw_close_brace = false;
+    for b in trimmed.bytes() {
+        if let Some(q) = in_quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => in_quote = Some(b),
+            b'{' => *brace_depth = brace_depth.saturating_add(1),
+            b'}' => {
+                *brace_depth = brace_depth.saturating_sub(1);
+                saw_close_brace = true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(sidx) = active_sym_idx {
+        if let Some(sym) = symbols.get_mut(sidx as usize) {
+            sym.line_end = line_no;
+        }
+        if *brace_depth == 0 && saw_close_brace {
+            return true;
+        }
+    }
+    false
+}
+
+fn clean_schema_ident(raw: &str) -> Option<String> {
+    let ident: String = raw
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!ident.is_empty()).then_some(ident)
+}
+
+fn is_proto_scalar(ty: &str) -> bool {
+    matches!(
+        ty,
+        "double"
+            | "float"
+            | "int32"
+            | "int64"
+            | "uint32"
+            | "uint64"
+            | "sint32"
+            | "sint64"
+            | "fixed32"
+            | "fixed64"
+            | "sfixed32"
+            | "sfixed64"
+            | "bool"
+            | "string"
+            | "bytes"
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProtoBlock {
+    Service,
+    Message,
+    Enum,
+}
+
+/// Extracts Protobuf services, `grpc:<Service>.<Rpc>` routes, messages, enums, `import` paths,
+/// and RPC request/response + message field type references.
+pub fn extract_proto(bytes: &[u8]) -> ParsedFile {
+    let mut parsed = ParsedFile::empty(Lang::GenericCode, bytes);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return parsed;
+    };
+
+    let mut brace_depth: usize = 0;
+    let mut active: Option<(u32, ProtoBlock, String)> = None;
+    let mut seen_calls: HashSet<(Option<u32>, String)> = HashSet::new();
+    let mut seen_imports: HashSet<String> = HashSet::new();
+
+    for_each_source_line(text, Some("//"), |line_no, _raw_line, trimmed| {
+        if let Some(after_imp) = trimmed.strip_prefix("import ") {
+            let rest = after_imp
+                .trim_start()
+                .strip_prefix("public ")
+                .or_else(|| after_imp.trim_start().strip_prefix("weak "))
+                .unwrap_or(after_imp);
+            if let Some(path) = extract_quoted_str(rest) {
+                let norm = path.trim_start_matches("./");
+                if is_safe_repo_path_token(norm) && !norm.contains('\0') {
+                    push_unique_import(
+                        &mut parsed.imports,
+                        &mut seen_imports,
+                        norm.to_owned(),
+                        line_no,
+                    );
+                }
+            }
+            return;
+        }
+
+        if brace_depth == 0 {
+            let decl = if let Some(rest) = trimmed.strip_prefix("service ") {
+                Some((SymbolKind::Interface, ProtoBlock::Service, rest))
+            } else if let Some(rest) = trimmed.strip_prefix("message ") {
+                Some((SymbolKind::Struct, ProtoBlock::Message, rest))
+            } else {
+                trimmed
+                    .strip_prefix("enum ")
+                    .map(|rest| (SymbolKind::Enum, ProtoBlock::Enum, rest))
+            };
+            if let Some((kind, blk, rest)) = decl {
+                if let Some(name) = clean_schema_ident(rest) {
+                    let sig_src = trimmed.split('{').next().unwrap_or(trimmed);
+                    if let Some(sym_idx) = push_exported_symbol(
+                        &mut parsed.symbols,
+                        name.clone(),
+                        kind,
+                        line_no,
+                        sig_src,
+                        140,
+                    ) {
+                        active = Some((sym_idx, blk, name));
+                    }
+                }
+            }
+        } else if brace_depth == 1 {
+            if let Some((sym_idx, blk, ref blk_name)) = active {
+                match blk {
+                    ProtoBlock::Service => {
+                        if let Some(after_rpc) = trimmed.strip_prefix("rpc ") {
+                            if let Some(rpc_name) = clean_schema_ident(after_rpc) {
+                                let route_name = format!("grpc:{blk_name}.{rpc_name}");
+                                let sig = format!("GRPC {blk_name}.{trimmed}");
+                                if let Some(route_idx) = push_schema_route(
+                                    &mut parsed,
+                                    &mut seen_calls,
+                                    route_name,
+                                    blk_name,
+                                    rpc_name,
+                                    line_no,
+                                    &sig,
+                                ) {
+                                    for msg_ty in extract_proto_rpc_types(after_rpc) {
+                                        push_type_and_call(
+                                            &mut parsed,
+                                            &mut seen_calls,
+                                            Some(route_idx),
+                                            msg_ty,
+                                            false,
+                                            line_no,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ProtoBlock::Message => {
+                        for field_ty in extract_proto_field_types(trimmed) {
+                            push_type_and_call(
+                                &mut parsed,
+                                &mut seen_calls,
+                                Some(sym_idx),
+                                field_ty,
+                                false,
+                                line_no,
+                            );
+                        }
+                    }
+                    ProtoBlock::Enum => {}
+                }
+            }
+        }
+
+        if advance_brace_block(
+            trimmed,
+            line_no,
+            &mut brace_depth,
+            &mut parsed.symbols,
+            active.as_ref().map(|(sidx, _, _)| *sidx),
+        ) {
+            active = None;
+        }
+    });
+
+    parsed
+}
+
+fn extract_proto_rpc_types(after_rpc: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = after_rpc;
+    while let Some(open) = rest.find('(') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find(')') else {
+            break;
+        };
+        let inner = after_open[..close].trim();
+        let ty_raw = inner.strip_prefix("stream ").unwrap_or(inner).trim();
+        let leaf = ty_raw.rsplit('.').next().unwrap_or(ty_raw);
+        if let Some(ident) = clean_schema_ident(leaf) {
+            if !is_proto_scalar(&ident) {
+                out.push(ident);
+            }
+        }
+        rest = &after_open[close + 1..];
+    }
+    out
+}
+
+fn extract_proto_field_types(trimmed: &str) -> Vec<String> {
+    if !trimmed.contains('=') || trimmed.starts_with("option ") || trimmed.starts_with("reserved ")
+    {
+        return Vec::new();
+    }
+    let lhs = trimmed.split('=').next().unwrap_or("").trim();
+    if let Some(after_map) = lhs.strip_prefix("map<") {
+        if let Some(end) = after_map.find('>') {
+            let mut out = Vec::new();
+            for part in after_map[..end].split(',') {
+                let leaf = part.trim().rsplit('.').next().unwrap_or("");
+                if let Some(ident) = clean_schema_ident(leaf) {
+                    if !is_proto_scalar(&ident) {
+                        out.push(ident);
+                    }
+                }
+            }
+            return out;
+        }
+    }
+    let tokens: Vec<&str> = lhs.split_whitespace().collect();
+    let mut i = 0usize;
+    while i < tokens.len() && matches!(tokens[i], "optional" | "repeated" | "required") {
+        i += 1;
+    }
+    if tokens.len() >= i + 2 {
+        let leaf = tokens[i].rsplit('.').next().unwrap_or(tokens[i]);
+        if let Some(ident) = clean_schema_ident(leaf) {
+            if !is_proto_scalar(&ident)
+                && ident.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+            {
+                return vec![ident];
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn is_graphql_scalar(ty: &str) -> bool {
+    matches!(ty, "String" | "Int" | "Float" | "Boolean" | "ID")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GqlBlock {
+    RootOp,
+    Object,
+    Enum,
+}
+
+/// Extracts GraphQL `Query`/`Mutation`/`Subscription` routes (`gql:<Op>.<field>`), object/input/
+/// interface/enum/union/scalar types, `implements` edges, and field return-type references.
+pub fn extract_graphql(bytes: &[u8]) -> ParsedFile {
+    let mut parsed = ParsedFile::empty(Lang::GenericCode, bytes);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return parsed;
+    };
+
+    let mut in_docstring = false;
+    let mut brace_depth: usize = 0;
+    let mut active: Option<(u32, GqlBlock, String)> = None;
+    let mut seen_calls: HashSet<(Option<u32>, String)> = HashSet::new();
+
+    for_each_source_line(text, None, |line_no, _raw_line, trimmed| {
+        let triple_count = trimmed.matches("\"\"\"").count();
+        if triple_count > 0 {
+            if triple_count % 2 == 1 {
+                in_docstring = !in_docstring;
+            }
+            return;
+        }
+        if in_docstring || trimmed.starts_with('"') {
+            return;
+        }
+        let trimmed = strip_hash_comment(trimmed).trim();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        if brace_depth == 0 {
+            let body = trimmed
+                .strip_prefix("extend ")
+                .unwrap_or(trimmed)
+                .trim_start();
+            if let Some(rest) = body.strip_prefix("union ") {
+                if let Some(name) = clean_schema_ident(rest) {
+                    if let Some(sym_idx) = push_exported_symbol(
+                        &mut parsed.symbols,
+                        name,
+                        SymbolKind::TypeAlias,
+                        line_no,
+                        trimmed,
+                        140,
+                    ) {
+                        if let Some((_, rhs)) = rest.split_once('=') {
+                            for member in rhs.split('|') {
+                                if let Some(m) = clean_schema_ident(member) {
+                                    if !is_graphql_scalar(&m) {
+                                        push_type_and_call(
+                                            &mut parsed,
+                                            &mut seen_calls,
+                                            Some(sym_idx),
+                                            m,
+                                            false,
+                                            line_no,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            if let Some(rest) = body.strip_prefix("scalar ") {
+                if let Some(name) = clean_schema_ident(rest) {
+                    let _ = push_exported_symbol(
+                        &mut parsed.symbols,
+                        name,
+                        SymbolKind::TypeAlias,
+                        line_no,
+                        trimmed,
+                        120,
+                    );
+                }
+                return;
+            }
+
+            let decl = if let Some(rest) = body.strip_prefix("type ") {
+                Some((SymbolKind::Struct, GqlBlock::Object, rest))
+            } else if let Some(rest) = body.strip_prefix("interface ") {
+                Some((SymbolKind::Interface, GqlBlock::Object, rest))
+            } else if let Some(rest) = body.strip_prefix("input ") {
+                Some((SymbolKind::Struct, GqlBlock::Object, rest))
+            } else {
+                body.strip_prefix("enum ")
+                    .map(|rest| (SymbolKind::Enum, GqlBlock::Enum, rest))
+            };
+            if let Some((kind, mut blk, rest)) = decl {
+                if let Some(name) = clean_schema_ident(rest) {
+                    if matches!(name.as_str(), "Query" | "Mutation" | "Subscription") {
+                        blk = GqlBlock::RootOp;
+                    }
+                    let sig_src = trimmed.split('{').next().unwrap_or(trimmed);
+                    if let Some(sym_idx) = push_exported_symbol(
+                        &mut parsed.symbols,
+                        name.clone(),
+                        kind,
+                        line_no,
+                        sig_src,
+                        140,
+                    ) {
+                        if let Some((_, after_impl)) = sig_src.split_once(" implements ") {
+                            let impl_head = after_impl.split('@').next().unwrap_or(after_impl);
+                            for iface in impl_head.split('&') {
+                                if let Some(iname) = clean_schema_ident(iface) {
+                                    push_type_and_call(
+                                        &mut parsed,
+                                        &mut seen_calls,
+                                        Some(sym_idx),
+                                        iname,
+                                        true,
+                                        line_no,
+                                    );
+                                }
+                            }
+                        }
+                        active = Some((sym_idx, blk, name));
+                    }
+                }
+            }
+        } else if brace_depth == 1 {
+            if let Some((sym_idx, blk, ref blk_name)) = active {
+                if !trimmed.starts_with('}') && !trimmed.starts_with('@') {
+                    if let Some((field_name, ret_ty)) = parse_graphql_field_and_return(trimmed) {
+                        match blk {
+                            GqlBlock::RootOp => {
+                                let route_name = format!("gql:{blk_name}.{field_name}");
+                                let sig = format!("GQL {blk_name}.{trimmed}");
+                                if let Some(route_idx) = push_schema_route(
+                                    &mut parsed,
+                                    &mut seen_calls,
+                                    route_name,
+                                    blk_name,
+                                    field_name,
+                                    line_no,
+                                    &sig,
+                                ) {
+                                    if let Some(rty) = ret_ty {
+                                        push_type_and_call(
+                                            &mut parsed,
+                                            &mut seen_calls,
+                                            Some(route_idx),
+                                            rty,
+                                            false,
+                                            line_no,
+                                        );
+                                    }
+                                }
+                            }
+                            GqlBlock::Object => {
+                                if let Some(rty) = ret_ty {
+                                    push_type_and_call(
+                                        &mut parsed,
+                                        &mut seen_calls,
+                                        Some(sym_idx),
+                                        rty,
+                                        false,
+                                        line_no,
+                                    );
+                                }
+                            }
+                            GqlBlock::Enum => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        if advance_brace_block(
+            trimmed,
+            line_no,
+            &mut brace_depth,
+            &mut parsed.symbols,
+            active.as_ref().map(|(sidx, _, _)| *sidx),
+        ) {
+            active = None;
+        }
+    });
+
+    parsed
+}
+
+fn parse_graphql_field_and_return(trimmed: &str) -> Option<(String, Option<String>)> {
+    let field_name = clean_schema_ident(trimmed)?;
+    if !field_name
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
+        return None;
+    }
+    // Find the `:` outside parameter parentheses `(...)`.
+    let mut paren_depth = 0usize;
+    let mut colon_pos = None;
+    for (idx, b) in trimmed.bytes().enumerate() {
+        match b {
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b':' if paren_depth == 0 => {
+                colon_pos = Some(idx);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let pos = colon_pos?;
+    let after_colon = trimmed[pos + 1..].trim();
+    let ty_tok = after_colon
+        .split(['@', '=', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let base = ty_tok.trim_matches(|c| matches!(c, '[' | ']' | '!' | ' '));
+    let ret_ty = clean_schema_ident(base).filter(|t| {
+        !is_graphql_scalar(t) && t.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+    });
+    Some((field_name, ret_ty))
+}
+
+/// Extracts Terraform/HCL `resource`, `data`, `module`, `variable`, and `output` blocks,
+/// local module `source` imports, and cross-resource/variable/module reference edges.
+pub fn extract_terraform(bytes: &[u8]) -> ParsedFile {
+    let mut parsed = ParsedFile::empty(Lang::GenericCode, bytes);
+    let Some(text) = std::str::from_utf8(bytes).ok() else {
+        return parsed;
+    };
+
+    let mut seen_imports = HashSet::new();
+    let mut seen_calls = HashSet::new();
+    let mut active: Option<(u32, bool, String)> = None; // (sym_idx, is_module, sym_name)
+    let mut brace_depth = 0usize;
+
+    for_each_source_line(text, Some("//"), |line_no, _raw_line, trimmed| {
+        let trimmed = strip_hash_comment(trimmed).trim();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        if brace_depth == 0 {
+            if let Some((name, kind, is_mod)) = parse_terraform_block_header(trimmed) {
+                let sig_src = trimmed.split('{').next().unwrap_or(trimmed);
+                if let Some(sym_idx) = push_exported_symbol(
+                    &mut parsed.symbols,
+                    name.clone(),
+                    kind,
+                    line_no,
+                    sig_src,
+                    140,
+                ) {
+                    active = Some((sym_idx, is_mod, name));
+                }
+            }
+        } else if let Some((sym_idx, is_mod, ref active_name)) = active {
+            if is_mod && trimmed.starts_with("source") {
+                if let Some((_, rhs)) = trimmed.split_once('=') {
+                    if let Some(src_path) = extract_quoted_str(rhs) {
+                        let base = src_path.split('?').next().unwrap_or(&src_path).trim();
+                        let clean = base.trim_end_matches('/');
+                        if (clean.starts_with("./") || clean.starts_with("../"))
+                            && clean.len() <= 200
+                            && !clean.contains('\0')
+                            && !clean.contains("://")
+                            && !clean.contains('*')
+                            && !clean.contains('$')
+                        {
+                            push_unique_import(
+                                &mut parsed.imports,
+                                &mut seen_imports,
+                                format!("{clean}/main.tf"),
+                                line_no,
+                            );
+                            push_unique_import(
+                                &mut parsed.imports,
+                                &mut seen_imports,
+                                clean.to_owned(),
+                                line_no,
+                            );
+                        }
+                    }
+                }
+            }
+            for target in extract_terraform_refs(trimmed) {
+                if target != *active_name {
+                    push_unique_call(
+                        &mut parsed.calls,
+                        &mut seen_calls,
+                        Some(sym_idx),
+                        target,
+                        line_no,
+                    );
+                }
+            }
+        }
+
+        if advance_brace_block(
+            trimmed,
+            line_no,
+            &mut brace_depth,
+            &mut parsed.symbols,
+            active.as_ref().map(|(sidx, _, _)| *sidx),
+        ) {
+            active = None;
+        }
+    });
+
+    parsed
+}
+
+fn clean_tf_ident(raw: &str) -> Option<&str> {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > 128 {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return None;
+    }
+    if bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+fn parse_terraform_block_header(trimmed: &str) -> Option<(String, SymbolKind, bool)> {
+    let mut quoted: Vec<&str> = Vec::new();
+    let mut rest = trimmed;
+    while let Some(q1) = rest.find('"') {
+        let after = &rest[q1 + 1..];
+        let Some(q2) = after.find('"') else {
+            break;
+        };
+        quoted.push(&after[..q2]);
+        rest = &after[q2 + 1..];
+    }
+    if trimmed.starts_with("resource ") && quoted.len() >= 2 {
+        let (r_ty, r_name) = (clean_tf_ident(quoted[0])?, clean_tf_ident(quoted[1])?);
+        Some((format!("{r_ty}.{r_name}"), SymbolKind::ConfigKey, false))
+    } else if trimmed.starts_with("data ") && quoted.len() >= 2 {
+        let (d_ty, d_name) = (clean_tf_ident(quoted[0])?, clean_tf_ident(quoted[1])?);
+        Some((
+            format!("data.{d_ty}.{d_name}"),
+            SymbolKind::ConfigKey,
+            false,
+        ))
+    } else if trimmed.starts_with("module ") && !quoted.is_empty() {
+        let m_name = clean_tf_ident(quoted[0])?;
+        Some((format!("module.{m_name}"), SymbolKind::Module, true))
+    } else if trimmed.starts_with("variable ") && !quoted.is_empty() {
+        let v_name = clean_tf_ident(quoted[0])?;
+        Some((format!("var.{v_name}"), SymbolKind::ConfigKey, false))
+    } else if trimmed.starts_with("output ") && !quoted.is_empty() {
+        let o_name = clean_tf_ident(quoted[0])?;
+        Some((format!("output.{o_name}"), SymbolKind::ConfigKey, false))
+    } else {
+        None
+    }
+}
+
+fn extract_terraform_refs(trimmed: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_tok in
+        trimmed.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+    {
+        if raw_tok.len() > 256 || !raw_tok.contains('.') {
+            continue;
+        }
+        let segs: Vec<&str> = raw_tok.split('.').filter(|s| !s.is_empty()).collect();
+        if segs.len() < 2 {
+            continue;
+        }
+        match segs[0] {
+            "var" | "module" => {
+                if let Some(name) = clean_tf_ident(segs[1]) {
+                    out.push(format!("{}.{name}", segs[0]));
+                }
+            }
+            "data" if segs.len() >= 3 => {
+                if let (Some(ty), Some(name)) = (clean_tf_ident(segs[1]), clean_tf_ident(segs[2])) {
+                    out.push(format!("data.{ty}.{name}"));
+                }
+            }
+            first if first.contains('_') && clean_tf_ident(first).is_some() => {
+                if let Some(name) = clean_tf_ident(segs[1]) {
+                    out.push(format!("{first}.{name}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

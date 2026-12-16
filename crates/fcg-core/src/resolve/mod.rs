@@ -172,22 +172,43 @@ impl WorkspaceResolver {
             }
             Lang::Go => {
                 let pkg = specifier.rsplit('/').next().unwrap_or(specifier);
+                if pkg.is_empty() || pkg.contains("..") {
+                    return None;
+                }
                 self.find_suffix_match(&format!("/{pkg}/{pkg}.go"))
-                    .or_else(|| {
-                        let needle = format!("/{pkg}/");
-                        self.file_ids
-                            .iter()
-                            .find(|(p, _)| p.contains(&needle) && p.ends_with(".go"))
-                            .map(|(_, &id)| id)
-                    })
+                    .or_else(|| self.find_dir_ext_match(&format!("/{pkg}/"), ".go"))
             }
-            Lang::Java | Lang::CSharp => {
-                let ext = if lang == Lang::Java { ".java" } else { ".cs" };
+            Lang::Java | Lang::CSharp | Lang::Kotlin => {
+                if specifier.is_empty() || specifier.contains("..") || specifier.contains('/') {
+                    return None;
+                }
+                let ext = match lang {
+                    Lang::Java => ".java",
+                    Lang::Kotlin => ".kt",
+                    _ => ".cs",
+                };
                 let leaf = specifier.rsplit('.').next().unwrap_or(specifier);
-                let as_path = format!("{}{ext}", specifier.replace('.', "/"));
+                let stem = specifier.replace('.', "/");
+                let as_path = format!("{stem}{ext}");
                 self.file_id(&as_path)
                     .or_else(|| self.find_suffix_match(&format!("/{as_path}")))
                     .or_else(|| self.find_suffix_match(&format!("/{leaf}{ext}")))
+                    .or_else(|| {
+                        (lang == Lang::Kotlin).then(|| {
+                            let kts_path = format!("{stem}.kts");
+                            self.file_id(&kts_path)
+                                .or_else(|| self.find_suffix_match(&format!("/{kts_path}")))
+                                .or_else(|| self.find_suffix_match(&format!("/{leaf}.kts")))
+                        })?
+                    })
+            }
+            Lang::Swift => {
+                let leaf = specifier.rsplit('.').next().unwrap_or(specifier);
+                if leaf.is_empty() || leaf.contains("..") || leaf.contains('/') {
+                    return None;
+                }
+                self.find_suffix_match(&format!("/{leaf}.swift"))
+                    .or_else(|| self.find_dir_ext_match(&format!("/{leaf}/"), ".swift"))
             }
             Lang::Php => {
                 let leaf = specifier.rsplit('/').next().unwrap_or(specifier);
@@ -215,7 +236,16 @@ impl WorkspaceResolver {
     fn find_suffix_match(&self, suffix: &str) -> Option<u32> {
         self.file_ids
             .iter()
-            .find(|(path, _)| path.ends_with(suffix))
+            .filter(|(path, _)| path.ends_with(suffix))
+            .min_by_key(|(path, _)| path.as_str())
+            .map(|(_, &id)| id)
+    }
+
+    fn find_dir_ext_match(&self, dir_needle: &str, ext: &str) -> Option<u32> {
+        self.file_ids
+            .iter()
+            .filter(|(path, _)| path.contains(dir_needle) && path.ends_with(ext))
+            .min_by_key(|(path, _)| path.as_str())
             .map(|(_, &id)| id)
     }
 
