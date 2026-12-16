@@ -20,6 +20,7 @@ const SYM_REC_LEN: usize = 44;
 const NAME_IDX_LEN: usize = 12;
 const EDGE_REC_LEN: usize = 12;
 const MAX_HEURISTIC_TARGETS: usize = 8;
+const MAX_HEURISTIC_CANDIDATES: usize = 128;
 const MAX_IMPACT_VISITED: usize = 4_096;
 const MAX_TRACE_VISITED: usize = 16_384;
 const MAX_AFFECTED_VISITED: usize = 32_768;
@@ -362,6 +363,7 @@ impl CodeGraph {
             let file_is_test = Lang::is_test_path(rel_path);
             let mut imported_bindings: HashMap<String, u32> = HashMap::new();
             let mut namespace_bindings: HashMap<String, u32> = HashMap::new();
+            let mut imported_fids: HashSet<u32> = HashSet::new();
 
             // 1. Imports
             for imp in &pf.imports {
@@ -370,6 +372,7 @@ impl CodeGraph {
                 else {
                     continue;
                 };
+                imported_fids.insert(target_fid);
                 let target_file_sym = file_root_sym[target_fid as usize];
                 let edge_flags = if file_is_test { EDGE_FLAG_IS_TEST } else { 0 };
                 raw_edges.push((
@@ -586,15 +589,74 @@ impl CodeGraph {
                 }
 
                 if let Some(cands) = global_by_name.get(&call.callee) {
-                    if cands.len() <= MAX_HEURISTIC_TARGETS {
+                    // Skip ambiguous buckets entirely so results never depend on insertion order.
+                    if cands.len() > MAX_HEURISTIC_CANDIDATES {
+                        continue;
+                    }
+                    let caller_parent = symbols[caller_sym as usize].parent.as_deref();
+                    if caller_parent.is_some() && call.receiver.as_deref() == caller_parent {
+                        continue;
+                    }
+                    let caller_is_route = symbols[caller_sym as usize].kind == SymbolKind::Route;
+                    let is_schema_or_text = matches!(
+                        pf.lang,
+                        Lang::GenericCode | Lang::Text | Lang::Yaml | Lang::Json | Lang::Toml
+                    );
+                    let skip_builtin = call.receiver.as_deref().is_some_and(is_builtin_receiver);
+                    if !skip_builtin {
+                        let mut filtered: Vec<(u32, u8)> = Vec::new();
                         for &target_sym in cands {
-                            if target_sym != caller_sym {
-                                let confidence =
-                                    if symbols[target_sym as usize].kind == SymbolKind::Route {
-                                        CONF_RESOLVED
-                                    } else {
-                                        CONF_HEURISTIC
-                                    };
+                            if filtered.len() > MAX_HEURISTIC_TARGETS {
+                                break;
+                            }
+                            if target_sym == caller_sym {
+                                continue;
+                            }
+                            let target = &symbols[target_sym as usize];
+                            if target.kind == SymbolKind::Route {
+                                filtered.push((target_sym, CONF_RESOLVED));
+                                continue;
+                            }
+                            if matches!(target.kind, SymbolKind::File | SymbolKind::Heading) {
+                                continue;
+                            }
+                            let target_lang = parsed_files[target.file_id as usize].1.lang;
+                            if !langs_compatible_for_heuristic(pf.lang, target_lang) {
+                                continue;
+                            }
+                            if is_schema_or_text || caller_is_route {
+                                filtered.push((target_sym, CONF_HEURISTIC));
+                                continue;
+                            }
+                            let target_path = &files[target.file_id as usize];
+                            let is_local_or_imported = target.file_id == file_id
+                                || imported_fids.contains(&target.file_id)
+                                || same_parent_dir(rel_path, target_path);
+
+                            if let Some(recv) = call.receiver.as_deref() {
+                                if !is_local_or_imported {
+                                    continue;
+                                }
+                                if target.parent.is_none() {
+                                    // Allow module-qualified calls like `views.list_users` -> `views.py`,
+                                    // but block arbitrary `obj.foo()` from matching free functions.
+                                    let stem_matches = target.file_id != file_id
+                                        && file_stem(target_path).is_some_and(|stem| stem == recv);
+                                    if !stem_matches {
+                                        continue;
+                                    }
+                                } else if matches!(recv, "this" | "self" | "super" | "cls")
+                                    && target.parent.as_deref() != caller_parent
+                                {
+                                    continue;
+                                }
+                            } else if !is_local_or_imported {
+                                continue;
+                            }
+                            filtered.push((target_sym, CONF_HEURISTIC));
+                        }
+                        if filtered.len() <= MAX_HEURISTIC_TARGETS {
+                            for (target_sym, confidence) in filtered {
                                 raw_edges.push((
                                     caller_sym,
                                     PackedEdge {
@@ -639,20 +701,35 @@ impl CodeGraph {
                         },
                     ));
                 } else if let Some(cands) = global_by_name.get(target_lookup) {
-                    if cands.len() <= 4 {
-                        for &target_sym in cands {
-                            if target_sym != src_sym {
-                                raw_edges.push((
-                                    src_sym,
-                                    PackedEdge {
-                                        target: target_sym,
-                                        line: tref.line,
-                                        kind: edge_kind,
-                                        confidence: CONF_HEURISTIC,
-                                        flags: 0,
-                                    },
-                                ));
+                    if cands.len() > MAX_HEURISTIC_CANDIDATES {
+                        continue;
+                    }
+                    let compat: Vec<u32> = cands
+                        .iter()
+                        .copied()
+                        .filter(|&target_sym| {
+                            if target_sym == src_sym {
+                                return false;
                             }
+                            let target_lang = parsed_files
+                                [symbols[target_sym as usize].file_id as usize]
+                                .1
+                                .lang;
+                            langs_compatible_for_heuristic(pf.lang, target_lang)
+                        })
+                        .collect();
+                    if compat.len() <= 4 {
+                        for target_sym in compat {
+                            raw_edges.push((
+                                src_sym,
+                                PackedEdge {
+                                    target: target_sym,
+                                    line: tref.line,
+                                    kind: edge_kind,
+                                    confidence: CONF_HEURISTIC,
+                                    flags: 0,
+                                },
+                            ));
                         }
                     }
                 }
@@ -1690,6 +1767,112 @@ fn parse_and_validate_header(bytes: &[u8]) -> Result<SectionLayout, FcgError> {
         rev_offsets_off,
         rev_edges_off,
     })
+}
+
+fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
+    if a == b {
+        return true;
+    }
+    let is_web = |l: Lang| {
+        matches!(
+            l,
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
+        )
+    };
+    (is_web(a) && is_web(b))
+        || (matches!(a, Lang::C | Lang::Cpp) && matches!(b, Lang::C | Lang::Cpp))
+        || (matches!(a, Lang::Java | Lang::Kotlin) && matches!(b, Lang::Java | Lang::Kotlin))
+}
+
+fn same_parent_dir(a: &str, b: &str) -> bool {
+    let dir_a = a.rsplit_once('/').map_or("", |(d, _)| d);
+    let dir_b = b.rsplit_once('/').map_or("", |(d, _)| d);
+    dir_a == dir_b
+}
+
+fn file_stem(rel_path: &str) -> Option<&str> {
+    let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    name.split('.').next().filter(|s| !s.is_empty())
+}
+
+fn is_builtin_receiver(recv: &str) -> bool {
+    matches!(
+        recv,
+        "console"
+            | "Math"
+            | "JSON"
+            | "Object"
+            | "Array"
+            | "String"
+            | "Number"
+            | "Boolean"
+            | "Promise"
+            | "Date"
+            | "RegExp"
+            | "Error"
+            | "Map"
+            | "Set"
+            | "WeakMap"
+            | "WeakSet"
+            | "Symbol"
+            | "Reflect"
+            | "Proxy"
+            | "Intl"
+            | "process"
+            | "Buffer"
+            | "window"
+            | "document"
+            | "navigator"
+            | "localStorage"
+            | "sessionStorage"
+            | "history"
+            | "location"
+            | "std"
+            | "fmt"
+            | "os"
+            | "io"
+            | "sys"
+            | "json"
+            | "math"
+            | "time"
+            | "re"
+            | "pathlib"
+            | "logging"
+            | "collections"
+            | "itertools"
+            | "functools"
+            | "typing"
+            | "Vec"
+            | "Option"
+            | "Result"
+            | "Box"
+            | "Arc"
+            | "Rc"
+            | "Cell"
+            | "RefCell"
+            | "Mutex"
+            | "RwLock"
+            | "HashMap"
+            | "HashSet"
+            | "BTreeMap"
+            | "BTreeSet"
+            | "VecDeque"
+            | "Path"
+            | "PathBuf"
+            | "File"
+            | "fs"
+            | "http"
+            | "https"
+            | "url"
+            | "crypto"
+            | "path"
+            | "util"
+            | "events"
+            | "stream"
+            | "child_process"
+            | "assert"
+            | "expect"
+    )
 }
 
 fn resolve_import_for_lang(

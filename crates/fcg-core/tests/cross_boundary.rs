@@ -2554,3 +2554,283 @@ resource "aws_s3_bucket" "assets" {
     let loaded = cas.load_blobs(&[hash]).expect("load");
     assert!(loaded.contains_key(&hash));
 }
+
+#[test]
+fn common_symbol_names_avoid_unrelated_callers_and_support_disambiguation() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+
+    write(
+        root,
+        "src/ui/button.ts",
+        r#"
+export function render() {
+    return "<button/>";
+}
+"#,
+    );
+    write(
+        root,
+        "src/ui/page.ts",
+        r#"
+import { render } from "./button";
+export function mountPage() {
+    return render();
+}
+"#,
+    );
+    write(
+        root,
+        "src/legacy/table.ts",
+        r#"
+function render() {
+    return "<table/>";
+}
+"#,
+    );
+    write(
+        root,
+        "src/legacy/app.ts",
+        r#"
+export function runLegacy() {
+    return render();
+}
+"#,
+    );
+    write(
+        root,
+        "src/other/logger.ts",
+        r#"
+export function logStuff(client: any) {
+    console.log("hi");
+    client.render();
+    render();
+}
+"#,
+    );
+    write(
+        root,
+        "server/template.py",
+        r#"
+def render():
+    return "html"
+
+def view():
+    return render()
+"#,
+    );
+    write(
+        root,
+        "src/services/pool.ts",
+        r#"
+export class ServiceA {
+    close() { return 1; }
+}
+export class ServiceB {
+    close() { return 2; }
+}
+export function stopA(a: ServiceA) {
+    return a.close();
+}
+export function stopB(b: ServiceB) {
+    return b.close();
+}
+"#,
+    );
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // 1. Bare common symbol name prefers exported symbols and excludes unimported/method callers.
+    let (callers, _) = engine
+        .impact("render", ImpactDirection::Callers, 1, false)
+        .expect("impact render");
+    assert!(
+        callers.iter().any(|h| h.symbol == "mountPage"),
+        "expected mountPage in render callers, got: {callers:?}"
+    );
+    assert!(
+        !callers
+            .iter()
+            .any(|h| matches!(h.symbol.as_str(), "logStuff" | "runLegacy")),
+        "unrelated callers must not appear for common symbol `render`, got: {callers:?}"
+    );
+
+    // 1b. `path#Symbol` disambiguates even when multiple files export `render`.
+    let (ui_callers, _) = engine
+        .impact(
+            "src/ui/button.ts#render",
+            ImpactDirection::Callers,
+            1,
+            false,
+        )
+        .expect("impact src/ui/button.ts#render");
+    assert!(
+        ui_callers.iter().any(|h| h.symbol == "mountPage"),
+        "expected mountPage for src/ui/button.ts#render, got: {ui_callers:?}"
+    );
+    assert!(
+        !ui_callers.iter().any(|h| h.symbol == "view"),
+        "Python view must not appear for src/ui/button.ts#render, got: {ui_callers:?}"
+    );
+
+    // 2. `path#Symbol` targets the specific file's symbol in `impact`.
+    let (legacy_callers, _) = engine
+        .impact(
+            "src/legacy/table.ts#render",
+            ImpactDirection::Callers,
+            1,
+            false,
+        )
+        .expect("impact path#Symbol");
+    assert!(
+        legacy_callers.iter().any(|h| h.symbol == "runLegacy"),
+        "expected runLegacy for src/legacy/table.ts#render, got: {legacy_callers:?}"
+    );
+    assert!(
+        !legacy_callers.iter().any(|h| h.symbol == "mountPage"),
+        "mountPage must not appear for src/legacy/table.ts#render, got: {legacy_callers:?}"
+    );
+
+    // 3. `Type.method` disambiguates same-named methods across classes.
+    let (a_callers, _) = engine
+        .impact("ServiceA.close", ImpactDirection::Callers, 1, false)
+        .expect("impact ServiceA.close");
+    assert!(
+        a_callers.iter().any(|h| h.symbol == "stopA"),
+        "expected stopA for ServiceA.close, got: {a_callers:?}"
+    );
+    assert!(
+        !a_callers.iter().any(|h| h.symbol == "stopB"),
+        "stopB must not appear for ServiceA.close, got: {a_callers:?}"
+    );
+}
+
+#[test]
+fn cached_graph_rechecks_live_ignore_rules_for_text_and_slices() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write(root, "src/notes.txt", "visible marker");
+    let engine = Engine::open(root).unwrap().with_no_sync(true);
+    engine.sync().unwrap();
+    let spans = ["src/notes.txt:1".to_owned()];
+    assert_eq!(engine.slice(&spans, 0).unwrap().len(), 1);
+    assert!(!engine
+        .find("marker", FindKind::Text, None)
+        .unwrap()
+        .is_empty());
+    write(root, "src/.fcgignore", "notes.txt\n");
+    write(root, "src/notes.txt", "private marker");
+    assert!(engine.slice(&spans, 0).unwrap().is_empty());
+    assert!(engine
+        .find("marker", FindKind::Text, None)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn identical_bytes_do_not_share_path_dependent_extraction() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let sql = "CREATE TABLE customer (id INT);";
+    write(root, "a.sql", sql);
+    let engine = Engine::open(root).unwrap();
+    engine.sync().unwrap();
+    write(root, "notes.txt", sql);
+    assert_eq!(engine.sync().unwrap().cas_misses, 1);
+    assert!(engine.outline(&["notes.txt".into()], 2).unwrap().is_empty());
+    assert_eq!(engine.outline(&["a.sql".into()], 2).unwrap().len(), 1);
+}
+
+#[test]
+fn unresolved_this_does_not_dispatch_to_a_sibling_class() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "code.ts",
+        "class A { run() { this.save(); } }\nclass B { save() {} invoke() { this.save(); } }",
+    );
+    let engine = Engine::open(dir.path()).unwrap();
+    let (hits, _) = engine
+        .impact("B.save", ImpactDirection::Callers, 1, false)
+        .unwrap();
+    assert!(hits.iter().any(|h| h.symbol == "invoke"));
+    assert!(!hits.iter().any(|h| h.symbol == "run"));
+}
+
+#[test]
+fn common_method_buckets_preserve_typed_dispatch() {
+    let dir = TempDir::new().unwrap();
+    let mut src = String::new();
+    for i in 0..200 {
+        src.push_str(&format!("class C{i} {{ save() {{}} }}\n"));
+    }
+    src.push_str(
+        "function typed(c: C199) { c.save(); }\nfunction unknown(obj: any) { obj.save(); }",
+    );
+    write(dir.path(), "code.ts", &src);
+    let engine = Engine::open(dir.path()).unwrap();
+    let (hits, _) = engine
+        .impact("C199.save", ImpactDirection::Callers, 1, false)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].symbol, "typed");
+}
+
+#[test]
+fn test_only_targets_require_explicit_opt_in() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        "tests/helper.ts",
+        "export function testHelper() {}",
+    );
+    write(
+        dir.path(),
+        "app.ts",
+        "import { testHelper } from './tests/helper';\nexport function run() { testHelper(); }",
+    );
+    let engine = Engine::open(dir.path()).unwrap();
+    for target in [
+        "testHelper",
+        "tests/helper.ts#testHelper",
+        "tests/helper.ts",
+    ] {
+        let hits = |include| {
+            engine
+                .impact(target, ImpactDirection::Callers, 1, include)
+                .unwrap()
+                .0
+        };
+        assert!(hits(false).is_empty(), "{target}");
+        assert!(hits(true).iter().any(|h| h.symbol == "run"), "{target}");
+    }
+    assert!(engine
+        .trace("run", "testHelper", 2, 1, false)
+        .unwrap()
+        .paths
+        .is_empty());
+    assert!(!engine
+        .trace("run", "testHelper", 2, 1, true)
+        .unwrap()
+        .paths
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn binary_probe_rejects_fifo_without_a_writer() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(fcg_core::walker::is_likely_binary(&path).is_err())
+            .unwrap()
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap());
+}

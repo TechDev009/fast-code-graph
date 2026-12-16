@@ -37,7 +37,7 @@ use crate::graph::{
     AffectedTestsResult, CodeGraph, GraphExport, ImpactDirection, ImpactHit, SymbolView,
     TraceResult,
 };
-use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED};
+use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 use crate::trigram::{extract_trigrams, TrigramIndex};
 use crate::walker::{is_likely_binary, walk_repository, WalkedFile};
 
@@ -238,7 +238,7 @@ impl Engine {
     /// Ensures the worktree index (`graph.csr` + `trigram.idx` + `bm25.idx`) exists and reflects
     /// any modified/new/deleted files or git branch (`HEAD`) switches on disk.
     pub fn ensure_fresh(&self) -> Result<Option<SyncStats>, FcgError> {
-        if self.no_sync && self.is_indexed() {
+        if self.no_sync && self.is_indexed() && self.manifest.is_current() {
             return Ok(None);
         }
         if !self.is_indexed() {
@@ -366,7 +366,12 @@ impl Engine {
                 else {
                     return ProcessOutcome::SkipError;
                 };
-                let hash = *blake3::hash(&bytes).as_bytes();
+                let mut key = blake3::Hasher::new();
+                // Extraction depends on the path (including framework routes) and AST policy.
+                key.update(file.rel_path.as_bytes());
+                key.update(&[0, ast_flag]);
+                key.update(&bytes);
+                let hash = *key.finalize().as_bytes();
                 let flags = if file.ast_eligible {
                     FLAG_AST_ELIGIBLE
                 } else {
@@ -747,22 +752,23 @@ impl Engine {
                 Some(cands) => cands,
                 None => (0..u32::try_from(graph.file_count()).unwrap_or(0)).collect(),
             };
+            let paths: Vec<_> = candidates
+                .into_iter()
+                .filter_map(|fid| graph.file_path(fid))
+                .filter(|path| path_prefix.is_none_or(|pref| path.starts_with(pref)))
+                .take(MAX_TEXT_CANDIDATE_FILES)
+                .collect();
+            let readable = walker::readable_paths(&self.paths.repo_root, paths.iter().copied())?;
             let mut text_hits_added = 0usize;
-            let mut files_scanned = 0usize;
-            for fid in candidates {
-                if text_hits_added >= 80 || files_scanned >= MAX_TEXT_CANDIDATE_FILES {
+            for path in paths {
+                if text_hits_added >= 80 {
                     break;
                 }
-                let Some(path) = graph.file_path(fid) else {
+                if !readable.contains(path) {
                     continue;
-                };
-                if let Some(pref) = path_prefix {
-                    if !path.starts_with(pref) {
-                        continue;
-                    }
                 }
-                files_scanned += 1;
                 let Some(content) = read_confined_text(
+                    &readable,
                     &self.paths.repo_root,
                     path,
                     self.config.index.max_file_size_bytes,
@@ -920,33 +926,15 @@ impl Engine {
             let changed_files = git_changed_files(&self.paths.repo_root, git_ref)?;
             for (fid, path) in graph.files_iter() {
                 if changed_files.contains(path) {
-                    seeds.extend(graph.file_symbol_ids(fid));
+                    seeds.extend(file_seeds(&graph, fid, include_tests));
                 }
             }
         } else {
-            let mut target_fid: Option<u32> = None;
-            for (fid, path) in graph.files_iter() {
-                if path == target {
-                    target_fid = Some(fid);
-                    break;
-                }
-            }
-            if let Some(fid) = target_fid {
-                seeds.extend(graph.file_symbol_ids(fid));
-            } else {
-                // O(log N) lookup via sorted `name_index`.
-                let matches = graph.lookup_symbols_by_name_ci(target);
-                let exact: Vec<u32> = matches
-                    .iter()
-                    .filter(|s| s.name == target)
-                    .map(|s| s.id)
-                    .collect();
-                if !exact.is_empty() {
-                    seeds.extend(exact);
-                } else {
-                    seeds.extend(matches.iter().map(|s| s.id));
-                }
-            }
+            seeds.extend(resolve_graph_seeds_filtered(
+                &graph,
+                target.trim(),
+                include_tests,
+            ));
         }
 
         if seeds.is_empty() {
@@ -964,31 +952,11 @@ impl Engine {
         max_nodes: usize,
     ) -> Result<GraphExport, FcgError> {
         let graph = self.load_graph()?;
-        let mut seeds: Vec<u32> = Vec::new();
-        if let Some(t) = target.map(str::trim).filter(|s| !s.is_empty()) {
-            let mut target_fid: Option<u32> = None;
-            for (fid, path) in graph.files_iter() {
-                if path == t {
-                    target_fid = Some(fid);
-                    break;
-                }
-            }
-            if let Some(fid) = target_fid {
-                seeds.extend(graph.file_symbol_ids(fid));
-            } else {
-                let matches = graph.lookup_symbols_by_name_ci(t);
-                let exact: Vec<u32> = matches
-                    .iter()
-                    .filter(|s| s.name == t)
-                    .map(|s| s.id)
-                    .collect();
-                if !exact.is_empty() {
-                    seeds.extend(exact);
-                } else {
-                    seeds.extend(matches.iter().map(|s| s.id));
-                }
-            }
-        }
+        let seeds: Vec<u32> = target
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| resolve_graph_seeds(&graph, t))
+            .unwrap_or_default();
         Ok(graph.export_subgraph(&seeds, hops.clamp(1, 4), max_nodes))
     }
 
@@ -1005,8 +973,8 @@ impl Engine {
         let graph = self.load_graph()?;
         let from_trimmed = from.trim();
         let to_trimmed = to.trim();
-        let from_ids = resolve_graph_seeds(&graph, from_trimmed);
-        let to_ids = resolve_graph_seeds(&graph, to_trimmed);
+        let from_ids = resolve_graph_seeds_filtered(&graph, from_trimmed, include_tests);
+        let to_ids = resolve_graph_seeds_filtered(&graph, to_trimmed, include_tests);
         let paths = graph.trace_paths(&from_ids, &to_ids, max_hops, max_paths, include_tests);
         Ok(TraceResult {
             from: from_trimmed.to_owned(),
@@ -1317,12 +1285,23 @@ impl Engine {
             }
         }
 
+        if resolved.is_empty() {
+            return Ok(Vec::new());
+        }
+        let readable = walker::readable_paths(
+            &self.paths.repo_root,
+            resolved
+                .iter()
+                .map(|(_, path, _, _)| path.as_str())
+                .filter(|p| indexed_files.contains(p)),
+        )?;
         let mut out = Vec::with_capacity(resolved.len());
         for (raw_span, rel_path, start_req, end_req) in resolved {
-            if !indexed_files.contains(rel_path.as_str()) {
+            if !indexed_files.contains(rel_path.as_str()) || !readable.contains(&rel_path) {
                 continue;
             }
             let Some(text) = read_confined_text(
+                &readable,
                 &self.paths.repo_root,
                 &rel_path,
                 self.config.index.max_file_size_bytes,
@@ -1896,11 +1875,30 @@ fn is_safe_rel_path(rel: &str) -> bool {
     true
 }
 
+fn open_regular_file(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Opening a FIFO can block before we can inspect the descriptor.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected regular file",
+        ));
+    }
+    Ok(file)
+}
+
 /// Reads a regular file up to `max_bytes` so oversized files or FIFOs can never OOM or hang.
 fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+    let file = open_regular_file(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > max_bytes {
+    if meta.len() > max_bytes {
         return None;
     }
     let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
@@ -1915,13 +1913,19 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
 
 /// Reads a UTF-8 text file strictly confined inside `repo_root` with symlink-escape protection
 /// and a hard byte cap (`max_bytes`) so oversized files or FIFOs can never OOM the server.
-fn read_confined_text(repo_root: &Path, rel_path: &str, max_bytes: u64) -> Option<String> {
+fn read_confined_text(
+    readable: &HashSet<String>,
+    repo_root: &Path,
+    rel_path: &str,
+    max_bytes: u64,
+) -> Option<String> {
     if !is_safe_rel_path(rel_path) {
         return None;
     }
     let abs = repo_root.join(rel_path);
     let canon = fs::canonicalize(&abs).ok()?;
-    if !canon.starts_with(repo_root) {
+    let target = canon.strip_prefix(repo_root).ok()?;
+    if canon != abs && !readable.contains(&walker::normalize_rel_path(target)) {
         return None;
     }
     String::from_utf8(read_bounded_bytes(&canon, max_bytes)?).ok()
@@ -1956,40 +1960,118 @@ fn is_safe_git_ref(git_ref: &str) -> bool {
         })
 }
 
+fn file_seeds(graph: &CodeGraph, fid: u32, include_tests: bool) -> Vec<u32> {
+    let mut ids = graph.file_symbol_ids(fid);
+    if !include_tests {
+        ids.retain(|&id| {
+            graph
+                .symbol(id)
+                .is_some_and(|s| s.flags & SYM_FLAG_IS_TEST == 0)
+        });
+    }
+    ids
+}
+
 fn resolve_graph_seeds(graph: &CodeGraph, target: &str) -> Vec<u32> {
+    resolve_graph_seeds_filtered(graph, target, true)
+}
+
+fn resolve_graph_seeds_filtered(graph: &CodeGraph, target: &str, include_tests: bool) -> Vec<u32> {
     if target.is_empty() {
         return Vec::new();
     }
     if let Some((rel_path, sym_name)) = target.rsplit_once('#') {
         let norm_path = rel_path.trim_start_matches("./");
-        return resolve_slice_symbols(graph, Some(norm_path), sym_name, 8)
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
+        return resolve_seed_symbols(graph, Some(norm_path), sym_name, include_tests);
     }
     let norm = target.trim_start_matches("./");
-    let mut target_fid: Option<u32> = None;
     for (fid, path) in graph.files_iter() {
         if path == norm {
-            target_fid = Some(fid);
-            break;
+            return file_seeds(graph, fid, include_tests);
         }
     }
-    if let Some(fid) = target_fid {
-        return graph.file_symbol_ids(fid);
+    resolve_seed_symbols(graph, None, target, include_tests)
+}
+
+fn resolve_seed_symbols(
+    graph: &CodeGraph,
+    path_filter: Option<&str>,
+    sym_name: &str,
+    include_tests: bool,
+) -> Vec<u32> {
+    let direct = collect_seed_candidates(graph, path_filter, None, sym_name, include_tests);
+    if !direct.is_empty() {
+        return direct;
+    }
+    if let Some((parent, member)) = sym_name
+        .rsplit_once("::")
+        .or_else(|| sym_name.rsplit_once('.'))
+    {
+        if !parent.is_empty() && !member.is_empty() {
+            return collect_seed_candidates(
+                graph,
+                path_filter,
+                Some(parent),
+                member,
+                include_tests,
+            );
+        }
+    }
+    Vec::new()
+}
+
+fn collect_seed_candidates(
+    graph: &CodeGraph,
+    path_filter: Option<&str>,
+    parent_filter: Option<&str>,
+    sym_name: &str,
+    include_tests: bool,
+) -> Vec<u32> {
+    let mut matches: Vec<SymbolView<'_>> = graph
+        .lookup_symbols_by_name_ci(sym_name)
+        .into_iter()
+        .filter(|s| {
+            if let Some(wanted_path) = path_filter {
+                if graph.file_path(s.file_id) != Some(wanted_path) {
+                    return false;
+                }
+            }
+            if let Some(wanted_parent) = parent_filter {
+                if s.parent != Some(wanted_parent) {
+                    return false;
+                }
+            }
+            !(path_filter.is_none() && matches!(s.kind, SymbolKind::File | SymbolKind::Heading))
+        })
+        .collect();
+
+    if matches.is_empty() {
+        return Vec::new();
     }
 
-    let matches = graph.lookup_symbols_by_name_ci(target);
-    let exact: Vec<u32> = matches
-        .iter()
-        .filter(|s| s.name == target)
-        .map(|s| s.id)
-        .collect();
-    if !exact.is_empty() {
-        exact
-    } else {
-        matches.iter().map(|s| s.id).collect()
+    if !include_tests {
+        matches.retain(|s| (s.flags & SYM_FLAG_IS_TEST) == 0);
     }
+
+    let exact: Vec<_> = matches
+        .iter()
+        .copied()
+        .filter(|s| s.name == sym_name)
+        .collect();
+    let pool = if !exact.is_empty() { exact } else { matches };
+
+    if path_filter.is_none() && parent_filter.is_none() && pool.len() > 1 {
+        let exported: Vec<u32> = pool
+            .iter()
+            .filter(|s| (s.flags & SYM_FLAG_EXPORTED) != 0)
+            .map(|s| s.id)
+            .collect();
+        if !exported.is_empty() {
+            return exported;
+        }
+    }
+
+    pool.into_iter().map(|s| s.id).collect()
 }
 
 fn resolve_slice_symbols<'a>(

@@ -2,6 +2,20 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [0.3.5] - 2026-12-16
+
+### Fixed
+- Recheck live ignore rules before reading source for text search or slices, including with `--no-sync`. Unix source and cache reads reject FIFOs without waiting for a writer.
+- Key cached extraction by repository-relative path, AST eligibility and content. Existing manifests rebuild once on upgrade. Linked worktrees still share results at matching paths.
+- Bound fallback call and type resolution to 128 candidates per name. Explicit and typed dispatch run first.
+- Keep unresolved receiver calls within their owner and exclude test-only targets from impact and trace unless tests are requested.
+- **Eliminate unrelated callers for common symbol names**:
+  - Tightened Tier 2 heuristic call resolution in `CodeGraph::build` to enforce language compatibility, skip built-in/stdlib receivers (e.g. `console`, `Math`, `JSON`, `Map`, `std`, `os`, `Vec`, `HashMap`), prevent arbitrary `obj.method()` calls from matching free functions, confine `this`/`self`/`super`/`cls` calls to the owning file/parent type, and require same-file, imported-file, or same-directory locality for programming-language calls (preserving cross-directory schema/infra and `Route` dispatches).
+  - Enhanced `Engine::impact` and `resolve_graph_seeds` to support `path#Symbol` and `Type.method` / `Type::method` disambiguation, prefer exported non-test symbols when bare common names match multiple definitions, and exclude test-only symbol seeds when `include_tests` is `false`.
+
+### Docs
+- Updated 1080p launch demo video asset for v0.3.4+ features and benchmarks.
+
 ## [0.3.4] - 2026-12-16
 
 ### Added
