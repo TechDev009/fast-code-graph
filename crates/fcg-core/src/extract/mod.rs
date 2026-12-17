@@ -63,6 +63,38 @@ pub(super) fn push_raw_symbol(
 }
 
 /// Dispatches extraction for any non-binary file based on its language and `ast_eligible` flag.
+/// The extractors recurse once or twice per tree level, so this bounds their stack use.
+const MAX_TREE_DEPTH: usize = 1_000;
+
+fn exceeds_max_depth(root: Node<'_>) -> bool {
+    let mut cursor = root.walk();
+    let mut depth = 0usize;
+    loop {
+        if cursor.goto_first_child() {
+            depth += 1;
+            if depth > MAX_TREE_DEPTH {
+                return true;
+            }
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return false;
+            }
+            depth -= 1;
+        }
+    }
+}
+
+/// The text-scan result to use in place of walking a tree that is too deep.
+pub(crate) fn flat_fallback(root: Node<'_>, lang: Lang, bytes: &[u8]) -> Option<ParsedFile> {
+    exceeds_max_depth(root).then(|| {
+        let mut parsed = generic::extract_generic_code(bytes);
+        parsed.lang = lang;
+        parsed
+    })
+}
+
 pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedFile {
     let lang = Lang::from_rel_path(rel_path);
     if !ast_eligible {

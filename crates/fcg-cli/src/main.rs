@@ -249,7 +249,7 @@ enum Command {
         #[arg(long, default_value = "auto")]
         method: String,
     },
-    /// Auto-configure `fcg` as an MCP server (plus prompting rules & auto-allow) for 14 coding agents.
+    /// Auto-configure `fcg` as an MCP server (plus prompting rules) for 14 coding agents.
     Install {
         /// Optional agent targets (e.g. `fcg install claude cursor gemini`). Omit to auto-detect.
         targets: Vec<String>,
@@ -274,7 +274,7 @@ enum Command {
         /// Override the `fcg` binary path written to agent configs.
         #[arg(long)]
         bin: Option<String>,
-        /// Skip writing agent steering rules (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.cursor/rules/fcg.mdc`, etc.) and auto-allow permissions.
+        /// Skip writing agent steering rules (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.cursor/rules/fcg.mdc`, etc.).
         #[arg(long)]
         no_rules: bool,
         /// Show which configs would be modified without writing to disk.
@@ -304,9 +304,173 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Detect unused non-test symbols with zero incoming graph references.
+    Dead {
+        /// Repository root path (defaults to current directory).
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Only report exported symbols.
+        #[arg(long)]
+        exported_only: bool,
+        /// Glob patterns for files to exclude from dead-code reporting (repeatable).
+        #[arg(long = "ignore")]
+        ignore: Vec<String>,
+        /// Maximum number of unused symbols to display.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Detect circular file/module import dependencies.
+    Cycles {
+        /// Repository root path (defaults to current directory).
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Maximum number of cycles to display.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Exit with non-zero status if any import cycle is detected (useful in CI).
+        #[arg(long)]
+        fail_on_cycle: bool,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check architectural layer boundaries configured via `[[boundaries]]` in `.fcg.toml`.
+    Boundaries {
+        /// Repository root path (defaults to current directory).
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Exit with non-zero status if any boundary violation is found (useful in CI).
+        #[arg(long)]
+        fail_on_violation: bool,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate a PR / diff risk briefing (blast radius, changed exports/routes, untested symbols, affected tests).
+    Review {
+        /// Git ref or range to diff against (e.g. `HEAD`, `main..HEAD`, `git:main...HEAD`).
+        #[arg(default_value = "HEAD")]
+        git_ref: String,
+        /// Repository root path (defaults to current directory).
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Maximum downstream impact traversal hops.
+        #[arg(long, default_value_t = 3)]
+        hops: u8,
+        /// Format output as PR-comment-ready Markdown.
+        #[arg(long)]
+        markdown: bool,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Multi-repo / microservices workspace graph commands (`fcg.workspace.toml` or `.fcg.toml [workspace]`).
+    Workspace {
+        /// Explicit path to `fcg.workspace.toml` (auto-discovered from `--path` if omitted).
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Starting directory for discovering `fcg.workspace.toml` / `.fcg.toml`.
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[command(subcommand)]
+        action: WorkspaceAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum WorkspaceAction {
+    /// Sync indexes for every repository in the workspace.
+    Sync {
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show per-repo graph stats and discovered cross-repo route/RPC bridges.
+    Status {
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search symbols and files across all workspace repositories.
+    Find {
+        /// Search query.
+        query: String,
+        /// Result kind (`all`, `symbol`, `file`, `text`).
+        #[arg(long, default_value = "all")]
+        kind: String,
+        /// Optional relative path prefix filter.
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Maximum number of merged hits.
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compute blast radius across repo boundaries via shared route/RPC bridges.
+    Impact {
+        /// Target symbol, file, or `repo:target`.
+        target: String,
+        /// Traversal direction (`callers`, `callees`, `both`).
+        #[arg(long, default_value = "callers")]
+        direction: String,
+        /// Maximum traversal hops.
+        #[arg(long, default_value_t = 2)]
+        hops: u8,
+        /// Include test symbols in impact results.
+        #[arg(long)]
+        include_tests: bool,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trace call/dependency paths within or across repositories via shared route bridges.
+    Trace {
+        /// Source symbol or `repo:symbol`.
+        from: String,
+        /// Destination symbol or `repo:symbol`.
+        to: String,
+        /// Maximum hops per repo leg.
+        #[arg(long, default_value_t = 4)]
+        max_hops: u8,
+        /// Include test symbols.
+        #[arg(long)]
+        include_tests: bool,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find affected tests across workspace repos (propagating through cross-repo bridges).
+    Affected {
+        /// Changed file, symbol, `git:<ref>`, or `repo:<target>`.
+        target: String,
+        /// Maximum traversal hops.
+        #[arg(long, default_value_t = 4)]
+        max_hops: u8,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
+    // Windows defaults to a 1 MiB main-thread stack, which debug builds of `clap` + `Engine::sync`
+    // can overflow; run on an 8 MiB stack consistently across platforms.
+    match std::thread::Builder::new()
+        .name("fcg-main".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_cli)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        Err(_) => run_cli(),
+    }
+}
+
+fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     let res = match cli.command {
         Command::Index { path, json } => run_index(&path, json),
@@ -429,6 +593,32 @@ fn main() -> ExitCode {
             json,
         ),
         Command::Bench { path, symbol } => run_bench(&path, &symbol),
+        Command::Dead {
+            path,
+            exported_only,
+            ignore,
+            limit,
+            json,
+        } => run_dead(&path, cli.no_sync, &ignore, exported_only, limit, json),
+        Command::Cycles {
+            path,
+            limit,
+            fail_on_cycle,
+            json,
+        } => run_cycles(&path, cli.no_sync, limit, fail_on_cycle, json),
+        Command::Boundaries {
+            path,
+            fail_on_violation,
+            json,
+        } => run_boundaries(&path, cli.no_sync, fail_on_violation, json),
+        Command::Review {
+            git_ref,
+            path,
+            hops,
+            markdown,
+            json,
+        } => run_review(&path, cli.no_sync, &git_ref, hops, markdown, json),
+        Command::Workspace { file, path, action } => run_workspace(file.as_deref(), &path, action),
         Command::Mcp { path, explore_only } => {
             if explore_only {
                 fcg_mcp::serve_stdio_with_options(&path, true)
@@ -975,5 +1165,209 @@ fn run_bench(path: &Path, symbol: &str) -> Result<(), FcgError> {
         imp_hits.len(),
         estimate_tokens(&imp_out)
     );
+    Ok(())
+}
+
+fn run_dead(
+    path: &Path,
+    no_sync: bool,
+    ignore: &[String],
+    exported_only: bool,
+    limit: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let res = engine.dead(ignore, exported_only, limit)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!("{}", fcg_core::health::format_dead_text(&res));
+    }
+    Ok(())
+}
+
+fn run_cycles(
+    path: &Path,
+    no_sync: bool,
+    limit: usize,
+    fail_on_cycle: bool,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let res = engine.cycles(limit)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!("{}", fcg_core::health::format_cycles_text(&res));
+    }
+    if fail_on_cycle && res.total_cycles > 0 {
+        return Err(FcgError::InvalidInput(format!(
+            "found {} circular import cycle(s)",
+            res.total_cycles
+        )));
+    }
+    Ok(())
+}
+
+fn run_boundaries(
+    path: &Path,
+    no_sync: bool,
+    fail_on_violation: bool,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let res = engine.boundaries()?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!("{}", fcg_core::health::format_boundaries_text(&res));
+    }
+    if fail_on_violation && res.total_violations > 0 {
+        return Err(FcgError::InvalidInput(format!(
+            "found {} architectural boundary violation(s)",
+            res.total_violations
+        )));
+    }
+    Ok(())
+}
+
+fn run_review(
+    path: &Path,
+    no_sync: bool,
+    git_ref: &str,
+    hops: u8,
+    markdown: bool,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let res = engine.review(git_ref, hops)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else if markdown {
+        print!("{}", fcg_core::review::format_review_markdown(&res));
+    } else {
+        print!("{}", fcg_core::review::format_review_text(&res));
+    }
+    Ok(())
+}
+
+fn run_workspace(
+    file: Option<&Path>,
+    path: &Path,
+    action: WorkspaceAction,
+) -> Result<(), FcgError> {
+    let ws = if let Some(f) = file {
+        fcg_core::workspace::WorkspaceEngine::open_from_file(f)?
+    } else {
+        fcg_core::workspace::WorkspaceEngine::discover(path)?
+    };
+    match action {
+        WorkspaceAction::Sync { json } => {
+            let report = ws.sync()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "WORKSPACE SYNC ({} repos, {} bridges)",
+                    report.repos.len(),
+                    report.total_bridges
+                );
+                for r in &report.repos {
+                    println!(
+                        "  [{}] files={} symbols={} edges={} ({} ms)",
+                        r.name, r.files_indexed, r.symbols_indexed, r.edges_indexed, r.elapsed_ms
+                    );
+                }
+            }
+        }
+        WorkspaceAction::Status { json } => {
+            let st = ws.status()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&st).unwrap_or_default());
+            } else {
+                print!("{}", fcg_core::workspace::format_workspace_status_text(&st));
+            }
+        }
+        WorkspaceAction::Find {
+            query,
+            kind,
+            prefix,
+            limit,
+            json,
+        } => {
+            let find_kind = match kind.as_str() {
+                "symbol" => FindKind::Symbol,
+                "file" => FindKind::File,
+                "text" => FindKind::Text,
+                _ => FindKind::All,
+            };
+            let hits = ws.find(&query, find_kind, prefix.as_deref(), limit)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&hits).unwrap_or_default()
+                );
+            } else {
+                print!(
+                    "{}",
+                    fcg_core::workspace::format_workspace_find_text(&query, &hits)
+                );
+            }
+        }
+        WorkspaceAction::Impact {
+            target,
+            direction,
+            hops,
+            include_tests,
+            json,
+        } => {
+            let dir = match direction.as_str() {
+                "callees" => ImpactDirection::Callees,
+                "both" => ImpactDirection::Both,
+                _ => ImpactDirection::Callers,
+            };
+            let res = ws.impact(&target, dir, hops, include_tests)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                print!(
+                    "{}",
+                    fcg_core::workspace::format_workspace_impact_text(&res)
+                );
+            }
+        }
+        WorkspaceAction::Trace {
+            from,
+            to,
+            max_hops,
+            include_tests,
+            json,
+        } => {
+            let res = ws.trace(&from, &to, max_hops, include_tests)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                print!("{}", fcg_core::workspace::format_workspace_trace_text(&res));
+            }
+        }
+        WorkspaceAction::Affected {
+            target,
+            max_hops,
+            json,
+        } => {
+            let res = ws.affected(&target, max_hops)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                print!(
+                    "{}",
+                    fcg_core::workspace::format_workspace_affected_text(&res)
+                );
+            }
+        }
+    }
     Ok(())
 }

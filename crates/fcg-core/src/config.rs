@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::FcgError;
 
 pub const CONFIG_FILE_NAME: &str = ".fcg.toml";
+pub const WORKSPACE_FILE_NAME: &str = "fcg.workspace.toml";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +18,84 @@ pub struct FcgConfig {
     pub include: IncludeConfig,
     pub worktree: WorktreeConfig,
     pub mcp: McpConfig,
+    pub search: SearchConfig,
+    pub boundaries: Vec<BoundaryRule>,
+    pub workspace: WorkspaceConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchConfig {
+    /// Expand conceptual queries with built-in software-engineering synonyms.
+    pub enable_synonyms: bool,
+    /// Custom domain synonym groups: key -> list of related terms (matched bidirectionally).
+    pub synonyms: HashMap<String, Vec<String>>,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            enable_synonyms: true,
+            synonyms: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoundaryRule {
+    pub name: String,
+    pub from: Vec<String>,
+    pub deny: Vec<String>,
+    pub allow: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceConfig {
+    pub repos: Vec<WorkspaceRepoConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceRepoConfig {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceFile {
+    pub repos: Vec<WorkspaceRepoConfig>,
+}
+
+impl WorkspaceFile {
+    pub fn load(path: &Path) -> Result<(PathBuf, Self), FcgError> {
+        let raw = fs::read_to_string(path)?;
+        let ws: Self = toml::from_str(&raw)?;
+        let base_dir = path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        Ok((base_dir, ws))
+    }
+
+    /// Discovers `fcg.workspace.toml` (or `[workspace]` in `.fcg.toml`) starting at `start_dir`.
+    pub fn discover(start_dir: &Path) -> Result<Option<(PathBuf, Self)>, FcgError> {
+        let ws_path = start_dir.join(WORKSPACE_FILE_NAME);
+        if ws_path.is_file() {
+            return Self::load(&ws_path).map(Some);
+        }
+        let cfg = FcgConfig::load(start_dir)?;
+        if !cfg.workspace.repos.is_empty() {
+            return Ok(Some((
+                start_dir.to_path_buf(),
+                Self {
+                    repos: cfg.workspace.repos,
+                },
+            )));
+        }
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,14 +159,10 @@ impl Default for ExcludeConfig {
             global_exclude: vec![
                 "**/.git/**".into(),
                 "**/node_modules/**".into(),
-                "**/target/**".into(),
-                "**/dist/**".into(),
-                "**/build/**".into(),
                 "**/.next/**".into(),
                 "**/.turbo/**".into(),
                 "**/.code-review-graph/**".into(),
                 "**/.fcg/**".into(),
-                "**/coverage/**".into(),
                 "**/*.min.js".into(),
                 "**/*.min.css".into(),
                 "**/*.map".into(),
@@ -171,7 +247,7 @@ impl FcgConfig {
     }
 }
 
-fn build_globset(patterns: &[String]) -> Result<GlobSet, FcgError> {
+pub(crate) fn build_globset(patterns: &[String]) -> Result<GlobSet, FcgError> {
     let mut builder = GlobSetBuilder::new();
     for pat in patterns {
         builder.add(Glob::new(pat)?);

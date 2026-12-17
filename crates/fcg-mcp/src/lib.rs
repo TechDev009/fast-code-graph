@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,7 @@ use fcg_core::budget::{
 };
 use fcg_core::graph::ImpactDirection;
 use fcg_core::{Engine, ExploreResult, FcgError, FindKind, SliceEntry};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -26,6 +27,10 @@ const MAX_MCP_TOKENS: usize = 32_000;
 const MAX_BANNER_PENDING_FILES: usize = 8;
 const MAX_TRACKED_PENDING_FILES: usize = 2_048;
 const MAX_SLICE_SESSION_CACHE: usize = 4_096;
+const MCP_WORKER_THREAD_CAP: usize = 4;
+const WATCHER_STANDBY_POLL: Duration = Duration::from_secs(1);
+const WATCHER_PENDING_FILE: &str = "watcher.pending";
+const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
 
 type SliceSessionCache = HashMap<(String, u32, u32), (u64, usize)>;
 
@@ -51,6 +56,15 @@ struct FreshnessInner {
     generation: u64,
     last_sync_ms: Option<u64>,
     last_sync_error: Option<String>,
+    remote: RemotePending,
+}
+
+/// Pending-file state the watcher leader publishes for standby processes to display.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RemotePending {
+    syncing: bool,
+    files: BTreeSet<String>,
+    overflow: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -114,6 +128,28 @@ impl FreshnessState {
         }
     }
 
+    fn publish_token(&self) -> Option<(u64, u64, bool, usize)> {
+        let g = self.inner.lock().ok()?;
+        Some((g.dirty_seq, g.generation, g.syncing, g.pending_files.len()))
+    }
+
+    fn export_pending(&self) -> RemotePending {
+        let Ok(g) = self.inner.lock() else {
+            return RemotePending::default();
+        };
+        RemotePending {
+            syncing: g.syncing,
+            files: g.pending_files.clone(),
+            overflow: g.pending_overflow,
+        }
+    }
+
+    fn set_remote(&self, remote: RemotePending) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.remote = remote;
+        }
+    }
+
     fn snapshot(&self) -> FreshnessSnapshot {
         let Ok(g) = self.inner.lock() else {
             return FreshnessSnapshot {
@@ -121,10 +157,19 @@ impl FreshnessState {
                 ..FreshnessSnapshot::default()
             };
         };
-        let total_pending = g.pending_files.len().saturating_add(g.pending_overflow);
+        let all_pending: BTreeSet<&String> = g
+            .pending_files
+            .iter()
+            .chain(g.remote.files.iter())
+            .collect();
+        let total_pending = all_pending
+            .len()
+            .saturating_add(g.pending_overflow)
+            .saturating_add(g.remote.overflow);
+        let syncing = g.syncing || g.remote.syncing;
         let state = if g.initial_indexing {
             "initial_indexing"
-        } else if g.syncing || total_pending > 0 {
+        } else if syncing || total_pending > 0 {
             "syncing"
         } else if g.last_sync_error.is_some() {
             "error"
@@ -134,11 +179,10 @@ impl FreshnessState {
         FreshnessSnapshot {
             state,
             initial_indexing: g.initial_indexing,
-            syncing: g.syncing,
+            syncing,
             pending_count: total_pending,
-            pending_files: g
-                .pending_files
-                .iter()
+            pending_files: all_pending
+                .into_iter()
                 .take(MAX_BANNER_PENDING_FILES)
                 .cloned()
                 .collect(),
@@ -184,7 +228,6 @@ impl FreshnessState {
 
 struct WatcherGuard {
     stop: Arc<AtomicBool>,
-    _watcher: RecommendedWatcher,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -197,20 +240,107 @@ impl Drop for WatcherGuard {
     }
 }
 
-fn is_relevant_watch_event(event: &notify::Event) -> bool {
+fn try_acquire_watcher_lock(worktree_dir: &Path) -> Option<File> {
+    fs::create_dir_all(worktree_dir).ok()?;
+    let lock_path = worktree_dir.join("watcher.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
+    }
+}
+
+/// Lets standby processes show the leader's pending files. An idle leader removes the file.
+fn publish_pending(worktree_dir: &Path, pending: &RemotePending) {
+    let path = worktree_dir.join(WATCHER_PENDING_FILE);
+    if !pending.syncing && pending.files.is_empty() && pending.overflow == 0 {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    let mut body = format!(
+        "syncing {}\noverflow {}\n",
+        u8::from(pending.syncing),
+        pending.overflow
+    );
+    for file in pending.files.iter().filter(|f| !f.contains('\n')) {
+        body.push_str(file);
+        body.push('\n');
+    }
+    let tmp = worktree_dir.join(format!("{WATCHER_PENDING_FILE}.tmp"));
+    if fs::write(&tmp, body).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+fn parse_pending(body: &str) -> RemotePending {
+    let mut lines = body.lines();
+    let syncing = lines.next().is_some_and(|l| l.trim() == "syncing 1");
+    let overflow = lines
+        .next()
+        .and_then(|l| l.strip_prefix("overflow "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    RemotePending {
+        syncing,
+        overflow,
+        files: lines
+            .take(MAX_TRACKED_PENDING_FILES)
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+type PendingFileStamp = (Option<std::time::SystemTime>, u64);
+
+/// Mirrors the leader's published state into `freshness`; `seen` skips unchanged reads.
+fn poll_leader_pending(
+    worktree_dir: &Path,
+    freshness: &FreshnessState,
+    seen: &mut Option<PendingFileStamp>,
+) {
+    let path = worktree_dir.join(WATCHER_PENDING_FILE);
+    let Ok(meta) = fs::metadata(&path) else {
+        if seen.take().is_some() {
+            freshness.set_remote(RemotePending::default());
+        }
+        return;
+    };
+    let stamp = (meta.modified().ok(), meta.len());
+    if *seen == Some(stamp) {
+        return;
+    }
+    if meta.len() > MAX_PENDING_FILE_BYTES {
+        return;
+    }
+    if let Ok(body) = fs::read_to_string(&path) {
+        freshness.set_remote(parse_pending(&body));
+        *seen = Some(stamp);
+    }
+}
+
+fn is_relevant_watch_event(repo_root: &Path, event: &notify::Event) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
     }
     if event.paths.is_empty() {
         return true;
     }
-    event.paths.iter().any(|p| !is_ignored_watch_path(p))
+    event
+        .paths
+        .iter()
+        .any(|p| !is_ignored_watch_path(repo_root, p))
 }
 
 fn extract_relevant_rel_paths(repo_root: &Path, event: &notify::Event) -> Vec<String> {
     let mut out = Vec::new();
     for p in &event.paths {
-        if is_ignored_watch_path(p) {
+        if is_ignored_watch_path(repo_root, p) {
             continue;
         }
         let rel = p
@@ -227,105 +357,121 @@ fn extract_relevant_rel_paths(repo_root: &Path, event: &notify::Event) -> Vec<St
     out
 }
 
-fn is_ignored_watch_path(path: &Path) -> bool {
+/// Judged relative to the repo, so a checkout under a `build/` parent is still watched.
+fn is_ignored_watch_path(repo_root: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(repo_root).ok();
     let mut saw_git = false;
-    for comp in path.components() {
+    for comp in rel.unwrap_or(path).components() {
         let Component::Normal(os) = comp else {
-            continue;
-        };
-        let Some(name) = os.to_str() else {
             continue;
         };
         if saw_git {
             // Allow HEAD / refs changes (branch switches, commits) to trigger re-sync;
             // ignore noisy git internals like objects/index.lock/logs.
-            return !matches!(name, "HEAD" | "refs");
+            return !matches!(os.to_str(), Some("HEAD" | "refs"));
         }
-        if name == ".git" {
-            saw_git = true;
-            continue;
-        }
-        if matches!(
-            name,
-            ".fcg"
-                | "node_modules"
-                | "target"
-                | "dist"
-                | "build"
-                | ".next"
-                | ".nuxt"
-                | "__pycache__"
-                | ".venv"
-                | "venv"
-                | ".turbo"
-                | ".cache"
-        ) {
-            return true;
-        }
+        saw_git = os == ".git";
     }
-    saw_git
+    saw_git || rel.is_some_and(|rel| fcg_core::walker::is_pruned_rel_path(repo_root, rel))
 }
 
 fn start_background_watcher(
     engine: Arc<Engine>,
     freshness: FreshnessState,
 ) -> Option<WatcherGuard> {
-    let (tx, rx) = mpsc::channel::<()>();
-    let repo_root = engine.paths().repo_root.clone();
-    let freshness_cb = freshness.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
-            if is_relevant_watch_event(&event) {
-                let rels = extract_relevant_rel_paths(&repo_root, &event);
-                if !rels.is_empty() {
-                    freshness_cb.record_pending(&rels);
-                }
-                let _ = tx.send(());
-            }
-        }
-    })
-    .ok()?;
-
-    if watcher
-        .watch(&engine.paths().repo_root, RecursiveMode::Recursive)
-        .is_err()
-    {
-        return None;
-    }
-
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
-        let mut dirty_since: Option<Instant> = None;
-        while !stop_bg.load(Ordering::Relaxed) {
-            let wait = match dirty_since {
-                Some(t) => WATCH_DEBOUNCE.saturating_sub(t.elapsed()),
-                None => Duration::from_millis(250),
-            };
-            match rx.recv_timeout(wait) {
-                Ok(()) => {
-                    dirty_since = Some(Instant::now());
+    let handle = thread::Builder::new()
+        .name("fcg-mcp-watcher".to_owned())
+        .spawn(move || {
+            let worktree_dir = engine.paths().worktree_dir.clone();
+            let mut lock_file: Option<File> = None;
+            let mut seen_pending: Option<PendingFileStamp> = None;
+            while !stop_bg.load(Ordering::Relaxed) {
+                lock_file = try_acquire_watcher_lock(&worktree_dir);
+                if lock_file.is_some() {
+                    break;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(t) = dirty_since {
-                        if t.elapsed() >= WATCH_DEBOUNCE {
-                            let seq = freshness.mark_sync_started();
-                            match engine.sync() {
-                                Ok(stats) => freshness.mark_sync_succeeded(seq, stats.elapsed_ms),
-                                Err(err) => freshness.mark_sync_failed(err.to_string()),
+                poll_leader_pending(&worktree_dir, &freshness, &mut seen_pending);
+                let deadline = Instant::now() + WATCHER_STANDBY_POLL;
+                while !stop_bg.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(250));
+                }
+            }
+            let Some(_leader_lock) = lock_file else {
+                return;
+            };
+            freshness.set_remote(RemotePending::default());
+
+            let (tx, rx) = mpsc::channel::<()>();
+            let repo_root = engine.paths().repo_root.clone();
+            let freshness_cb = freshness.clone();
+            let Ok(mut watcher) =
+                notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                    if let Ok(event) = res {
+                        if is_relevant_watch_event(&repo_root, &event) {
+                            let rels = extract_relevant_rel_paths(&repo_root, &event);
+                            if !rels.is_empty() {
+                                freshness_cb.record_pending(&rels);
                             }
-                            dirty_since = None;
+                            let _ = tx.send(());
                         }
                     }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                })
+            else {
+                return;
+            };
+
+            if watcher
+                .watch(&engine.paths().repo_root, RecursiveMode::Recursive)
+                .is_err()
+            {
+                return;
             }
-        }
-    });
+
+            let mut dirty_since: Option<Instant> = None;
+            let mut published = None;
+            let mut publish = |freshness: &FreshnessState| {
+                let token = freshness.publish_token();
+                if token != published {
+                    publish_pending(&worktree_dir, &freshness.export_pending());
+                    published = token;
+                }
+            };
+            while !stop_bg.load(Ordering::Relaxed) {
+                publish(&freshness);
+                let wait = match dirty_since {
+                    Some(t) => WATCH_DEBOUNCE.saturating_sub(t.elapsed()),
+                    None => Duration::from_millis(250),
+                };
+                match rx.recv_timeout(wait) {
+                    Ok(()) => {
+                        dirty_since = Some(Instant::now());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(t) = dirty_since {
+                            if t.elapsed() >= WATCH_DEBOUNCE {
+                                let seq = freshness.mark_sync_started();
+                                publish(&freshness);
+                                match engine.sync() {
+                                    Ok(stats) => {
+                                        freshness.mark_sync_succeeded(seq, stats.elapsed_ms)
+                                    }
+                                    Err(err) => freshness.mark_sync_failed(err.to_string()),
+                                }
+                                dirty_since = None;
+                            }
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            publish_pending(&worktree_dir, &RemotePending::default());
+        })
+        .ok()?;
 
     Some(WatcherGuard {
         stop,
-        _watcher: watcher,
         handle: Some(handle),
     })
 }
@@ -343,10 +489,11 @@ pub fn watch_repo(repo_root: &Path) -> Result<(), FcgError> {
         initial.elapsed_ms,
     );
 
+    let event_root = repo_root.to_path_buf();
     let (tx, rx) = mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
-            if is_relevant_watch_event(&event) {
+            if is_relevant_watch_event(&event_root, &event) {
                 let _ = tx.send(());
             }
         }
@@ -405,6 +552,7 @@ pub fn serve_stdio(repo_root: &Path) -> Result<(), FcgError> {
 
 /// Runs the MCP stdio server, optionally exposing only `fcg_explore` (`explore_only = true`).
 pub fn serve_stdio_with_options(repo_root: &Path, explore_only: bool) -> Result<(), FcgError> {
+    fcg_core::limit_worker_threads(MCP_WORKER_THREAD_CAP);
     let engine = Arc::new(Engine::open(repo_root)?);
     let freshness = FreshnessState::default();
     if !engine.is_indexed() {
@@ -1560,6 +1708,38 @@ mod tests {
     }
 
     #[test]
+    fn standby_mirrors_the_leaders_pending_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "fcg_pending_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let leader = FreshnessState::default();
+        let standby = FreshnessState::default();
+        let mut seen = None;
+
+        poll_leader_pending(&dir, &standby, &mut seen);
+        assert!(standby.banner().is_none());
+
+        leader.record_pending(&["src/auth.ts".to_owned(), "src/db.ts".to_owned()]);
+        publish_pending(&dir, &leader.export_pending());
+        poll_leader_pending(&dir, &standby, &mut seen);
+        let banner = standby.banner().expect("banner");
+        assert!(banner.contains("2 pending file(s)"), "banner={banner}");
+        assert!(banner.contains("src/auth.ts"), "banner={banner}");
+
+        let seq = leader.mark_sync_started();
+        leader.mark_sync_succeeded(seq, 5);
+        publish_pending(&dir, &leader.export_pending());
+        poll_leader_pending(&dir, &standby, &mut seen);
+        assert!(standby.banner().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn explore_handles_natural_language_queries_with_dedup_and_explore_only_mode() {
         let dir = make_temp_repo("explore");
         let engine = Engine::open(&dir).expect("open engine");
@@ -1743,6 +1923,31 @@ mod tests {
             assert_eq!(v["truncated"], Value::Bool(true));
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_watcher_lock_holder_per_worktree() {
+        let dir = std::env::temp_dir().join(format!(
+            "fcg_watcher_lock_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let first = try_acquire_watcher_lock(&dir);
+        assert!(first.is_some(), "first watcher should acquire lock");
+        let second = try_acquire_watcher_lock(&dir);
+        assert!(
+            second.is_none(),
+            "second watcher on same worktree must stay on standby"
+        );
+        drop(first);
+        let promoted = try_acquire_watcher_lock(&dir);
+        assert!(
+            promoted.is_some(),
+            "standby watcher should promote once leader drops"
+        );
+        drop(promoted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -13,17 +13,15 @@ follow_symlinks = false
 
 [exclude]
 # Paths excluded from BOTH trigram full-text indexing and AST parsing.
+# target/, dist/, build/, out/, coverage/ and Pods/ are already skipped at the repo root
+# and next to a project manifest.
 global_exclude = [
   "**/.git/**",
   "**/node_modules/**",
-  "**/target/**",
-  "**/dist/**",
-  "**/build/**",
   "**/.next/**",
   "**/.turbo/**",
   "**/.code-review-graph/**",
   "**/.fcg/**",
-  "**/coverage/**",
   "**/*.min.js",
   "**/*.min.css",
   "**/*.map",
@@ -52,7 +50,7 @@ force_include = [
 # Share Content-Addressed Storage (cas.redb) under <git-common-dir>/fcg/ across all linked git worktrees.
 shared_cas = true
 # Optional custom directory for the shared CAS store (leave empty to auto-resolve <git-common-dir>/fcg).
-cas_dir_override = ""
+cas_dir_override = ""  # inside the repo only; use FCG_CAS_DIR for elsewhere
 
 [mcp]
 # Default hard token budgets enforced by MCP tool responses (estimated at ~3.8 bytes/token).

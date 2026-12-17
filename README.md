@@ -239,24 +239,26 @@ fcg ui . --target withToolMeta --hops 2 --open  # Focused 2-hop blast radius
 
 ## Supported AI Coding Agents (14)
 
-`fcg install --all` auto-detects and wires up **14 AI coding agents** across macOS, Linux, and Windows—with read-only auto-approval and marker-delimited steering rules:
+`fcg install --all` auto-detects and wires up **14 AI coding agents** across macOS, Linux, and Windows—with marker-delimited steering rules:
 
-| Target | Agent / Editor | Read-Only Auto-Allow | Steering Rules |
-| :--- | :--- | :---: | :--- |
-| `claude` | Claude Code | `mcp__fcg__*` | `~/.claude/CLAUDE.md` |
-| `claude-desktop` | Claude Desktop | — | — |
-| `cursor` | Cursor | — | `.cursor/rules/fcg.mdc` |
-| `windsurf` | Windsurf | — | `~/.codeium/windsurf/memories/global_rules.md` |
-| `gemini` | Gemini CLI | `"trust": true` | `~/.gemini/GEMINI.md` |
-| `codex` | OpenAI Codex CLI | — | `~/.codex/AGENTS.md` |
-| `copilot` / `vscode` | VS Code / GitHub Copilot | — | `.github/copilot-instructions.md` |
-| `opencode` | OpenCode | — | `~/.config/opencode/AGENTS.md` |
-| `zed` | Zed Editor | — | — |
-| `cline` | Cline | `"autoApprove"` | — |
-| `roo` | Roo Code | `"alwaysAllow"` | — |
-| `continue` | Continue.dev | — | — |
-| `kiro` | Kiro | `"autoApprove"` | — |
-| `amp` | Amp | — | `~/.config/amp/AGENTS.md` |
+| Target | Agent / Editor | Steering Rules |
+| :--- | :--- | :--- |
+| `claude` | Claude Code | `~/.claude/CLAUDE.md` |
+| `claude-desktop` | Claude Desktop | — |
+| `cursor` | Cursor | `.cursor/rules/fcg.mdc` |
+| `windsurf` | Windsurf | `~/.codeium/windsurf/memories/global_rules.md` |
+| `gemini` | Gemini CLI | `~/.gemini/GEMINI.md` |
+| `codex` | OpenAI Codex CLI | `~/.codex/AGENTS.md` |
+| `copilot` / `vscode` | VS Code / GitHub Copilot | `.github/copilot-instructions.md` |
+| `opencode` | OpenCode | `~/.config/opencode/AGENTS.md` |
+| `zed` | Zed Editor | — |
+| `cline` | Cline | — |
+| `roo` | Roo Code | — |
+| `continue` | Continue.dev | — |
+| `kiro` | Kiro | — |
+| `amp` | Amp | `~/.config/amp/AGENTS.md` |
+
+`fcg install` never pre-approves tools: your agent asks before it runs them. Reinstalling removes approvals written by earlier versions.
 
 ### Standalone VS Code / Cursor / Windsurf Extension
 
@@ -318,11 +320,16 @@ fcg outline <FILE...> --repo [PATH]              # Compact signatures + line ran
 fcg impact <TARGET> --path [PATH] [--bundle]     # Ranked callers/callees (+ optional definition body) for symbol, file, or git:HEAD
 fcg trace <FROM> <TO> --path [PATH]              # Shortest and alternative cross-file/cross-bridge execution paths
 fcg affected (<git:ref> | <PATHS...>) [--stdin]  # Direct and transitive affected test files (up to 16 hops)
+fcg review [GIT_REF] --path [PATH] [--markdown]  # PR/diff risk briefing: blast radius, exports/routes, untested code & tests
+fcg dead --path [PATH] [--exported-only]         # Unused non-test symbols with zero incoming graph references
+fcg cycles --path [PATH] [--fail-on-cycle]       # Circular file/module import dependencies (Tarjan SCC)
+fcg boundaries --path [PATH] [--fail-on-violation] # Architectural layer boundary checks via `[[boundaries]]` in `.fcg.toml`
+fcg workspace <sync|status|find|impact|trace|affected> # Multi-repo workspace graph bridged via shared routes/RPC & clients
 fcg slice <SPAN...> --repo [PATH]                # Exact line/symbol reader (FD-confined to indexed repo)
 fcg bench [PATH] --symbol <NAME>                 # Reproducible latency, disk, and token benchmark
 fcg mcp [PATH] [--explore-only]                  # Start pure-Rust MCP stdio server (+ live watcher)
-fcg install [TARGETS...] [--all] [--list] [--no-rules]  # Configure MCP, auto-allow & steering rules for 14 agents
-fcg uninstall [TARGETS...] [--all]               # Cleanly remove MCP config, auto-allow & steering rules
+fcg install [TARGETS...] [--all] [--list] [--no-rules]  # Configure MCP & steering rules for 14 agents
+fcg uninstall [TARGETS...] [--all]               # Cleanly remove MCP config & steering rules
 ```
 
 </details>
@@ -336,6 +343,8 @@ tests/fixtures/huge-dump.json
 !customer/
 ```
 
+The index lives under `.git/fcg`. To keep it elsewhere set `FCG_CAS_DIR`; `cas_dir_override` in `.fcg.toml` may only name a directory inside the repository.
+
 `.fcg.toml` scopes monorepo sub-packages and adds additive exclude/include rules:
 ```toml
 [exclude]
@@ -344,6 +353,28 @@ extra_ast_exclude = ["**/*.min.js", "**/*.d.ts"]
 
 [include]
 force_include = [".github/**", ".env.example"]
+
+[search]
+enable_synonyms = true  # Built-in domain synonyms (auth, billing, db, cache, queue, retry, etc.)
+
+[search.synonyms]
+checkout = ["cart", "payment", "invoice"]
+
+[[boundaries]]
+name = "ui-no-db"
+from = ["src/ui/**"]
+deny = ["src/db/**"]
+```
+
+`fcg.workspace.toml` links multiple repositories into one cross-repo graph (also supported inline under `[workspace]` in `.fcg.toml`):
+```toml
+[[repos]]
+name = "api"
+path = "./services/api"
+
+[[repos]]
+name = "web"
+path = "./apps/web"
 ```
 
 Manual MCP config:

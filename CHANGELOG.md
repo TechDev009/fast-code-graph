@@ -2,6 +2,42 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-17
+
+### Added
+- **Multi-repo / microservices workspace graph (`fcg workspace`)**: discover `fcg.workspace.toml` (or `[workspace]` in `.fcg.toml`) and run `fcg workspace sync`, `status`, `find`, `impact`, `trace`, and `affected` across multiple repositories. Bridges shared `SymbolKind::Route` endpoints (HTTP, gRPC, GraphQL) and trigram-indexed client consumers (e.g., `fetch('/api/orders')`) across repo boundaries without merging indexes or duplicating CAS storage.
+- **PR & diff risk briefings (`fcg review`)**: analyze any git ref or two-dot/three-dot range (`HEAD`, `main..HEAD`, `git:main...HEAD`) to report changed files, exported/route symbol changes, transitive blast radius, untested changed symbols, affected test suites, and boundary violations. Supports `--markdown` (PR-comment-ready output) and `--json`.
+- **Graph-powered code health (`fcg dead`, `fcg cycles`, `fcg boundaries`)**:
+  - `fcg dead`: detect unused non-test symbols with zero incoming graph references (`--exported-only`, `--ignore`, `--limit`, `--json`).
+  - `fcg cycles`: detect circular file/module import dependencies via iterative Tarjan SCC (`--fail-on-cycle` for CI gates).
+  - `fcg boundaries`: enforce architectural layer rules configured via `[[boundaries]]` in `.fcg.toml` (`--fail-on-violation` for CI gates).
+- **Conceptual / synonym retrieval layer (`[search]`)**: zero-embedding, zero-index-format-change query-time synonym expansion across built-in software engineering concepts (auth, billing, database, cache, queue, retry, logging, etc.) plus custom `[search.synonyms]` in `.fcg.toml`. Exact matches score at `1.0x` and synonym-expanded terms at `0.55x` in `Engine::find` and `Engine::explore`.
+
+### Changed
+- **Index format**: the manifest is now `FCGMNF05` and cached extraction is keyed by a hash of the extractor sources. Existing indexes rebuild once on upgrade.
+- **`fcg install` no longer pre-approves tools.** It writes no `trust`, `autoApprove`, `alwaysAllow` or permission allow entry, so your agent asks before running an fcg tool. Re-running `fcg install` removes approvals written by earlier versions, including a hand-added `mcp__fcg__*` entry. Approvals you set in Cline, Kiro or Roo inside the fcg server entry are reset by a reinstall.
+- Build, dist, target, coverage and similar output folders are skipped only at the repository root or next to a project manifest, so a source folder named `build` deeper in the tree is indexed.
+- `FileId` and `SymbolId` replace raw `u32` ids in the core API. The on-disk format and JSON output are unchanged by this.
+- `FCG_CAS_DIR` sets the shared store location; `cas_dir_override` in `.fcg.toml` must stay inside the repository.
+
+### Security & Fixed
+- **Crash-safe sync**: a pending marker, manifest written last and blob repair let an interrupted sync recover instead of serving a partial index. Files that cannot be read are recorded once and no longer force a resync on every query.
+- **Deeply nested sources** no longer overflow the stack: tree walking is depth-limited and parsing runs on 8 MiB threads.
+- **Resolver**: tsconfig aliases with a trailing slash and JSONC comments resolve; suffix lookups use indexes; Java imports from `java.*` and `javax.*` no longer bind to a same-named class in the repository.
+- **Speed** (8000 files with 20 unresolved imports, measured on a loaded machine): cold index 7742 ms to 3402 ms, one-file edit 6863 ms to 761 ms.
+- **`fcg dead`** ignores symbols referenced by value (callbacks, constants). `dead`, `cycles`, `boundaries` and `review` now honor `--no-sync`.
+- **`fcg review`** diffs use `--relative --no-renames` and include untracked files, so reviews work from a subdirectory and show new files.
+- **MCP watcher** uses repository-relative paths, so repositories under a folder named `build` still sync.
+- **VS Code**: `fcg.binaryPath` is machine-scoped, so a workspace cannot point the extension at its own binary.
+- **`fcg install`** keeps file mode and symlinks when rewriting configuration files.
+- **Release workflow** runs the tests before building and attests build provenance.
+- **Hardened git ref validation**: `is_safe_git_ref` accepts safe two-dot (`a..b`) and three-dot (`a...b`) ranges while rejecting flag injection (`-` on either side), `....`, leading/trailing `.` or `/`, and multi-range strings (`a..b..c`).
+- **Markdown injection protection**: sanitized inline code, newlines, and control characters in `fcg review --markdown` output.
+- **Workspace & health resource bounds**: added canonical path deduplication, repo name validation, and DoS/memory caps across workspace repos/routes/hops/trace paths, boundary violations, and synonym expansion.
+- **BM25 single-token precision**: gated single-token BM25 fallback in `Engine::find` on active synonym expansion to prevent unrelated substring/BM25 false positives on exact identifier queries.
+
 ## [0.3.5] - 2026-12-16
 
 ### Fixed

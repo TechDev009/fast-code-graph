@@ -2,12 +2,18 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use crate::ids::FileId;
+
 /// Resolves TypeScript/JS workspace packages, `tsconfig.json` path aliases, relative imports,
 /// and Rust Cargo workspace crate/module paths to repo-relative file paths.
 #[derive(Debug, Default)]
 pub struct WorkspaceResolver {
     /// Known repo-relative file paths -> `FileId`.
-    file_ids: HashMap<String, u32>,
+    file_ids: HashMap<String, FileId>,
+    /// File name -> paths carrying it, sorted, so suffix lookups avoid scanning every file.
+    by_file_name: HashMap<String, Vec<(String, FileId)>>,
+    /// Non-leading directory name -> paths beneath it, sorted.
+    by_dir_name: HashMap<String, Vec<(String, FileId)>>,
     /// Package name (e.g. `@nifrajs/core` or `@nifrajs/core/server`) -> repo-relative target path.
     ts_package_exports: HashMap<String, String>,
     /// `tsconfig.json` path alias prefixes: `(prefix, replacement_dir)`.
@@ -22,23 +28,53 @@ impl WorkspaceResolver {
     pub fn build(repo_root: &Path, files: &[String]) -> Self {
         let mut resolver = Self::default();
         for (idx, rel) in files.iter().enumerate() {
-            if let Ok(id) = u32::try_from(idx) {
-                resolver.file_ids.insert(rel.clone(), id);
-            }
+            resolver
+                .file_ids
+                .insert(rel.clone(), FileId::from_index(idx));
         }
 
+        resolver.index_names();
         resolver.load_ts_packages(repo_root, files);
         resolver.load_tsconfig_paths(repo_root);
+        // Most specific alias first, as TypeScript does.
+        resolver
+            .ts_path_aliases
+            .sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
         resolver.load_rust_crates(repo_root, files);
         resolver
     }
 
-    pub fn file_id(&self, rel_path: &str) -> Option<u32> {
+    fn index_names(&mut self) {
+        let mut sorted: Vec<(&String, FileId)> =
+            self.file_ids.iter().map(|(p, &id)| (p, id)).collect();
+        sorted.sort_unstable();
+        for (path, id) in sorted {
+            let mut parts: Vec<&str> = path.split('/').collect();
+            let Some(name) = parts.pop() else {
+                continue;
+            };
+            self.by_file_name
+                .entry(name.to_owned())
+                .or_default()
+                .push((path.clone(), id));
+            let mut dirs: Vec<&str> = parts.into_iter().skip(1).collect();
+            dirs.sort_unstable();
+            dirs.dedup();
+            for dir in dirs {
+                self.by_dir_name
+                    .entry(dir.to_owned())
+                    .or_default()
+                    .push((path.clone(), id));
+            }
+        }
+    }
+
+    pub fn file_id(&self, rel_path: &str) -> Option<FileId> {
         self.file_ids.get(rel_path).copied()
     }
 
     /// Resolves a TypeScript/JS import specifier from `from_file` to a target `FileId`.
-    pub fn resolve_ts_import(&self, from_file: &str, specifier: &str) -> Option<u32> {
+    pub fn resolve_ts_import(&self, from_file: &str, specifier: &str) -> Option<FileId> {
         if specifier.starts_with('.') {
             let base_dir = Path::new(from_file)
                 .parent()
@@ -68,7 +104,7 @@ impl WorkspaceResolver {
     }
 
     /// Resolves a Rust `mod::name` or `use` path prefix from `from_file` to a target `FileId`.
-    pub fn resolve_rust_import(&self, from_file: &str, specifier: &str) -> Option<u32> {
+    pub fn resolve_rust_import(&self, from_file: &str, specifier: &str) -> Option<FileId> {
         // External `mod foo;` declaration emitted as `mod::foo`.
         if let Some(mod_name) = specifier.strip_prefix("mod::") {
             return self.resolve_rust_child_mod(from_file, mod_name);
@@ -107,7 +143,7 @@ impl WorkspaceResolver {
         lang: crate::ir::Lang,
         from_file: &str,
         specifier: &str,
-    ) -> Option<u32> {
+    ) -> Option<FileId> {
         use crate::ir::Lang;
         let base_dir = Path::new(from_file)
             .parent()
@@ -192,7 +228,11 @@ impl WorkspaceResolver {
                 let as_path = format!("{stem}{ext}");
                 self.file_id(&as_path)
                     .or_else(|| self.find_suffix_match(&format!("/{as_path}")))
-                    .or_else(|| self.find_suffix_match(&format!("/{leaf}{ext}")))
+                    .or_else(|| {
+                        // `java.util.List` must not bind to whatever `List.java` the repo has.
+                        (!is_platform_namespace(specifier))
+                            .then(|| self.find_suffix_match(&format!("/{leaf}{ext}")))?
+                    })
                     .or_else(|| {
                         (lang == Lang::Kotlin).then(|| {
                             let kts_path = format!("{stem}.kts");
@@ -233,23 +273,26 @@ impl WorkspaceResolver {
         }
     }
 
-    fn find_suffix_match(&self, suffix: &str) -> Option<u32> {
-        self.file_ids
+    /// `suffix` starts with `/`; the alphabetically first matching path wins.
+    fn find_suffix_match(&self, suffix: &str) -> Option<FileId> {
+        let name = suffix.rsplit('/').next()?;
+        self.by_file_name
+            .get(name)?
             .iter()
-            .filter(|(path, _)| path.ends_with(suffix))
-            .min_by_key(|(path, _)| path.as_str())
-            .map(|(_, &id)| id)
+            .find(|(path, _)| path.ends_with(suffix))
+            .map(|&(_, id)| id)
     }
 
-    fn find_dir_ext_match(&self, dir_needle: &str, ext: &str) -> Option<u32> {
-        self.file_ids
+    /// `dir_needle` is one directory wrapped in slashes, e.g. `/pkg/`.
+    fn find_dir_ext_match(&self, dir_needle: &str, ext: &str) -> Option<FileId> {
+        self.by_dir_name
+            .get(dir_needle.trim_matches('/'))?
             .iter()
-            .filter(|(path, _)| path.contains(dir_needle) && path.ends_with(ext))
-            .min_by_key(|(path, _)| path.as_str())
-            .map(|(_, &id)| id)
+            .find(|(path, _)| path.ends_with(ext))
+            .map(|&(_, id)| id)
     }
 
-    fn probe_ts_candidates(&self, raw: &str) -> Option<u32> {
+    fn probe_ts_candidates(&self, raw: &str) -> Option<FileId> {
         let base = raw.trim_start_matches("./");
         if let Some(id) = self.file_id(base) {
             return Some(id);
@@ -396,7 +439,14 @@ impl WorkspaceResolver {
                         };
                         let alias_prefix = alias.trim_end_matches('*');
                         let target_prefix = first.trim_end_matches('*');
-                        let joined = normalize_joined_path(&rel_base.join(base_url), target_prefix);
+                        let mut joined =
+                            normalize_joined_path(&rel_base.join(base_url), target_prefix);
+                        // Normalizing drops the separator that `@/*` -> `./src/*` depends on.
+                        let takes_path = first.ends_with('*')
+                            && (target_prefix.is_empty() || target_prefix.ends_with('/'));
+                        if takes_path && !joined.is_empty() {
+                            joined.push('/');
+                        }
                         self.ts_path_aliases.push((alias_prefix.to_owned(), joined));
                     }
                 }
@@ -467,7 +517,7 @@ impl WorkspaceResolver {
         }
     }
 
-    fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<u32> {
+    fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<FileId> {
         let search_dir = Self::rust_search_dir(from_file);
         let file_cand = normalize_joined_path(&search_dir, &format!("{mod_name}.rs"));
         if let Some(id) = self.file_id(&file_cand) {
@@ -489,7 +539,7 @@ impl WorkspaceResolver {
         .find(|cand| cand != from_file && self.file_id(cand).is_some())
     }
 
-    fn walk_rust_segments(&self, start_file: &str, segments: &[&str]) -> Option<u32> {
+    fn walk_rust_segments(&self, start_file: &str, segments: &[&str]) -> Option<FileId> {
         let mut cur_file = start_file.to_owned();
         let mut last_id = self.file_id(&cur_file);
         for seg in segments {
@@ -558,15 +608,68 @@ fn normalize_joined_path(base: &Path, rel: &str) -> String {
     parts.join("/")
 }
 
+fn is_platform_namespace(specifier: &str) -> bool {
+    let root = specifier.split('.').next().unwrap_or(specifier);
+    matches!(
+        root,
+        "java" | "javax" | "jakarta" | "kotlin" | "kotlinx" | "android" | "androidx" | "System"
+    )
+}
+
+/// Reduces `tsconfig.json`'s JSON-with-comments to JSON: drops comments and trailing commas.
 fn strip_json_comments(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    for line in input.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("//") {
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
             continue;
         }
-        out.push_str(line);
-        out.push('\n');
+        match (c, chars.peek()) {
+            ('/', Some('/')) => while chars.next_if(|&n| n != '\n').is_some() {},
+            ('/', Some('*')) => {
+                chars.next();
+                let mut previous = ' ';
+                for n in chars.by_ref() {
+                    if previous == '*' && n == '/' {
+                        break;
+                    }
+                    previous = n;
+                }
+                out.push(' ');
+            }
+            ('}' | ']', _) => {
+                let kept = out.trim_end().len();
+                if out[..kept].ends_with(',') {
+                    out.remove(kept - 1);
+                }
+                out.push(c);
+            }
+            _ => {
+                in_string = c == '"';
+                out.push(c);
+            }
+        }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_json_comments;
+
+    #[test]
+    fn jsonc_becomes_json_and_strings_survive() {
+        let cleaned =
+            strip_json_comments("{ /* a */ \"@/*\": [\"./src/*\"], // b\n \"u\": \"http://x\",\n}");
+        let value: serde_json::Value = serde_json::from_str(&cleaned).unwrap();
+        assert_eq!(value["@/*"][0], "./src/*");
+        assert_eq!(value["u"], "http://x");
+    }
 }

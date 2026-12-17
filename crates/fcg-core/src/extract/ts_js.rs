@@ -22,6 +22,9 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
     let Some(tree) = parser.parse(bytes, None) else {
         return parsed;
     };
+    if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), lang, bytes) {
+        return flat;
+    }
 
     let mut ctx = ExtractCtx {
         src: bytes,

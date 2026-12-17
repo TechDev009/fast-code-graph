@@ -18,6 +18,9 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
     let Some(tree) = parser.parse(bytes, None) else {
         return parsed;
     };
+    if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), Lang::Rust, bytes) {
+        return flat;
+    }
 
     let mut ctx = RustExtractCtx {
         src: bytes,

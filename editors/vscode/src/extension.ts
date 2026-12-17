@@ -9,8 +9,12 @@ interface FcgStatusJson {
   repo_root?: string;
   worktree_id?: string;
   indexed_files?: number;
-  index_bytes?: number;
-  cas_dir?: string;
+  cas_db_path?: string;
+  cas_db_bytes?: number;
+  manifest_db_bytes?: number;
+  graph_csr_bytes?: number;
+  trigram_idx_bytes?: number;
+  bm25_idx_bytes?: number;
 }
 
 interface ParsedHit {
@@ -112,13 +116,20 @@ export function activate(context: vscode.ExtensionContext): void {
       const out = await runFcg(["status", root, "--json"], root, 10_000);
       const data = JSON.parse(out) as FcgStatusJson;
       const files = data.indexed_files ?? 0;
-      const mb = ((data.index_bytes ?? 0) / (1024 * 1024)).toFixed(2);
+      const bytes = [
+        data.cas_db_bytes,
+        data.manifest_db_bytes,
+        data.graph_csr_bytes,
+        data.trigram_idx_bytes,
+        data.bm25_idx_bytes,
+      ].reduce<number>((total, part) => total + (part ?? 0), 0);
+      const mb = (bytes / (1024 * 1024)).toFixed(2);
       statusBar.text = `$(graph) FCG: ${files} files`;
       statusBar.tooltip = [
         `Fast Code Graph (${data.worktree_id ?? "worktree"})`,
         `Indexed files: ${files}`,
         `Index size: ${mb} MB`,
-        data.cas_dir ? `Shared CAS: ${data.cas_dir}` : "",
+        data.cas_db_path ? `Shared CAS: ${data.cas_db_path}` : "",
         "Click to run `fcg doctor`",
       ]
         .filter(Boolean)
@@ -172,7 +183,7 @@ export function activate(context: vscode.ExtensionContext): void {
             const root = getWorkspaceRoot();
             const args = root ? ["mcp", root] : ["mcp", "."];
             return [
-              new McpStdioCtor("Fast Code Graph (fcg)", getBinaryPath(), args, undefined, "0.3.0"),
+              new McpStdioCtor("Fast Code Graph (fcg)", getBinaryPath(), args, undefined, String(context.extension.packageJSON.version)),
             ];
           },
         }
@@ -197,7 +208,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const out = await runFcg(["find", query.trim(), "--path", root], root);
+        const out = await runFcg(["find", "--path", root, "--", query.trim()], root);
         const hits = out
           .split(/\r?\n/)
           .map(parseLocationLine)
@@ -245,7 +256,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const out = await runFcg(["impact", target.trim(), "--path", root], root);
+        const out = await runFcg(["impact", "--path", root, "--", target.trim()], root);
         output.clear();
         output.appendLine(out);
         output.show(true);

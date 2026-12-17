@@ -11,7 +11,7 @@ use crate::ir::ParsedFile;
 use crate::FcgError;
 
 const BLOB_MAGIC: &[u8; 8] = b"FCGBLB03";
-const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF04";
+const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF05";
 const MAX_INDEX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub type CachedBlob = (ParsedFile, Vec<u32>);
@@ -19,6 +19,8 @@ pub type CachedBlobMap = HashMap<[u8; 32], CachedBlob>;
 
 pub const FLAG_AST_ELIGIBLE: u8 = 1 << 0;
 pub const FLAG_BINARY: u8 = 1 << 1;
+/// Could not be read last sync. Set with `FLAG_BINARY` so it stays out of the index.
+pub const FLAG_UNREADABLE: u8 = 1 << 2;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -43,6 +45,7 @@ pub struct ManifestEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ManifestData {
     pub git_head: Option<String>,
+    pub extractor: String,
     pub entries: Vec<(String, ManifestEntry)>,
 }
 
@@ -83,6 +86,11 @@ impl CasStore {
 
     pub fn contains(&self, hash: &[u8; 32]) -> bool {
         has_magic(&self.blob_path(hash), BLOB_MAGIC)
+    }
+
+    /// `contains` only checks the header, so a damaged blob must be dropped before rewriting it.
+    pub fn remove(&self, hash: &[u8; 32]) {
+        let _ = fs::remove_file(self.blob_path(hash));
     }
 
     pub fn put_blobs(&self, blobs: &[NewCasBlob]) -> Result<(), FcgError> {
@@ -155,6 +163,28 @@ impl CasStore {
             }
         }
         Ok(out)
+    }
+
+    /// Deletes only shard files this store writes, so a misplaced store cannot take other data.
+    pub fn purge(root: &Path) -> Result<(), FcgError> {
+        for shard in fs::read_dir(root)?.flatten() {
+            let name = shard.file_name();
+            let is_shard = name
+                .to_str()
+                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+            if !is_shard || !shard.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            for entry in fs::read_dir(shard.path())?.flatten() {
+                let file = entry.file_name();
+                if file.to_str().is_some_and(|n| n.contains(".blob")) {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+            let _ = fs::remove_dir(shard.path());
+        }
+        let _ = fs::remove_dir(root);
+        Ok(())
     }
 
     pub fn stats(&self) -> (u64, u64) {
