@@ -2526,8 +2526,7 @@ fn resolve_slice_symbols<'a>(
 
 /// Runs `job` where the recursive extractors have room: walking a tree of the maximum depth
 /// outgrows rayon's default 2 MiB worker stacks.
-static WORKER_THREAD_LIMIT: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static WORKER_THREAD_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Caps parallel walk and parse worker threads for background server processes (e.g., `fcg mcp`).
 /// Must be called before the first `Engine::sync` to take effect on the parse pool.
