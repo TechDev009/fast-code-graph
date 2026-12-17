@@ -324,6 +324,9 @@ fn collect_pass(
     report: &mut WalkReport,
 ) -> Result<(), FcgError> {
     let mut builder = walk_builder(repo_root, cfg, force_include_only);
+    if let Some(limit) = crate::worker_thread_limit() {
+        builder.threads(limit);
+    }
     let owned_root = repo_root.to_path_buf();
     builder
         .filter_entry(move |entry| entry.depth() == 0 || should_descend_entry(entry, &owned_root));

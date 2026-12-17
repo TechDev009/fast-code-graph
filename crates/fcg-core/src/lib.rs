@@ -15,7 +15,7 @@ pub mod walker;
 pub mod workspace;
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -258,7 +258,7 @@ impl Engine {
             let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
             // Double-check after acquiring lock so a concurrent cold background sync isn't repeated.
             if !self.is_indexed() {
-                return Ok(Some(self.sync_locked()?));
+                return Ok(Some(self.sync_with_cross_process_lock()?));
             }
             return Ok(None);
         }
@@ -311,7 +311,65 @@ impl Engine {
     /// 4. Atomically swap worktree `manifest.bin`, `graph.csr`, `trigram.idx`, and `bm25.idx`
     pub fn sync(&self) -> Result<SyncStats, FcgError> {
         let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.sync_locked()
+        self.sync_with_cross_process_lock()
+    }
+
+    /// Serializes `sync_locked` across processes on the same worktree via `sync.lock`.
+    /// If another process finishes syncing while we wait, reuses its updated snapshot.
+    fn sync_with_cross_process_lock(&self) -> Result<SyncStats, FcgError> {
+        fs::create_dir_all(&self.paths.worktree_dir)?;
+        let lock_path = self.paths.worktree_dir.join("sync.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)?;
+        let mtime_before = fs::metadata(&self.paths.manifest_path)
+            .and_then(|m| m.modified())
+            .ok();
+
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                lock_file.lock()?;
+                let mtime_after = fs::metadata(&self.paths.manifest_path)
+                    .and_then(|m| m.modified())
+                    .ok();
+                let updated_by_peer = match (mtime_before, mtime_after) {
+                    (None, Some(_)) => true,
+                    (Some(before), Some(after)) => after > before,
+                    _ => false,
+                };
+                if updated_by_peer && !self.pending_marker().exists() && self.is_indexed() {
+                    if let Ok((graph, tri, _)) = self.load_snapshot_no_fresh_check() {
+                        let cur_head = read_git_head(&self.paths);
+                        if let Ok(mut guard) = self.last_verified.write() {
+                            *guard = Some((Instant::now(), cur_head));
+                        }
+                        return Ok(SyncStats {
+                            worktree_id: self.paths.worktree_id.clone(),
+                            cas_db_path: self.paths.cas_dir.display().to_string(),
+                            files_indexed: graph.file_count(),
+                            symbols_indexed: graph.symbol_count(),
+                            edges_indexed: graph.edge_count(),
+                            trigrams_indexed: tri.trigram_count(),
+                            files_unchanged_stat: graph.file_count(),
+                            files_hashed: 0,
+                            cas_hits: 0,
+                            cas_misses: 0,
+                            skipped_binary: 0,
+                            skipped_size: 0,
+                            elapsed_ms: 0,
+                        });
+                    }
+                }
+            }
+            Err(TryLockError::Error(err)) => return Err(err.into()),
+        }
+
+        let res = self.sync_locked();
+        drop(lock_file);
+        res
     }
 
     /// Present while the index files and manifest may disagree.
@@ -2468,13 +2526,39 @@ fn resolve_slice_symbols<'a>(
 
 /// Runs `job` where the recursive extractors have room: walking a tree of the maximum depth
 /// outgrows rayon's default 2 MiB worker stacks.
+static WORKER_THREAD_LIMIT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Caps parallel walk and parse worker threads for background server processes (e.g., `fcg mcp`).
+/// Must be called before the first `Engine::sync` to take effect on the parse pool.
+pub fn limit_worker_threads(max_threads: usize) {
+    let clamped = max_threads.max(1);
+    let _ = WORKER_THREAD_LIMIT.compare_exchange(
+        0,
+        clamped,
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(clamped)
+        .build_global();
+}
+
+pub(crate) fn worker_thread_limit() -> Option<usize> {
+    match WORKER_THREAD_LIMIT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        n => Some(n),
+    }
+}
+
 fn on_parse_threads<T: Send>(job: impl FnOnce() -> T + Send) -> T {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .stack_size(PARSE_STACK_BYTES)
-            .build()
-            .ok()
+        let mut builder = rayon::ThreadPoolBuilder::new().stack_size(PARSE_STACK_BYTES);
+        if let Some(limit) = worker_thread_limit() {
+            builder = builder.num_threads(limit);
+        }
+        builder.build().ok()
     });
     match pool {
         Some(pool) => pool.install(job),

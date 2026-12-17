@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,8 @@ const MAX_MCP_TOKENS: usize = 32_000;
 const MAX_BANNER_PENDING_FILES: usize = 8;
 const MAX_TRACKED_PENDING_FILES: usize = 2_048;
 const MAX_SLICE_SESSION_CACHE: usize = 4_096;
+const MCP_WORKER_THREAD_CAP: usize = 4;
+const WATCHER_LEADER_RETRY: Duration = Duration::from_secs(5);
 
 type SliceSessionCache = HashMap<(String, u32, u32), (u64, usize)>;
 
@@ -184,7 +187,6 @@ impl FreshnessState {
 
 struct WatcherGuard {
     stop: Arc<AtomicBool>,
-    _watcher: RecommendedWatcher,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -194,6 +196,21 @@ impl Drop for WatcherGuard {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+fn try_acquire_watcher_lock(worktree_dir: &Path) -> Option<File> {
+    fs::create_dir_all(worktree_dir).ok()?;
+    let lock_path = worktree_dir.join("watcher.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(_) => None,
     }
 }
 
@@ -252,62 +269,84 @@ fn start_background_watcher(
     engine: Arc<Engine>,
     freshness: FreshnessState,
 ) -> Option<WatcherGuard> {
-    let (tx, rx) = mpsc::channel::<()>();
-    let repo_root = engine.paths().repo_root.clone();
-    let freshness_cb = freshness.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
-            if is_relevant_watch_event(&repo_root, &event) {
-                let rels = extract_relevant_rel_paths(&repo_root, &event);
-                if !rels.is_empty() {
-                    freshness_cb.record_pending(&rels);
-                }
-                let _ = tx.send(());
-            }
-        }
-    })
-    .ok()?;
-
-    if watcher
-        .watch(&engine.paths().repo_root, RecursiveMode::Recursive)
-        .is_err()
-    {
-        return None;
-    }
-
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = Arc::clone(&stop);
-    let handle = thread::spawn(move || {
-        let mut dirty_since: Option<Instant> = None;
-        while !stop_bg.load(Ordering::Relaxed) {
-            let wait = match dirty_since {
-                Some(t) => WATCH_DEBOUNCE.saturating_sub(t.elapsed()),
-                None => Duration::from_millis(250),
-            };
-            match rx.recv_timeout(wait) {
-                Ok(()) => {
-                    dirty_since = Some(Instant::now());
+    let handle = thread::Builder::new()
+        .name("fcg-mcp-watcher".to_owned())
+        .spawn(move || {
+            let mut lock_file: Option<File> = None;
+            while !stop_bg.load(Ordering::Relaxed) {
+                lock_file = try_acquire_watcher_lock(&engine.paths().worktree_dir);
+                if lock_file.is_some() {
+                    break;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(t) = dirty_since {
-                        if t.elapsed() >= WATCH_DEBOUNCE {
-                            let seq = freshness.mark_sync_started();
-                            match engine.sync() {
-                                Ok(stats) => freshness.mark_sync_succeeded(seq, stats.elapsed_ms),
-                                Err(err) => freshness.mark_sync_failed(err.to_string()),
+                let deadline = Instant::now() + WATCHER_LEADER_RETRY;
+                while !stop_bg.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(250));
+                }
+            }
+            let Some(_leader_lock) = lock_file else {
+                return;
+            };
+
+            let (tx, rx) = mpsc::channel::<()>();
+            let repo_root = engine.paths().repo_root.clone();
+            let freshness_cb = freshness.clone();
+            let Ok(mut watcher) =
+                notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                    if let Ok(event) = res {
+                        if is_relevant_watch_event(&repo_root, &event) {
+                            let rels = extract_relevant_rel_paths(&repo_root, &event);
+                            if !rels.is_empty() {
+                                freshness_cb.record_pending(&rels);
                             }
-                            dirty_since = None;
+                            let _ = tx.send(());
                         }
                     }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                })
+            else {
+                return;
+            };
+
+            if watcher
+                .watch(&engine.paths().repo_root, RecursiveMode::Recursive)
+                .is_err()
+            {
+                return;
             }
-        }
-    });
+
+            let mut dirty_since: Option<Instant> = None;
+            while !stop_bg.load(Ordering::Relaxed) {
+                let wait = match dirty_since {
+                    Some(t) => WATCH_DEBOUNCE.saturating_sub(t.elapsed()),
+                    None => Duration::from_millis(250),
+                };
+                match rx.recv_timeout(wait) {
+                    Ok(()) => {
+                        dirty_since = Some(Instant::now());
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(t) = dirty_since {
+                            if t.elapsed() >= WATCH_DEBOUNCE {
+                                let seq = freshness.mark_sync_started();
+                                match engine.sync() {
+                                    Ok(stats) => {
+                                        freshness.mark_sync_succeeded(seq, stats.elapsed_ms)
+                                    }
+                                    Err(err) => freshness.mark_sync_failed(err.to_string()),
+                                }
+                                dirty_since = None;
+                            }
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })
+        .ok()?;
 
     Some(WatcherGuard {
         stop,
-        _watcher: watcher,
         handle: Some(handle),
     })
 }
@@ -388,6 +427,7 @@ pub fn serve_stdio(repo_root: &Path) -> Result<(), FcgError> {
 
 /// Runs the MCP stdio server, optionally exposing only `fcg_explore` (`explore_only = true`).
 pub fn serve_stdio_with_options(repo_root: &Path, explore_only: bool) -> Result<(), FcgError> {
+    fcg_core::limit_worker_threads(MCP_WORKER_THREAD_CAP);
     let engine = Arc::new(Engine::open(repo_root)?);
     let freshness = FreshnessState::default();
     if !engine.is_indexed() {
@@ -1726,6 +1766,31 @@ mod tests {
             assert_eq!(v["truncated"], Value::Bool(true));
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_one_watcher_lock_holder_per_worktree() {
+        let dir = std::env::temp_dir().join(format!(
+            "fcg_watcher_lock_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let first = try_acquire_watcher_lock(&dir);
+        assert!(first.is_some(), "first watcher should acquire lock");
+        let second = try_acquire_watcher_lock(&dir);
+        assert!(
+            second.is_none(),
+            "second watcher on same worktree must stay on standby"
+        );
+        drop(first);
+        let promoted = try_acquire_watcher_lock(&dir);
+        assert!(
+            promoted.is_some(),
+            "standby watcher should promote once leader drops"
+        );
+        drop(promoted);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
