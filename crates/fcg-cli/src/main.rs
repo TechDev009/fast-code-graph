@@ -458,6 +458,19 @@ enum WorkspaceAction {
 }
 
 fn main() -> ExitCode {
+    // Windows defaults to a 1 MiB main-thread stack, which debug builds of `clap` + `Engine::sync`
+    // can overflow; run on an 8 MiB stack consistently across platforms.
+    match std::thread::Builder::new()
+        .name("fcg-main".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(run_cli)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        Err(_) => run_cli(),
+    }
+}
+
+fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     let res = match cli.command {
         Command::Index { path, json } => run_index(&path, json),
