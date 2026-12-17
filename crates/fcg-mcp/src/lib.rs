@@ -28,7 +28,9 @@ const MAX_BANNER_PENDING_FILES: usize = 8;
 const MAX_TRACKED_PENDING_FILES: usize = 2_048;
 const MAX_SLICE_SESSION_CACHE: usize = 4_096;
 const MCP_WORKER_THREAD_CAP: usize = 4;
-const WATCHER_LEADER_RETRY: Duration = Duration::from_secs(5);
+const WATCHER_STANDBY_POLL: Duration = Duration::from_secs(1);
+const WATCHER_PENDING_FILE: &str = "watcher.pending";
+const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
 
 type SliceSessionCache = HashMap<(String, u32, u32), (u64, usize)>;
 
@@ -54,6 +56,15 @@ struct FreshnessInner {
     generation: u64,
     last_sync_ms: Option<u64>,
     last_sync_error: Option<String>,
+    remote: RemotePending,
+}
+
+/// Pending-file state the watcher leader publishes for standby processes to display.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RemotePending {
+    syncing: bool,
+    files: BTreeSet<String>,
+    overflow: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -117,6 +128,28 @@ impl FreshnessState {
         }
     }
 
+    fn publish_token(&self) -> Option<(u64, u64, bool, usize)> {
+        let g = self.inner.lock().ok()?;
+        Some((g.dirty_seq, g.generation, g.syncing, g.pending_files.len()))
+    }
+
+    fn export_pending(&self) -> RemotePending {
+        let Ok(g) = self.inner.lock() else {
+            return RemotePending::default();
+        };
+        RemotePending {
+            syncing: g.syncing,
+            files: g.pending_files.clone(),
+            overflow: g.pending_overflow,
+        }
+    }
+
+    fn set_remote(&self, remote: RemotePending) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.remote = remote;
+        }
+    }
+
     fn snapshot(&self) -> FreshnessSnapshot {
         let Ok(g) = self.inner.lock() else {
             return FreshnessSnapshot {
@@ -124,10 +157,19 @@ impl FreshnessState {
                 ..FreshnessSnapshot::default()
             };
         };
-        let total_pending = g.pending_files.len().saturating_add(g.pending_overflow);
+        let all_pending: BTreeSet<&String> = g
+            .pending_files
+            .iter()
+            .chain(g.remote.files.iter())
+            .collect();
+        let total_pending = all_pending
+            .len()
+            .saturating_add(g.pending_overflow)
+            .saturating_add(g.remote.overflow);
+        let syncing = g.syncing || g.remote.syncing;
         let state = if g.initial_indexing {
             "initial_indexing"
-        } else if g.syncing || total_pending > 0 {
+        } else if syncing || total_pending > 0 {
             "syncing"
         } else if g.last_sync_error.is_some() {
             "error"
@@ -137,11 +179,10 @@ impl FreshnessState {
         FreshnessSnapshot {
             state,
             initial_indexing: g.initial_indexing,
-            syncing: g.syncing,
+            syncing,
             pending_count: total_pending,
-            pending_files: g
-                .pending_files
-                .iter()
+            pending_files: all_pending
+                .into_iter()
                 .take(MAX_BANNER_PENDING_FILES)
                 .cloned()
                 .collect(),
@@ -215,6 +256,74 @@ fn try_acquire_watcher_lock(worktree_dir: &Path) -> Option<File> {
     }
 }
 
+/// Lets standby processes show the leader's pending files. An idle leader removes the file.
+fn publish_pending(worktree_dir: &Path, pending: &RemotePending) {
+    let path = worktree_dir.join(WATCHER_PENDING_FILE);
+    if !pending.syncing && pending.files.is_empty() && pending.overflow == 0 {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    let mut body = format!(
+        "syncing {}\noverflow {}\n",
+        u8::from(pending.syncing),
+        pending.overflow
+    );
+    for file in pending.files.iter().filter(|f| !f.contains('\n')) {
+        body.push_str(file);
+        body.push('\n');
+    }
+    let tmp = worktree_dir.join(format!("{WATCHER_PENDING_FILE}.tmp"));
+    if fs::write(&tmp, body).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+fn parse_pending(body: &str) -> RemotePending {
+    let mut lines = body.lines();
+    let syncing = lines.next().is_some_and(|l| l.trim() == "syncing 1");
+    let overflow = lines
+        .next()
+        .and_then(|l| l.strip_prefix("overflow "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    RemotePending {
+        syncing,
+        overflow,
+        files: lines
+            .take(MAX_TRACKED_PENDING_FILES)
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+type PendingFileStamp = (Option<std::time::SystemTime>, u64);
+
+/// Mirrors the leader's published state into `freshness`; `seen` skips unchanged reads.
+fn poll_leader_pending(
+    worktree_dir: &Path,
+    freshness: &FreshnessState,
+    seen: &mut Option<PendingFileStamp>,
+) {
+    let path = worktree_dir.join(WATCHER_PENDING_FILE);
+    let Ok(meta) = fs::metadata(&path) else {
+        if seen.take().is_some() {
+            freshness.set_remote(RemotePending::default());
+        }
+        return;
+    };
+    let stamp = (meta.modified().ok(), meta.len());
+    if *seen == Some(stamp) {
+        return;
+    }
+    if meta.len() > MAX_PENDING_FILE_BYTES {
+        return;
+    }
+    if let Ok(body) = fs::read_to_string(&path) {
+        freshness.set_remote(parse_pending(&body));
+        *seen = Some(stamp);
+    }
+}
+
 fn is_relevant_watch_event(repo_root: &Path, event: &notify::Event) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
@@ -275,13 +384,16 @@ fn start_background_watcher(
     let handle = thread::Builder::new()
         .name("fcg-mcp-watcher".to_owned())
         .spawn(move || {
+            let worktree_dir = engine.paths().worktree_dir.clone();
             let mut lock_file: Option<File> = None;
+            let mut seen_pending: Option<PendingFileStamp> = None;
             while !stop_bg.load(Ordering::Relaxed) {
-                lock_file = try_acquire_watcher_lock(&engine.paths().worktree_dir);
+                lock_file = try_acquire_watcher_lock(&worktree_dir);
                 if lock_file.is_some() {
                     break;
                 }
-                let deadline = Instant::now() + WATCHER_LEADER_RETRY;
+                poll_leader_pending(&worktree_dir, &freshness, &mut seen_pending);
+                let deadline = Instant::now() + WATCHER_STANDBY_POLL;
                 while !stop_bg.load(Ordering::Relaxed) && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(250));
                 }
@@ -289,6 +401,7 @@ fn start_background_watcher(
             let Some(_leader_lock) = lock_file else {
                 return;
             };
+            freshness.set_remote(RemotePending::default());
 
             let (tx, rx) = mpsc::channel::<()>();
             let repo_root = engine.paths().repo_root.clone();
@@ -317,7 +430,16 @@ fn start_background_watcher(
             }
 
             let mut dirty_since: Option<Instant> = None;
+            let mut published = None;
+            let mut publish = |freshness: &FreshnessState| {
+                let token = freshness.publish_token();
+                if token != published {
+                    publish_pending(&worktree_dir, &freshness.export_pending());
+                    published = token;
+                }
+            };
             while !stop_bg.load(Ordering::Relaxed) {
+                publish(&freshness);
                 let wait = match dirty_since {
                     Some(t) => WATCH_DEBOUNCE.saturating_sub(t.elapsed()),
                     None => Duration::from_millis(250),
@@ -330,6 +452,7 @@ fn start_background_watcher(
                         if let Some(t) = dirty_since {
                             if t.elapsed() >= WATCH_DEBOUNCE {
                                 let seq = freshness.mark_sync_started();
+                                publish(&freshness);
                                 match engine.sync() {
                                     Ok(stats) => {
                                         freshness.mark_sync_succeeded(seq, stats.elapsed_ms)
@@ -343,6 +466,7 @@ fn start_background_watcher(
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
+            publish_pending(&worktree_dir, &RemotePending::default());
         })
         .ok()?;
 
@@ -1579,6 +1703,38 @@ mod tests {
         freshness.mark_sync_succeeded(seq, 12);
         assert!(freshness.banner().is_none());
         assert_eq!(freshness.snapshot().generation, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn standby_mirrors_the_leaders_pending_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "fcg_pending_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let leader = FreshnessState::default();
+        let standby = FreshnessState::default();
+        let mut seen = None;
+
+        poll_leader_pending(&dir, &standby, &mut seen);
+        assert!(standby.banner().is_none());
+
+        leader.record_pending(&["src/auth.ts".to_owned(), "src/db.ts".to_owned()]);
+        publish_pending(&dir, &leader.export_pending());
+        poll_leader_pending(&dir, &standby, &mut seen);
+        let banner = standby.banner().expect("banner");
+        assert!(banner.contains("2 pending file(s)"), "banner={banner}");
+        assert!(banner.contains("src/auth.ts"), "banner={banner}");
+
+        let seq = leader.mark_sync_started();
+        leader.mark_sync_succeeded(seq, 5);
+        publish_pending(&dir, &leader.export_pending());
+        poll_leader_pending(&dir, &standby, &mut seen);
+        assert!(standby.banner().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
