@@ -310,3 +310,30 @@ fn java_platform_imports_do_not_bind_to_repository_classes() {
     assert!(files.contains(&"src/app/UsesOwn.java"), "{files:?}");
     assert!(!files.contains(&"src/com/acme/UsesJdk.java"), "{files:?}");
 }
+
+#[test]
+fn concurrent_syncs_from_separate_engines_agree() {
+    let dir = tempdir().unwrap();
+    for i in 0..40 {
+        write(
+            dir.path(),
+            &format!("src/m{i}.ts"),
+            &format!("export function f{i}() {{ return {i}; }}\n"),
+        );
+    }
+    let root = dir.path().to_path_buf();
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let root = root.clone();
+            std::thread::spawn(move || Engine::open(&root).unwrap().sync().unwrap())
+        })
+        .collect();
+    for handle in handles {
+        assert_eq!(handle.join().unwrap().files_indexed, 40);
+    }
+    assert!(Engine::open(&root)
+        .unwrap()
+        .ensure_fresh()
+        .unwrap()
+        .is_none());
+}

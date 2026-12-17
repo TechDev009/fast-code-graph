@@ -321,6 +321,7 @@ impl Engine {
         let lock_path = self.paths.worktree_dir.join("sync.lock");
         let lock_file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path)?;
@@ -341,11 +342,9 @@ impl Engine {
                     _ => false,
                 };
                 if updated_by_peer && !self.pending_marker().exists() && self.is_indexed() {
+                    // `last_verified` stays unset: the peer's walk may predate our trigger, so the
+                    // next `ensure_fresh` must stat-check the tree itself.
                     if let Ok((graph, tri, _)) = self.load_snapshot_no_fresh_check() {
-                        let cur_head = read_git_head(&self.paths);
-                        if let Ok(mut guard) = self.last_verified.write() {
-                            *guard = Some((Instant::now(), cur_head));
-                        }
                         return Ok(SyncStats {
                             worktree_id: self.paths.worktree_id.clone(),
                             cas_db_path: self.paths.cas_dir.display().to_string(),
@@ -2524,8 +2523,6 @@ fn resolve_slice_symbols<'a>(
     matches
 }
 
-/// Runs `job` where the recursive extractors have room: walking a tree of the maximum depth
-/// outgrows rayon's default 2 MiB worker stacks.
 static WORKER_THREAD_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Caps parallel walk and parse worker threads for background server processes (e.g., `fcg mcp`).
@@ -2550,6 +2547,8 @@ pub(crate) fn worker_thread_limit() -> Option<usize> {
     }
 }
 
+/// Runs `job` where the recursive extractors have room: walking a tree of the maximum depth
+/// outgrows rayon's default 2 MiB worker stacks.
 fn on_parse_threads<T: Send>(job: impl FnOnce() -> T + Send) -> T {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     let pool = POOL.get_or_init(|| {

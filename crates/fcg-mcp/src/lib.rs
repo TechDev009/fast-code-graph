@@ -204,6 +204,7 @@ fn try_acquire_watcher_lock(worktree_dir: &Path) -> Option<File> {
     let lock_path = worktree_dir.join("watcher.lock");
     let file = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&lock_path)
