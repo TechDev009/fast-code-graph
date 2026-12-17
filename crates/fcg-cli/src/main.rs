@@ -249,7 +249,7 @@ enum Command {
         #[arg(long, default_value = "auto")]
         method: String,
     },
-    /// Auto-configure `fcg` as an MCP server (plus prompting rules & auto-allow) for 14 coding agents.
+    /// Auto-configure `fcg` as an MCP server (plus prompting rules) for 14 coding agents.
     Install {
         /// Optional agent targets (e.g. `fcg install claude cursor gemini`). Omit to auto-detect.
         targets: Vec<String>,
@@ -274,7 +274,7 @@ enum Command {
         /// Override the `fcg` binary path written to agent configs.
         #[arg(long)]
         bin: Option<String>,
-        /// Skip writing agent steering rules (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.cursor/rules/fcg.mdc`, etc.) and auto-allow permissions.
+        /// Skip writing agent steering rules (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, `.cursor/rules/fcg.mdc`, etc.).
         #[arg(long)]
         no_rules: bool,
         /// Show which configs would be modified without writing to disk.
@@ -1163,10 +1163,7 @@ fn run_dead(
     limit: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
-    if !no_sync {
-        let _ = engine.ensure_fresh()?;
-    }
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let res = engine.dead(ignore, exported_only, limit)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
@@ -1183,10 +1180,7 @@ fn run_cycles(
     fail_on_cycle: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
-    if !no_sync {
-        let _ = engine.ensure_fresh()?;
-    }
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let res = engine.cycles(limit)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
@@ -1208,10 +1202,7 @@ fn run_boundaries(
     fail_on_violation: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
-    if !no_sync {
-        let _ = engine.ensure_fresh()?;
-    }
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let res = engine.boundaries()?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
@@ -1235,10 +1226,7 @@ fn run_review(
     markdown: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?;
-    if !no_sync {
-        let _ = engine.ensure_fresh()?;
-    }
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
     let res = engine.review(git_ref, hops)?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());

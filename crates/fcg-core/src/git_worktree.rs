@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::WorktreeConfig;
 use crate::FcgError;
@@ -69,6 +69,34 @@ fn validate_fallback_root(dir: &Path, home: Option<&Path>) -> Result<(), FcgErro
     Ok(())
 }
 
+/// User-controlled way to place the index outside the repository.
+pub const CAS_DIR_ENV: &str = "FCG_CAS_DIR";
+
+/// `.fcg.toml` ships with the repository, so it may only name a directory inside it.
+fn confined_override(
+    raw: &str,
+    root: &Path,
+    git_common: Option<&Path>,
+) -> Result<PathBuf, FcgError> {
+    let dir = root.join(raw);
+    let climbs = dir.components().any(|c| c == Component::ParentDir);
+    // `cas/` is what gets written and cleaned, so resolve symlinks down to it.
+    let existing = dir.join("cas");
+    let resolved = existing.ancestors().find_map(|a| fs::canonicalize(a).ok());
+    let inside = resolved.is_some_and(|real| {
+        std::iter::once(root)
+            .chain(git_common)
+            .filter_map(|base| fs::canonicalize(base).ok())
+            .any(|base| real.starts_with(base))
+    });
+    if climbs || !inside {
+        return Err(FcgError::InvalidInput(format!(
+            "cas_dir_override `{raw}` points outside the repository; set {CAS_DIR_ENV} instead"
+        )));
+    }
+    Ok(dir)
+}
+
 /// Resolves the shared lock-free CAS directory (`<git-common-dir>/fcg/cas/`) and
 /// per-worktree state directory (`<git-common-dir>/fcg/worktrees/<worktree-id>/`).
 /// Supports standard git repos, linked `git worktree` checkouts, subdirectories, and non-git directories.
@@ -82,8 +110,15 @@ pub fn resolve_storage_paths(
     let (git_dir, git_common) = find_git_dirs(&canonical_root)?;
     let is_git_repo = git_common.is_some();
 
-    let base_dir = if !cfg.cas_dir_override.trim().is_empty() {
-        PathBuf::from(cfg.cas_dir_override.trim())
+    let env_dir = std::env::var_os(CAS_DIR_ENV).filter(|v| !v.is_empty());
+    let base_dir = if let Some(dir) = env_dir {
+        canonical_root.join(dir)
+    } else if !cfg.cas_dir_override.trim().is_empty() {
+        confined_override(
+            cfg.cas_dir_override.trim(),
+            &canonical_root,
+            git_common.as_deref(),
+        )?
     } else if cfg.shared_cas {
         match git_common {
             Some(common) => common.join("fcg"),

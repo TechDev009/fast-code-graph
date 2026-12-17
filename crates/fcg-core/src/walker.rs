@@ -12,15 +12,11 @@ use crate::FcgError;
 
 const BINARY_SNIFF_BYTES: usize = 8192;
 
-/// Heavy build/dependency/VCS directories pruned BEFORE descending so neither normal
-/// walks nor `force_include` passes ever crawl `node_modules/`, `.git/`, or `target/`.
+/// Dependency/VCS/cache directories pruned BEFORE descending so neither normal walks nor
+/// `force_include` passes ever crawl them.
 const PRUNED_DIRS: &[&str] = &[
     ".git",
     "node_modules",
-    "target",
-    "dist",
-    "build",
-    "out",
     ".next",
     ".nuxt",
     ".svelte-kit",
@@ -30,10 +26,32 @@ const PRUNED_DIRS: &[&str] = &[
     "__pycache__",
     ".code-review-graph",
     ".fcg",
-    "coverage",
     ".cache",
     ".gradle",
-    "Pods",
+];
+
+/// Build-output names that are also ordinary source directory names (`src/build/`), so they are
+/// pruned only at the root or next to a project manifest.
+const OUTPUT_DIRS: &[&str] = &["target", "dist", "build", "out", "coverage", "Pods"];
+
+const PROJECT_MANIFESTS: &[&str] = &[
+    "package.json",
+    "Cargo.toml",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "pyproject.toml",
+    "setup.py",
+    "go.mod",
+    "Podfile",
+    "CMakeLists.txt",
+    "composer.json",
+    "Gemfile",
+    "pubspec.yaml",
+    "Package.swift",
+    "deno.json",
 ];
 
 #[derive(Debug, Clone)]
@@ -93,19 +111,30 @@ pub fn walk_repository(
     Ok(report)
 }
 
-fn should_descend_entry(entry: &ignore::DirEntry) -> bool {
-    if entry.file_type().is_some_and(|ft| ft.is_dir()) {
-        if let Some(name) = entry.file_name().to_str() {
-            if is_pruned_dir_name(name) {
-                return false;
-            }
-        }
-    }
-    true
+fn should_descend_entry(entry: &ignore::DirEntry, repo_root: &Path) -> bool {
+    !entry.file_type().is_some_and(|ft| ft.is_dir()) || !is_pruned_dir(repo_root, entry.path())
 }
 
-fn is_pruned_dir_name(name: &str) -> bool {
-    PRUNED_DIRS.contains(&name)
+fn is_pruned_dir(repo_root: &Path, dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if PRUNED_DIRS.contains(&name) {
+        return true;
+    }
+    OUTPUT_DIRS.contains(&name)
+        && dir.parent().is_some_and(|parent| {
+            parent == repo_root || PROJECT_MANIFESTS.iter().any(|m| parent.join(m).is_file())
+        })
+}
+
+/// Whether `rel` lies in a directory the walker never descends into.
+pub fn is_pruned_rel_path(repo_root: &Path, rel: &Path) -> bool {
+    let mut current = repo_root.to_path_buf();
+    rel.components().any(|part| {
+        current.push(part);
+        is_pruned_dir(repo_root, &current)
+    })
 }
 
 struct WalkCollectorBuilder<'a> {
@@ -207,6 +236,8 @@ fn walk_builder(repo_root: &Path, cfg: &FcgConfig, force_include_only: bool) -> 
         } else {
             cfg.index.skip_hidden
         })
+        // Parent ignore files still apply when the root is a subdirectory of a repository.
+        .parents(!force_include_only)
         .git_ignore(if force_include_only {
             false
         } else {
@@ -259,8 +290,9 @@ pub(crate) fn readable_paths<'a>(
         }
         let wanted = scope.clone();
         let mut builder = walk_builder(root, &cfg, force);
+        let owned_root = root.to_path_buf();
         builder.filter_entry(move |entry| {
-            wanted.contains(entry.path()) && should_descend_entry(entry)
+            wanted.contains(entry.path()) && should_descend_entry(entry, &owned_root)
         });
         for entry in builder.build().flatten() {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -292,7 +324,9 @@ fn collect_pass(
     report: &mut WalkReport,
 ) -> Result<(), FcgError> {
     let mut builder = walk_builder(repo_root, cfg, force_include_only);
-    builder.filter_entry(|entry| entry.depth() == 0 || should_descend_entry(entry));
+    let owned_root = repo_root.to_path_buf();
+    builder
+        .filter_entry(move |entry| entry.depth() == 0 || should_descend_entry(entry, &owned_root));
 
     let shared = Mutex::new((Vec::new(), 0usize));
     let mut visitor_builder = WalkCollectorBuilder {
@@ -401,8 +435,9 @@ fn collect_force_include(
             .hidden(false)
             .git_ignore(false)
             .git_exclude(false)
-            .git_global(false)
-            .filter_entry(should_descend_entry);
+            .git_global(false);
+        let owned_root = repo_root.to_path_buf();
+        builder.filter_entry(move |entry| should_descend_entry(entry, &owned_root));
         for entry_res in builder.build() {
             let Ok(entry) = entry_res else { continue };
             if entry.file_type().is_some_and(|ft| ft.is_file()) {

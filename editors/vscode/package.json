@@ -59,6 +59,7 @@
       "properties": {
         "fcg.binaryPath": {
           "type": "string",
+          "scope": "machine",
           "default": "fcg",
           "description": "Path to the `fcg` binary (defaults to `fcg` on PATH)."
         },

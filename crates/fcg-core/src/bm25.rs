@@ -4,6 +4,7 @@ use std::path::Path;
 use crate::cas::{
     fnv1a_64_lower, map_readonly, read_u16_le, read_u32_le, read_u64_le, IndexBacking,
 };
+use crate::ids::SymbolId;
 use crate::FcgError;
 
 const BM25_MAGIC: &[u8; 8] = b"FCGBM251";
@@ -439,14 +440,14 @@ impl Default for Bm25Index {
 
 impl Bm25Index {
     /// Builds a `FCGBM251` index from `(sym_id, rel_path, sym_name, signature)` tuples.
-    pub fn build(num_docs: u32, docs: &[(u32, &str, &str, &str)]) -> Self {
+    pub fn build(num_docs: u32, docs: &[(SymbolId, &str, &str, &str)]) -> Self {
         let doc_count = num_docs as usize;
         let mut doc_lens: Vec<u16> = vec![0u16; doc_count];
         let mut postings_map: HashMap<u64, Vec<(u32, u16)>> = HashMap::new();
         let mut total_tokens: u64 = 0;
         let mut active_docs: u64 = 0;
 
-        for &(sym_id, rel_path, sym_name, signature) in docs {
+        for &(SymbolId(sym_id), rel_path, sym_name, signature) in docs {
             let idx = sym_id as usize;
             if idx >= doc_count {
                 continue;
@@ -580,7 +581,7 @@ impl Bm25Index {
     }
 
     /// Returns top-`limit` `(sym_id, normalized_score)` pairs in `0.40..=0.68`.
-    pub fn query(&self, query_str: &str, limit: usize) -> Vec<(u32, f32)> {
+    pub fn query(&self, query_str: &str, limit: usize) -> Vec<(SymbolId, f32)> {
         self.query_with_synonyms(query_str, false, &HashMap::new(), limit)
     }
 
@@ -592,7 +593,7 @@ impl Bm25Index {
         enable_builtin_synonyms: bool,
         extra_synonyms: &HashMap<String, Vec<String>>,
         limit: usize,
-    ) -> Vec<(u32, f32)> {
+    ) -> Vec<(SymbolId, f32)> {
         if self.num_docs == 0 || self.term_count == 0 || limit == 0 {
             return Vec::new();
         }
@@ -712,6 +713,9 @@ impl Bm25Index {
             *score = (0.40 + 0.28 * (*score / max_score)).clamp(0.40, 0.68);
         }
         ranked
+            .into_iter()
+            .map(|(sym_id, score)| (SymbolId(sym_id), score))
+            .collect()
     }
 
     fn lookup_term(

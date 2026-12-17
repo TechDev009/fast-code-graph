@@ -5,8 +5,11 @@ use serde::Serialize;
 use crate::config::BoundaryRule;
 use crate::graph::{CodeGraph, ImpactDirection};
 use crate::health::{check_boundaries, BoundaryViolation};
+use crate::ids::{FileId, SymbolId};
 use crate::ir::{SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 use crate::FcgError;
+
+const MAX_UNTESTED_CHECKS: usize = 512;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReviewSymbol {
@@ -33,6 +36,8 @@ pub struct ReviewResult {
     pub changed_exports: Vec<ReviewSymbol>,
     pub changed_routes: Vec<ReviewSymbol>,
     pub untested_changed: Vec<ReviewSymbol>,
+    /// Changed symbols past the check cap, so neither tested nor untested is claimed.
+    pub untested_unchecked: usize,
     pub impacted_files_count: usize,
     pub impacted_symbols_count: usize,
     pub top_impacted: Vec<ReviewImpactItem>,
@@ -45,6 +50,7 @@ pub fn build_review_briefing(
     graph: &CodeGraph,
     git_ref: &str,
     changed_files_set: &HashSet<String>,
+    orphaned_importers: &HashSet<String>,
     boundary_rules: &[BoundaryRule],
     hops: u8,
 ) -> Result<ReviewResult, FcgError> {
@@ -52,15 +58,22 @@ pub fn build_review_briefing(
     let mut changed_files: Vec<String> = changed_files_set.iter().map(String::from).collect();
     changed_files.sort();
 
-    let mut seed_ids: Vec<u32> = Vec::new();
+    let mut seed_ids: Vec<SymbolId> = Vec::new();
+    let mut changed_file_ids: Vec<FileId> = Vec::new();
     let mut changed_exports: Vec<ReviewSymbol> = Vec::new();
     let mut changed_routes: Vec<ReviewSymbol> = Vec::new();
-    let mut candidate_non_test_syms: Vec<(u32, ReviewSymbol)> = Vec::new();
+    let mut candidate_non_test_syms: Vec<(SymbolId, ReviewSymbol)> = Vec::new();
 
     for (fid, rel_path) in graph.files_iter() {
         if !changed_files_set.contains(rel_path) {
+            // Importers of a deleted file are affected even though they did not change.
+            if orphaned_importers.contains(rel_path) {
+                changed_file_ids.push(fid);
+                seed_ids.extend(graph.file_symbol_ids(fid));
+            }
             continue;
         }
+        changed_file_ids.push(fid);
         for sym_id in graph.file_symbol_ids(fid) {
             let Some(sym) = graph.symbol(sym_id) else {
                 continue;
@@ -111,7 +124,10 @@ pub fn build_review_briefing(
     seed_ids.dedup();
 
     let (impact_hits, _) = graph.impact(&seed_ids, ImpactDirection::Callers, hops, false);
-    let mut impacted_files: HashSet<String> = HashSet::new();
+    let mut impacted_files: HashSet<String> = orphaned_importers
+        .difference(changed_files_set)
+        .cloned()
+        .collect();
     let mut top_impacted: Vec<ReviewImpactItem> = Vec::new();
     let mut impacted_symbols_count = 0usize;
 
@@ -134,7 +150,7 @@ pub fn build_review_briefing(
         }
     }
 
-    let affected = graph.affected_tests(&seed_ids, hops.max(4));
+    let affected = graph.affected_tests(&changed_file_ids, hops.max(4));
     let mut affected_tests: Vec<String> = affected
         .direct
         .into_iter()
@@ -146,10 +162,14 @@ pub fn build_review_briefing(
     affected_tests.sort();
 
     let mut untested_changed: Vec<ReviewSymbol> = Vec::new();
-    let check_cap = candidate_non_test_syms.len().min(64);
-    for (sym_id, rev_sym) in candidate_non_test_syms.into_iter().take(check_cap) {
-        let single_aff = graph.affected_tests(&[sym_id], hops.max(3));
-        if single_aff.direct.is_empty() && single_aff.transitive.is_empty() {
+    let untested_unchecked = candidate_non_test_syms
+        .len()
+        .saturating_sub(MAX_UNTESTED_CHECKS);
+    for (sym_id, rev_sym) in candidate_non_test_syms
+        .into_iter()
+        .take(MAX_UNTESTED_CHECKS)
+    {
+        if !graph.symbol_has_tests(sym_id, hops.max(3)) {
             untested_changed.push(rev_sym);
         }
     }
@@ -172,6 +192,7 @@ pub fn build_review_briefing(
         changed_exports,
         changed_routes,
         untested_changed,
+        untested_unchecked,
         impacted_files_count,
         impacted_symbols_count,
         top_impacted,
@@ -234,6 +255,13 @@ pub fn format_review_text(res: &ReviewResult) -> String {
         res.untested_changed.len(),
         res.boundary_violations.len(),
     );
+
+    if res.untested_unchecked > 0 {
+        out.push_str(&format!(
+            "  ({} more changed symbols not checked for tests)\n",
+            res.untested_unchecked
+        ));
+    }
 
     if !res.boundary_violations.is_empty() {
         out.push_str("\nBOUNDARY VIOLATIONS\n");

@@ -248,6 +248,13 @@ export function untestedHelper(n: number): number { return n + 2; }
     // Valid commit range `git:HEAD~1..HEAD`
     let rev = engine.review("git:HEAD~1..HEAD", 3).unwrap();
     assert_eq!(rev.changed_files, vec!["src/core.ts".to_string()]);
+    assert_eq!(rev.affected_tests, vec!["tests/core.test.ts".to_string()]);
+    let untested: Vec<&str> = rev
+        .untested_changed
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(untested, vec!["untestedHelper"]);
     assert!(
         rev.changed_exports.iter().any(|s| s.name == "computePrice"),
         "expected computePrice in changed_exports"

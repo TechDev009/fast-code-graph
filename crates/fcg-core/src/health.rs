@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::config::{build_globset, BoundaryRule};
 use crate::graph::{CodeGraph, EdgeKind};
+use crate::ids::{FileId, SymbolId};
 use crate::ir::{SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 use crate::FcgError;
 
@@ -114,9 +115,7 @@ pub fn find_dead_symbols(
     let num_syms = graph.symbol_count();
 
     for sym_id in 0..num_syms {
-        let Ok(id_u32) = u32::try_from(sym_id) else {
-            break;
-        };
+        let id_u32 = SymbolId::from_index(sym_id);
         let Some(sym) = graph.symbol(id_u32) else {
             continue;
         };
@@ -196,13 +195,11 @@ pub fn find_import_cycles(graph: &CodeGraph, max_cycles: usize) -> CyclesResult 
 
     let num_syms = graph.symbol_count();
     for sym_id in 0..num_syms {
-        let Ok(id_u32) = u32::try_from(sym_id) else {
-            break;
-        };
+        let id_u32 = SymbolId::from_index(sym_id);
         let Some(src_sym) = graph.symbol(id_u32) else {
             continue;
         };
-        let src_fid = src_sym.file_id as usize;
+        let src_fid = src_sym.file_id.index();
         if src_fid >= n_files {
             continue;
         }
@@ -213,8 +210,8 @@ pub fn find_import_cycles(graph: &CodeGraph, max_cycles: usize) -> CyclesResult 
             let Some(dst_sym) = graph.symbol(edge.target) else {
                 continue;
             };
-            if dst_sym.file_id != src_sym.file_id && (dst_sym.file_id as usize) < n_files {
-                adj[src_fid].push(dst_sym.file_id);
+            if dst_sym.file_id != src_sym.file_id && dst_sym.file_id.index() < n_files {
+                adj[src_fid].push(dst_sym.file_id.0);
             }
         }
     }
@@ -238,7 +235,7 @@ pub fn find_import_cycles(graph: &CodeGraph, max_cycles: usize) -> CyclesResult 
         let path_ids = shortest_cycle_in_scc(start, &adj, &scc_set);
         let files: Vec<String> = path_ids
             .into_iter()
-            .filter_map(|fid| graph.file_path(fid).map(str::to_string))
+            .filter_map(|fid| graph.file_path(FileId(fid)).map(str::to_string))
             .collect();
         if files.len() >= 2 {
             cycles.push(ImportCycle {
@@ -405,14 +402,12 @@ pub fn check_boundaries(
     }
 
     const MAX_BOUNDARY_VIOLATIONS: usize = 5_000;
-    let mut seen: HashSet<(usize, u32, u32, u8)> = HashSet::new();
+    let mut seen: HashSet<(usize, FileId, FileId, u8)> = HashSet::new();
     let mut violations: Vec<BoundaryViolation> = Vec::new();
     let num_syms = graph.symbol_count();
 
     for sym_id in 0..num_syms {
-        let Ok(id_u32) = u32::try_from(sym_id) else {
-            break;
-        };
+        let id_u32 = SymbolId::from_index(sym_id);
         let Some(src_sym) = graph.symbol(id_u32) else {
             continue;
         };

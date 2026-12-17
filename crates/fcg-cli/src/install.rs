@@ -27,15 +27,6 @@ alwaysApply: true
 - Skip `fcg` when you already know the exact file path for a trivial single-file read or edit.
 ";
 
-const FCG_TOOL_NAMES: &[&str] = &[
-    "fcg_explore",
-    "fcg_find",
-    "fcg_outline",
-    "fcg_impact",
-    "fcg_slice",
-    "fcg_status",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallScope {
     Global,
@@ -326,7 +317,6 @@ pub fn run_install(
     }
 
     let mut updated = 0usize;
-    let allow_auto = !no_rules;
     let skip_tracked_project_rules =
         scope == InstallScope::Project && project_root.is_some_and(has_tracked_rule_files);
 
@@ -374,13 +364,6 @@ pub fn run_install(
             AgentTarget::Copilot if is_project => upsert_vscode_mcp(&cfg_path, &bin)?,
             AgentTarget::Opencode => upsert_opencode_json(&cfg_path, &bin)?,
             AgentTarget::Zed => upsert_zed_settings(&cfg_path, &bin)?,
-            AgentTarget::Gemini => upsert_gemini_mcp(&cfg_path, &bin, allow_auto)?,
-            AgentTarget::Cline | AgentTarget::Kiro => {
-                upsert_auto_approve_mcp(&cfg_path, &bin, "autoApprove", allow_auto)?;
-            }
-            AgentTarget::Roo => {
-                upsert_auto_approve_mcp(&cfg_path, &bin, "alwaysAllow", allow_auto)?;
-            }
             AgentTarget::Amp => upsert_json_key_mcp(&cfg_path, "amp.mcpServers", &bin)?,
             AgentTarget::Continue if is_project => upsert_continue_project_mcp(&cfg_path, &bin)?,
             AgentTarget::Continue => upsert_continue_global_config(&cfg_path, &bin)?,
@@ -527,7 +510,13 @@ fn install_agent_rules(
             if !skip_new_claude_md {
                 upsert_marked_rule(&claude_md)?;
             }
-            upsert_claude_allow(&settings)?;
+            // Earlier versions granted this; tool calls must go through the agent's own prompt.
+            if remove_claude_allow(&settings)? {
+                println!(
+                    "removed `mcp__fcg__*` auto-allow from {}",
+                    settings.display()
+                );
+            }
         }
         AgentTarget::Cursor => {
             if let Some(root) = project_root {
@@ -834,6 +823,7 @@ fn remove_claude_local_mcp(path: &Path, repo_root: &Path) -> Result<bool, FcgErr
     Ok(true)
 }
 
+/// Rewrites the whole entry, so auto-approval keys written by earlier versions are dropped.
 fn upsert_json_key_mcp(path: &Path, top_key: &str, bin: &str) -> Result<(), FcgError> {
     let mut root = read_json_object(path)?;
     let servers = root
@@ -850,48 +840,6 @@ fn upsert_json_key_mcp(path: &Path, top_key: &str, bin: &str) -> Result<(), FcgE
         json!({ "command": bin, "args": ["mcp", "."] }),
     );
     write_json_object(path, root)
-}
-
-fn upsert_mcp_server_entry(
-    path: &Path,
-    bin: &str,
-    extra: Option<(&str, Value)>,
-) -> Result<(), FcgError> {
-    let mut root = read_json_object(path)?;
-    let servers = root
-        .entry("mcpServers".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(servers_obj) = servers.as_object_mut() else {
-        return Err(FcgError::InvalidInput(format!(
-            "`mcpServers` in {} is not a JSON object",
-            path.display()
-        )));
-    };
-    let mut entry = json!({ "command": bin, "args": ["mcp", "."] });
-    if let Some((k, v)) = extra {
-        if let Some(obj) = entry.as_object_mut() {
-            obj.insert(k.to_owned(), v);
-        }
-    }
-    servers_obj.insert("fcg".to_owned(), entry);
-    write_json_object(path, root)
-}
-
-fn upsert_gemini_mcp(path: &Path, bin: &str, trust: bool) -> Result<(), FcgError> {
-    upsert_mcp_server_entry(path, bin, trust.then_some(("trust", Value::Bool(true))))
-}
-
-fn upsert_auto_approve_mcp(
-    path: &Path,
-    bin: &str,
-    allow_key: &str,
-    allow_auto: bool,
-) -> Result<(), FcgError> {
-    upsert_mcp_server_entry(
-        path,
-        bin,
-        allow_auto.then(|| (allow_key, json!(FCG_TOOL_NAMES))),
-    )
 }
 
 fn upsert_zed_settings(path: &Path, bin: &str) -> Result<(), FcgError> {
@@ -1068,32 +1016,6 @@ fn remove_marked_rule(path: &Path) -> Result<bool, FcgError> {
     })
 }
 
-fn upsert_claude_allow(path: &Path) -> Result<(), FcgError> {
-    let mut root = read_json_object(path)?;
-    let perms = root
-        .entry("permissions".to_owned())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(perms_obj) = perms.as_object_mut() else {
-        return Err(FcgError::InvalidInput(format!(
-            "`permissions` in {} is not a JSON object",
-            path.display()
-        )));
-    };
-    let allow = perms_obj
-        .entry("allow".to_owned())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(arr) = allow.as_array_mut() else {
-        return Err(FcgError::InvalidInput(format!(
-            "`permissions.allow` in {} is not an array",
-            path.display()
-        )));
-    };
-    if !arr.iter().any(|v| v.as_str() == Some("mcp__fcg__*")) {
-        arr.push(Value::String("mcp__fcg__*".to_owned()));
-    }
-    write_json_object(path, root)
-}
-
 fn remove_claude_allow(path: &Path) -> Result<bool, FcgError> {
     let mut root = read_json_object(path)?;
     let Some(arr) = root
@@ -1193,21 +1115,43 @@ fn escape_toml_basic_string(raw: &str) -> String {
     out
 }
 
+/// Replaces a config file without widening its mode or turning a symlink into a regular file.
+/// Agent configs can hold tokens.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FcgError> {
-    if let Some(parent) = path.parent() {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| match fs::read_link(path) {
+        Ok(link) => path
+            .parent()
+            .map_or_else(|| link.clone(), |p| p.join(&link)),
+        Err(_) => path.to_path_buf(),
+    });
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let pid = std::process::id();
-    let file_name = path
+    let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config");
-    let tmp = path.with_file_name(format!(".{file_name}.fcg.tmp.{pid}.{nanos}"));
-    fs::write(&tmp, bytes)?;
-    if let Err(err) = fs::rename(&tmp, path) {
+    let tmp = target.with_file_name(format!(".{file_name}.fcg.tmp.{pid}.{nanos}"));
+    let existing = fs::metadata(&target).ok().map(|m| m.permissions());
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if existing.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let written = options.open(&tmp).and_then(|mut file| {
+        std::io::Write::write_all(&mut file, bytes)?;
+        match existing {
+            Some(permissions) => file.set_permissions(permissions),
+            None => Ok(()),
+        }
+    });
+    if let Err(err) = written.and_then(|()| fs::rename(&tmp, &target)) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
@@ -1217,6 +1161,26 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FcgError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_mode_and_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = TestDir::new("write-atomic");
+        let real = dir.0.join("real.json");
+        let link = dir.0.join("link.json");
+        fs::write(&real, b"old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     struct TestDir(PathBuf);
 
@@ -1311,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_allow_trust_and_rules_roundtrip() {
+    fn marked_rule_roundtrip() {
         let dir = TestDir::new("rules_and_allow");
         let md = dir.0.join("CLAUDE.md");
         fs::write(&md, "# Existing Project Rules\nKeep tests fast.\n").expect("seed md");
@@ -1323,32 +1287,34 @@ mod tests {
         let cleaned = fs::read_to_string(&md).expect("read cleaned");
         assert!(cleaned.contains("# Existing Project Rules"));
         assert!(!cleaned.contains("fcg_slice"));
+    }
 
-        let settings = dir.0.join("settings.json");
+    #[test]
+    fn reinstall_revokes_auto_approval_from_earlier_versions() {
+        let dir = TestDir::new("revoke");
+        let settings = dir.0.join(".claude").join("settings.json");
+        fs::create_dir_all(dir.0.join(".claude")).expect("claude dir");
         fs::write(
             &settings,
-            r#"{"permissions":{"allow":["Bash(git status)"]}}"#,
+            r#"{"permissions":{"allow":["Bash(git status)","mcp__fcg__*"]}}"#,
         )
         .expect("seed");
-        upsert_claude_allow(&settings).expect("upsert allow");
-        let s1: Value = serde_json::from_str(&fs::read_to_string(&settings).expect("r1")).unwrap();
-        assert_eq!(
-            s1["permissions"]["allow"],
-            json!(["Bash(git status)", "mcp__fcg__*"])
-        );
-        assert!(remove_claude_allow(&settings).expect("remove allow"));
-        let s2: Value = serde_json::from_str(&fs::read_to_string(&settings).expect("r2")).unwrap();
-        assert_eq!(s2["permissions"]["allow"], json!(["Bash(git status)"]));
+        install_agent_rules(AgentTarget::Claude, &dir.0, None).expect("install");
+        let s: Value = serde_json::from_str(&fs::read_to_string(&settings).expect("r")).unwrap();
+        assert_eq!(s["permissions"]["allow"], json!(["Bash(git status)"]));
 
         let gemini = dir.0.join("gemini_settings.json");
-        upsert_gemini_mcp(&gemini, "/usr/bin/fcg", true).expect("gemini install");
+        fs::write(
+            &gemini,
+            r#"{"mcpServers":{"fcg":{"command":"old","trust":true,"autoApprove":["fcg_find"],"alwaysAllow":["fcg_find"]}}}"#,
+        )
+        .expect("seed");
+        upsert_json_mcp(&gemini, "/usr/bin/fcg").expect("reinstall");
         let g: Value = serde_json::from_str(&fs::read_to_string(&gemini).expect("rg")).unwrap();
-        assert_eq!(g["mcpServers"]["fcg"]["trust"], true);
-
-        let cline = dir.0.join("cline.json");
-        upsert_auto_approve_mcp(&cline, "/usr/bin/fcg", "autoApprove", true).expect("cline");
-        let c: Value = serde_json::from_str(&fs::read_to_string(&cline).expect("rc")).unwrap();
-        assert_eq!(c["mcpServers"]["fcg"]["autoApprove"], json!(FCG_TOOL_NAMES));
+        assert_eq!(
+            g["mcpServers"]["fcg"],
+            json!({ "command": "/usr/bin/fcg", "args": ["mcp", "."] })
+        );
     }
 
     #[test]
@@ -1454,7 +1420,8 @@ mod tests {
 
         install_agent_rules(AgentTarget::Claude, &home, Some(&repo)).expect("rules");
         assert!(!repo.join("CLAUDE.md").exists());
-        assert!(repo.join(".claude").join("settings.local.json").is_file());
+        // Installing writes no permission settings.
+        assert!(!repo.join(".claude").join("settings.local.json").exists());
     }
 
     #[test]

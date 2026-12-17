@@ -23,6 +23,9 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
     let Some(tree) = parser.parse(bytes, None) else {
         return parsed;
     };
+    if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), lang, bytes) {
+        return flat;
+    }
 
     let mut ctx = PolyCtx {
         lang,

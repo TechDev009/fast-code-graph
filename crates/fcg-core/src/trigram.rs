@@ -4,6 +4,7 @@ use std::path::Path;
 use roaring::RoaringBitmap;
 
 use crate::cas::{map_readonly, read_u32_le, IndexBacking};
+use crate::ids::FileId;
 use crate::FcgError;
 
 const TRIGRAM_MAGIC: &[u8; 8] = b"FCGTRIG2";
@@ -61,10 +62,10 @@ impl Default for TrigramIndex {
 }
 
 impl TrigramIndex {
-    pub fn build(file_trigrams: &[(u32, &[u32])]) -> Self {
+    pub fn build(file_trigrams: &[(FileId, &[u32])]) -> Self {
         let mut postings: HashMap<u32, RoaringBitmap> = HashMap::new();
         let mut max_id = 0u32;
-        for &(file_id, tris) in file_trigrams {
+        for &(FileId(file_id), tris) in file_trigrams {
             max_id = max_id.max(file_id.saturating_add(1));
             for &tri in tris {
                 postings.entry(tri).or_default().insert(file_id);
@@ -122,7 +123,7 @@ impl TrigramIndex {
 
     /// Returns candidate `FileId`s that contain every trigram in `query`.
     /// For queries shorter than 3 bytes, returns `None` to signal a direct scan fallback.
-    pub fn query_candidates(&self, query: &str) -> Option<Vec<u32>> {
+    pub fn query_candidates(&self, query: &str) -> Option<Vec<FileId>> {
         let tris = extract_trigrams(query.as_bytes());
         if tris.is_empty() {
             return None;
@@ -147,7 +148,7 @@ impl TrigramIndex {
                 return Some(Vec::new());
             }
         }
-        Some(acc.iter().collect())
+        Some(acc.iter().map(FileId).collect())
     }
 
     fn lookup_bitmap(&self, target_tri: u32) -> Option<RoaringBitmap> {

@@ -197,20 +197,23 @@ impl Drop for WatcherGuard {
     }
 }
 
-fn is_relevant_watch_event(event: &notify::Event) -> bool {
+fn is_relevant_watch_event(repo_root: &Path, event: &notify::Event) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
     }
     if event.paths.is_empty() {
         return true;
     }
-    event.paths.iter().any(|p| !is_ignored_watch_path(p))
+    event
+        .paths
+        .iter()
+        .any(|p| !is_ignored_watch_path(repo_root, p))
 }
 
 fn extract_relevant_rel_paths(repo_root: &Path, event: &notify::Event) -> Vec<String> {
     let mut out = Vec::new();
     for p in &event.paths {
-        if is_ignored_watch_path(p) {
+        if is_ignored_watch_path(repo_root, p) {
             continue;
         }
         let rel = p
@@ -227,43 +230,22 @@ fn extract_relevant_rel_paths(repo_root: &Path, event: &notify::Event) -> Vec<St
     out
 }
 
-fn is_ignored_watch_path(path: &Path) -> bool {
+/// Judged relative to the repo, so a checkout under a `build/` parent is still watched.
+fn is_ignored_watch_path(repo_root: &Path, path: &Path) -> bool {
+    let rel = path.strip_prefix(repo_root).ok();
     let mut saw_git = false;
-    for comp in path.components() {
+    for comp in rel.unwrap_or(path).components() {
         let Component::Normal(os) = comp else {
-            continue;
-        };
-        let Some(name) = os.to_str() else {
             continue;
         };
         if saw_git {
             // Allow HEAD / refs changes (branch switches, commits) to trigger re-sync;
             // ignore noisy git internals like objects/index.lock/logs.
-            return !matches!(name, "HEAD" | "refs");
+            return !matches!(os.to_str(), Some("HEAD" | "refs"));
         }
-        if name == ".git" {
-            saw_git = true;
-            continue;
-        }
-        if matches!(
-            name,
-            ".fcg"
-                | "node_modules"
-                | "target"
-                | "dist"
-                | "build"
-                | ".next"
-                | ".nuxt"
-                | "__pycache__"
-                | ".venv"
-                | "venv"
-                | ".turbo"
-                | ".cache"
-        ) {
-            return true;
-        }
+        saw_git = os == ".git";
     }
-    saw_git
+    saw_git || rel.is_some_and(|rel| fcg_core::walker::is_pruned_rel_path(repo_root, rel))
 }
 
 fn start_background_watcher(
@@ -275,7 +257,7 @@ fn start_background_watcher(
     let freshness_cb = freshness.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
-            if is_relevant_watch_event(&event) {
+            if is_relevant_watch_event(&repo_root, &event) {
                 let rels = extract_relevant_rel_paths(&repo_root, &event);
                 if !rels.is_empty() {
                     freshness_cb.record_pending(&rels);
@@ -343,10 +325,11 @@ pub fn watch_repo(repo_root: &Path) -> Result<(), FcgError> {
         initial.elapsed_ms,
     );
 
+    let event_root = repo_root.to_path_buf();
     let (tx, rx) = mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(event) = res {
-            if is_relevant_watch_event(&event) {
+            if is_relevant_watch_event(&event_root, &event) {
                 let _ = tx.send(());
             }
         }

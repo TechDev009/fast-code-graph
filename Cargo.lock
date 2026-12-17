@@ -270,6 +270,7 @@ dependencies = [
  "fcg-core",
  "fcg-mcp",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

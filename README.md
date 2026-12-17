@@ -239,24 +239,26 @@ fcg ui . --target withToolMeta --hops 2 --open  # Focused 2-hop blast radius
 
 ## Supported AI Coding Agents (14)
 
-`fcg install --all` auto-detects and wires up **14 AI coding agents** across macOS, Linux, and Windows—with read-only auto-approval and marker-delimited steering rules:
+`fcg install --all` auto-detects and wires up **14 AI coding agents** across macOS, Linux, and Windows—with marker-delimited steering rules:
 
-| Target | Agent / Editor | Read-Only Auto-Allow | Steering Rules |
-| :--- | :--- | :---: | :--- |
-| `claude` | Claude Code | `mcp__fcg__*` | `~/.claude/CLAUDE.md` |
-| `claude-desktop` | Claude Desktop | — | — |
-| `cursor` | Cursor | — | `.cursor/rules/fcg.mdc` |
-| `windsurf` | Windsurf | — | `~/.codeium/windsurf/memories/global_rules.md` |
-| `gemini` | Gemini CLI | `"trust": true` | `~/.gemini/GEMINI.md` |
-| `codex` | OpenAI Codex CLI | — | `~/.codex/AGENTS.md` |
-| `copilot` / `vscode` | VS Code / GitHub Copilot | — | `.github/copilot-instructions.md` |
-| `opencode` | OpenCode | — | `~/.config/opencode/AGENTS.md` |
-| `zed` | Zed Editor | — | — |
-| `cline` | Cline | `"autoApprove"` | — |
-| `roo` | Roo Code | `"alwaysAllow"` | — |
-| `continue` | Continue.dev | — | — |
-| `kiro` | Kiro | `"autoApprove"` | — |
-| `amp` | Amp | — | `~/.config/amp/AGENTS.md` |
+| Target | Agent / Editor | Steering Rules |
+| :--- | :--- | :--- |
+| `claude` | Claude Code | `~/.claude/CLAUDE.md` |
+| `claude-desktop` | Claude Desktop | — |
+| `cursor` | Cursor | `.cursor/rules/fcg.mdc` |
+| `windsurf` | Windsurf | `~/.codeium/windsurf/memories/global_rules.md` |
+| `gemini` | Gemini CLI | `~/.gemini/GEMINI.md` |
+| `codex` | OpenAI Codex CLI | `~/.codex/AGENTS.md` |
+| `copilot` / `vscode` | VS Code / GitHub Copilot | `.github/copilot-instructions.md` |
+| `opencode` | OpenCode | `~/.config/opencode/AGENTS.md` |
+| `zed` | Zed Editor | — |
+| `cline` | Cline | — |
+| `roo` | Roo Code | — |
+| `continue` | Continue.dev | — |
+| `kiro` | Kiro | — |
+| `amp` | Amp | `~/.config/amp/AGENTS.md` |
+
+`fcg install` never pre-approves tools: your agent asks before it runs them. Reinstalling removes approvals written by earlier versions.
 
 ### Standalone VS Code / Cursor / Windsurf Extension
 
@@ -326,8 +328,8 @@ fcg workspace <sync|status|find|impact|trace|affected> # Multi-repo workspace gr
 fcg slice <SPAN...> --repo [PATH]                # Exact line/symbol reader (FD-confined to indexed repo)
 fcg bench [PATH] --symbol <NAME>                 # Reproducible latency, disk, and token benchmark
 fcg mcp [PATH] [--explore-only]                  # Start pure-Rust MCP stdio server (+ live watcher)
-fcg install [TARGETS...] [--all] [--list] [--no-rules]  # Configure MCP, auto-allow & steering rules for 14 agents
-fcg uninstall [TARGETS...] [--all]               # Cleanly remove MCP config, auto-allow & steering rules
+fcg install [TARGETS...] [--all] [--list] [--no-rules]  # Configure MCP & steering rules for 14 agents
+fcg uninstall [TARGETS...] [--all]               # Cleanly remove MCP config & steering rules
 ```
 
 </details>
@@ -340,6 +342,8 @@ fcg uninstall [TARGETS...] [--all]               # Cleanly remove MCP config, au
 tests/fixtures/huge-dump.json
 !customer/
 ```
+
+The index lives under `.git/fcg`. To keep it elsewhere set `FCG_CAS_DIR`; `cas_dir_override` in `.fcg.toml` may only name a directory inside the repository.
 
 `.fcg.toml` scopes monorepo sub-packages and adds additive exclude/include rules:
 ```toml

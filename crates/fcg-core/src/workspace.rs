@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::config::{WorkspaceFile, WorkspaceRepoConfig};
 use crate::graph::ImpactDirection;
+use crate::ids::SymbolId;
 use crate::ir::SymbolKind;
 use crate::{Engine, FcgError, FindHit, FindKind, SyncStats};
 
@@ -247,9 +248,7 @@ impl WorkspaceEngine {
                 if map.len() >= MAX_WORKSPACE_ROUTES {
                     break;
                 }
-                let Ok(id_u32) = u32::try_from(sym_id) else {
-                    break;
-                };
+                let id_u32 = SymbolId::from_index(sym_id);
                 let Some(sym) = g.symbol(id_u32) else {
                     continue;
                 };
@@ -274,27 +273,21 @@ impl WorkspaceEngine {
 
         // Also match client consumers in sibling repos via the mmap trigram text index
         // (e.g. `fetch('/api/orders')` in `web-app` referencing a Route defined in `orders-api`).
-        let contracts: Vec<String> = map.keys().map(String::from).collect();
-        for contract in contracts {
-            for (m_idx, m) in self.members.iter().enumerate() {
-                if repo_has_contract
-                    .get(&contract)
-                    .is_some_and(|set| set.contains(&m_idx))
-                {
-                    continue;
-                }
-                let hits = m.engine.find(&contract, FindKind::Text, None)?;
-                if let Some(first_hit) = hits.into_iter().next() {
-                    if repo_has_contract
-                        .entry(contract.to_string())
-                        .or_default()
-                        .insert(m_idx)
-                    {
-                        map.entry(contract.to_string())
-                            .or_default()
-                            .push((m_idx, first_hit.path));
-                    }
-                }
+        for (m_idx, m) in self.members.iter().enumerate() {
+            let missing: Vec<String> = map
+                .keys()
+                .filter(|c| {
+                    !repo_has_contract
+                        .get(*c)
+                        .is_some_and(|set| set.contains(&m_idx))
+                })
+                .cloned()
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            for (contract, path) in m.engine.first_text_matches(&missing)? {
+                map.entry(contract).or_default().push((m_idx, path));
             }
         }
 

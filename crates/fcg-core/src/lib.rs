@@ -6,6 +6,7 @@ pub mod extract;
 pub mod git_worktree;
 pub mod graph;
 pub mod health;
+pub mod ids;
 pub mod ir;
 pub mod resolve;
 pub mod review;
@@ -16,9 +17,9 @@ pub mod workspace;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rayon::prelude::*;
@@ -31,7 +32,7 @@ use crate::budget::{
 };
 use crate::cas::{
     CasStore, ManifestData, ManifestEntry, NewCasBlob, WorktreeManifest, FLAG_AST_ELIGIBLE,
-    FLAG_BINARY,
+    FLAG_BINARY, FLAG_UNREADABLE,
 };
 use crate::config::{CompiledRules, FcgConfig};
 use crate::extract::extract_file;
@@ -40,14 +41,20 @@ use crate::graph::{
     AffectedTestsResult, CodeGraph, GraphExport, ImpactDirection, ImpactHit, SymbolView,
     TraceResult,
 };
-use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
+use crate::ids::{FileId, SymbolId};
+use crate::ir::{Lang, ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 use crate::trigram::{extract_trigrams, TrigramIndex};
 use crate::walker::{is_likely_binary, walk_repository, WalkedFile};
 
 const MAX_SLICE_SPANS: usize = 16;
 const MAX_SLICE_LINES_PER_SPAN: u32 = 400;
 const MAX_SLICE_CONTEXT_LINES: u32 = 50;
-const MAX_TEXT_CANDIDATE_FILES: usize = 300;
+const MAX_TEXT_CANDIDATE_FILES: usize = 5_000;
+/// `FindHit::kind` of the trailing marker saying not every file was searched.
+pub const FIND_TRUNCATED_KIND: &str = "truncated";
+const MAX_TEXT_SCAN_BYTES: usize = 64 * 1024 * 1024;
+const EXTRACTOR_ID: &str = env!("FCG_EXTRACTOR_ID");
+const PARSE_STACK_BYTES: usize = 8 * 1024 * 1024;
 const FRESHNESS_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
@@ -185,7 +192,10 @@ enum ProcessOutcome {
         rel_path: String,
         entry: ManifestEntry,
     },
-    SkipError,
+    SkipError {
+        rel_path: String,
+        entry: ManifestEntry,
+    },
     Processed {
         rel_path: String,
         entry: ManifestEntry,
@@ -253,6 +263,9 @@ impl Engine {
             return Ok(None);
         }
         let cur_head = read_git_head(&self.paths);
+        if self.pending_marker().exists() {
+            return Ok(Some(self.sync()?));
+        }
         if let Ok(guard) = self.last_verified.read() {
             if let Some((checked_at, ref prev_head)) = *guard {
                 if checked_at.elapsed() < FRESHNESS_TTL && *prev_head == cur_head {
@@ -262,7 +275,7 @@ impl Engine {
         }
 
         let prev = self.manifest.load()?;
-        if prev.git_head != cur_head {
+        if prev.git_head != cur_head || prev.extractor != EXTRACTOR_ID {
             return Ok(Some(self.sync()?));
         }
 
@@ -301,12 +314,80 @@ impl Engine {
         self.sync_locked()
     }
 
+    /// Present while the index files and manifest may disagree.
+    fn pending_marker(&self) -> PathBuf {
+        self.paths.manifest_path.with_file_name("sync.pending")
+    }
+
+    fn content_key(rel_path: &str, ast_flag: u8, bytes: &[u8]) -> [u8; 32] {
+        let mut key = blake3::Hasher::new();
+        // Extraction depends on the path (including framework routes) and AST policy.
+        key.update(EXTRACTOR_ID.as_bytes());
+        key.update(&[0]);
+        key.update(rel_path.as_bytes());
+        key.update(&[0, ast_flag]);
+        key.update(bytes);
+        *key.finalize().as_bytes()
+    }
+
+    fn parse_blob(
+        rel_path: &str,
+        hash: [u8; 32],
+        flags: u8,
+        size: u64,
+        bytes: &[u8],
+    ) -> NewCasBlob {
+        NewCasBlob {
+            hash,
+            size,
+            flags,
+            parsed: extract_file(rel_path, bytes, flags & FLAG_AST_ELIGIBLE != 0),
+            trigrams: extract_trigrams(bytes),
+        }
+    }
+
+    /// Re-parses files whose cached blob is missing or damaged.
+    fn repair_blobs(
+        &self,
+        entries: &[&(String, ManifestEntry)],
+        blobs: &mut cas::CachedBlobMap,
+    ) -> Result<(), FcgError> {
+        let mut repaired = Vec::new();
+        for (rel_path, entry) in entries.iter().map(|e| (&e.0, &e.1)) {
+            if blobs.contains_key(&entry.hash) {
+                continue;
+            }
+            let Some(bytes) = read_bounded_bytes(
+                &self.paths.repo_root.join(rel_path),
+                self.config.index.max_file_size_bytes,
+            ) else {
+                continue;
+            };
+            let flags = entry.flags & FLAG_AST_ELIGIBLE;
+            // A file edited since it was hashed must not be stored under the old key.
+            if Self::content_key(rel_path, flags, &bytes) != entry.hash {
+                continue;
+            }
+            let blob = on_parse_threads(|| {
+                Self::parse_blob(rel_path, entry.hash, flags, entry.size, &bytes)
+            });
+            blobs.insert(entry.hash, (blob.parsed.clone(), blob.trigrams.clone()));
+            self.cas.remove(&entry.hash);
+            repaired.push(blob);
+        }
+        self.cas.put_blobs(&repaired)
+    }
+
     fn sync_locked(&self) -> Result<SyncStats, FcgError> {
         let start = Instant::now();
         let cur_head = read_git_head(&self.paths);
         let walk = walk_repository(&self.paths.repo_root, &self.config, &self.rules)?;
         let prev_data = self.manifest.load()?;
-        let prev_map: HashMap<String, ManifestEntry> = prev_data.entries.into_iter().collect();
+        let prev_map: HashMap<String, ManifestEntry> = if prev_data.extractor == EXTRACTOR_ID {
+            prev_data.entries.into_iter().collect()
+        } else {
+            HashMap::new()
+        };
 
         let mut unchanged_entries: Vec<(String, ManifestEntry)> = Vec::new();
         let mut to_process: Vec<WalkedFile> = Vec::new();
@@ -319,7 +400,8 @@ impl Engine {
             };
             if let Some(prev) = prev_map.get(&file.rel_path) {
                 let is_bin = (prev.flags & FLAG_BINARY) != 0;
-                if prev.mtime_ns == file.mtime_ns
+                if (prev.flags & FLAG_UNREADABLE) == 0
+                    && prev.mtime_ns == file.mtime_ns
                     && prev.size == file.size
                     && (prev.flags & FLAG_AST_ELIGIBLE) == ast_flag
                     && (is_bin || self.cas.contains(&prev.hash))
@@ -341,73 +423,63 @@ impl Engine {
                 .filter(|(_, e)| (e.flags & FLAG_BINARY) != 0)
                 .count();
 
-        let outcomes: Vec<ProcessOutcome> = to_process
-            .par_iter()
-            .map(|file| {
-                let ast_flag = if file.ast_eligible {
-                    FLAG_AST_ELIGIBLE
-                } else {
-                    0
-                };
-                match is_likely_binary(&file.abs_path) {
-                    Ok(true) => {
-                        return ProcessOutcome::Binary {
-                            rel_path: file.rel_path.clone(),
-                            entry: ManifestEntry {
-                                mtime_ns: file.mtime_ns,
-                                size: file.size,
-                                hash: [0u8; 32],
-                                flags: ast_flag | FLAG_BINARY,
-                            },
-                        };
+        let outcomes: Vec<ProcessOutcome> = on_parse_threads(|| {
+            to_process
+                .par_iter()
+                .map(|file| {
+                    let ast_flag = if file.ast_eligible {
+                        FLAG_AST_ELIGIBLE
+                    } else {
+                        0
+                    };
+                    let skipped = || ProcessOutcome::SkipError {
+                        rel_path: file.rel_path.clone(),
+                        entry: ManifestEntry {
+                            mtime_ns: file.mtime_ns,
+                            size: file.size,
+                            hash: [0u8; 32],
+                            flags: ast_flag | FLAG_BINARY | FLAG_UNREADABLE,
+                        },
+                    };
+                    match is_likely_binary(&file.abs_path) {
+                        Ok(true) => {
+                            return ProcessOutcome::Binary {
+                                rel_path: file.rel_path.clone(),
+                                entry: ManifestEntry {
+                                    mtime_ns: file.mtime_ns,
+                                    size: file.size,
+                                    hash: [0u8; 32],
+                                    flags: ast_flag | FLAG_BINARY,
+                                },
+                            };
+                        }
+                        Ok(false) => {}
+                        Err(_) => return skipped(),
                     }
-                    Ok(false) => {}
-                    Err(_) => return ProcessOutcome::SkipError,
-                }
-                let Some(bytes) =
-                    read_bounded_bytes(&file.abs_path, self.config.index.max_file_size_bytes)
-                else {
-                    return ProcessOutcome::SkipError;
-                };
-                let mut key = blake3::Hasher::new();
-                // Extraction depends on the path (including framework routes) and AST policy.
-                key.update(file.rel_path.as_bytes());
-                key.update(&[0, ast_flag]);
-                key.update(&bytes);
-                let hash = *key.finalize().as_bytes();
-                let flags = if file.ast_eligible {
-                    FLAG_AST_ELIGIBLE
-                } else {
-                    0
-                };
-                let entry = ManifestEntry {
-                    mtime_ns: file.mtime_ns,
-                    size: file.size,
-                    hash,
-                    flags,
-                };
-
-                let new_blob = if self.cas.contains(&hash) {
-                    None
-                } else {
-                    let parsed = extract_file(&file.rel_path, &bytes, file.ast_eligible);
-                    let trigrams = extract_trigrams(&bytes);
-                    Some(NewCasBlob {
-                        hash,
+                    let Some(bytes) =
+                        read_bounded_bytes(&file.abs_path, self.config.index.max_file_size_bytes)
+                    else {
+                        return skipped();
+                    };
+                    let hash = Self::content_key(&file.rel_path, ast_flag, &bytes);
+                    let entry = ManifestEntry {
+                        mtime_ns: file.mtime_ns,
                         size: file.size,
-                        flags,
-                        parsed,
-                        trigrams,
-                    })
-                };
+                        hash,
+                        flags: ast_flag,
+                    };
+                    let new_blob = (!self.cas.contains(&hash)).then(|| {
+                        Self::parse_blob(&file.rel_path, hash, ast_flag, file.size, &bytes)
+                    });
 
-                ProcessOutcome::Processed {
-                    rel_path: file.rel_path.clone(),
-                    entry,
-                    new_blob,
-                }
-            })
-            .collect();
+                    ProcessOutcome::Processed {
+                        rel_path: file.rel_path.clone(),
+                        entry,
+                        new_blob,
+                    }
+                })
+                .collect()
+        });
 
         let mut files_hashed = 0usize;
         let mut cas_hits = 0usize;
@@ -422,7 +494,9 @@ impl Engine {
                     skipped_binary += 1;
                     next_entries.push((rel_path, entry));
                 }
-                ProcessOutcome::SkipError => {}
+                ProcessOutcome::SkipError { rel_path, entry } => {
+                    next_entries.push((rel_path, entry));
+                }
                 ProcessOutcome::Processed {
                     rel_path,
                     entry,
@@ -448,6 +522,7 @@ impl Engine {
         let need_rebuild = files_hashed > 0
             || next_entries.len() != prev_map.len()
             || prev_data.git_head != cur_head
+            || self.pending_marker().exists()
             || !self.paths.graph_csr_path.is_file()
             || !self.paths.trigram_idx_path.is_file()
             || !self.paths.bm25_idx_path.is_file()
@@ -455,10 +530,15 @@ impl Engine {
 
         let manifest_data = ManifestData {
             git_head: cur_head,
+            extractor: EXTRACTOR_ID.to_owned(),
             entries: next_entries,
         };
-        if need_rebuild || !self.paths.manifest_path.is_file() {
-            self.manifest.save_atomic(&manifest_data)?;
+        let manifest_dirty = need_rebuild || !self.paths.manifest_path.is_file();
+        if need_rebuild {
+            if let Some(dir) = self.paths.manifest_path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::write(self.pending_marker(), b"")?;
         }
 
         let indexed_non_binary: Vec<&(String, ManifestEntry)> = manifest_data
@@ -470,26 +550,29 @@ impl Engine {
 
         let (symbols_indexed, edges_indexed, trigrams_indexed) = if need_rebuild {
             let hashes: Vec<[u8; 32]> = indexed_non_binary.iter().map(|(_, e)| e.hash).collect();
-            let blobs = self.cas.load_blobs(&hashes)?;
+            let mut blobs = self.cas.load_blobs(&hashes)?;
+            self.repair_blobs(&indexed_non_binary, &mut blobs)?;
 
             let mut parsed_files: Vec<(String, ParsedFile)> =
                 Vec::with_capacity(indexed_non_binary.len());
-            let mut file_tris: Vec<(u32, Vec<u32>)> = Vec::with_capacity(indexed_non_binary.len());
+            let mut file_tris: Vec<(FileId, Vec<u32>)> =
+                Vec::with_capacity(indexed_non_binary.len());
 
-            for (idx, (rel_path, entry)) in indexed_non_binary.iter().enumerate() {
+            for (rel_path, entry) in indexed_non_binary.iter().map(|e| (&e.0, &e.1)) {
                 if let Some((pf, tris)) = blobs.get(&entry.hash) {
+                    let idx = parsed_files.len();
                     parsed_files.push((rel_path.clone(), pf.clone()));
-                    file_tris.push((u32::try_from(idx).unwrap_or(u32::MAX), tris.clone()));
+                    file_tris.push((FileId::from_index(idx), tris.clone()));
                 }
             }
 
             let graph = CodeGraph::build(&self.paths.repo_root, &parsed_files);
-            let tri_refs: Vec<(u32, &[u32])> = file_tris
+            let tri_refs: Vec<(FileId, &[u32])> = file_tris
                 .iter()
                 .map(|(fid, v)| (*fid, v.as_slice()))
                 .collect();
             let trigram_idx = TrigramIndex::build(&tri_refs);
-            let bm25_docs: Vec<(u32, &str, &str, &str)> = graph
+            let bm25_docs: Vec<(SymbolId, &str, &str, &str)> = graph
                 .symbols_iter()
                 .filter(|s| s.kind != SymbolKind::File)
                 .filter_map(|s| Some((s.id, graph.file_path(s.file_id)?, s.name, s.signature)))
@@ -527,6 +610,12 @@ impl Engine {
                 tri.trigram_count(),
             )
         };
+
+        // Saved after the indexes, so an interrupted sync is redone rather than trusted.
+        if manifest_dirty {
+            self.manifest.save_atomic(&manifest_data)?;
+        }
+        let _ = fs::remove_file(self.pending_marker());
 
         if let Ok(mut guard) = self.last_verified.write() {
             *guard = Some((Instant::now(), manifest_data.git_head));
@@ -645,6 +734,7 @@ impl Engine {
         let graph = self.load_graph()?;
         let q_lower = query.to_ascii_lowercase();
         let q_bytes = q_lower.as_bytes();
+        let mut text_incomplete = false;
         let mut hits: Vec<FindHit> = Vec::new();
         let mut seen: HashSet<(String, u32)> = HashSet::new();
         let push_sym = |seen: &mut HashSet<(String, u32)>,
@@ -751,20 +841,24 @@ impl Engine {
         // 3. Trigram-accelerated full-text search across ALL non-binary files (including MD/JSON/TOML/YML)
         if matches!(kind, FindKind::All | FindKind::Text) && !q_bytes.is_empty() {
             let trigram_idx = self.load_trigrams()?;
-            let candidates: Vec<u32> = match trigram_idx.query_candidates(query) {
+            let candidates: Vec<FileId> = match trigram_idx.query_candidates(query) {
                 Some(cands) => cands,
-                None => (0..u32::try_from(graph.file_count()).unwrap_or(0)).collect(),
+                None => graph.files_iter().map(|(id, _)| id).collect(),
             };
             let paths: Vec<_> = candidates
                 .into_iter()
                 .filter_map(|fid| graph.file_path(fid))
                 .filter(|path| path_prefix.is_none_or(|pref| path.starts_with(pref)))
-                .take(MAX_TEXT_CANDIDATE_FILES)
                 .collect();
+            let unscanned = paths.len().saturating_sub(MAX_TEXT_CANDIDATE_FILES);
+            let paths: Vec<_> = paths.into_iter().take(MAX_TEXT_CANDIDATE_FILES).collect();
             let readable = walker::readable_paths(&self.paths.repo_root, paths.iter().copied())?;
             let mut text_hits_added = 0usize;
+            let mut bytes_scanned = 0usize;
+            text_incomplete = unscanned > 0;
             for path in paths {
-                if text_hits_added >= 80 {
+                if text_hits_added >= 80 || bytes_scanned >= MAX_TEXT_SCAN_BYTES {
+                    text_incomplete = true;
                     break;
                 }
                 if !readable.contains(path) {
@@ -778,6 +872,7 @@ impl Engine {
                 ) else {
                     continue;
                 };
+                bytes_scanned += content.len();
                 for (idx, line) in content.lines().enumerate() {
                     if contains_ascii_ignore_case(line.as_bytes(), q_bytes) {
                         let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
@@ -849,17 +944,71 @@ impl Engine {
                 .then_with(|| a.path.cmp(&b.path))
                 .then_with(|| a.line.cmp(&b.line))
         });
+        if text_incomplete {
+            hits.push(FindHit {
+                score: 0.0,
+                kind: FIND_TRUNCATED_KIND.to_owned(),
+                path: String::new(),
+                line: 0,
+                label: "text scan stopped early; narrow with a path prefix".to_owned(),
+            });
+        }
 
         Ok(hits)
+    }
+
+    /// For each needle, the alphabetically first indexed file containing it. Reads every
+    /// candidate file once however many needles there are.
+    pub(crate) fn first_text_matches(
+        &self,
+        needles: &[String],
+    ) -> Result<HashMap<String, String>, FcgError> {
+        let graph = self.load_graph()?;
+        let trigrams = self.load_trigrams()?;
+        let every_file: Vec<FileId> = graph.files_iter().map(|(id, _)| id).collect();
+        let mut by_path: std::collections::BTreeMap<&str, Vec<&String>> = Default::default();
+        for needle in needles {
+            let candidates = trigrams.query_candidates(needle);
+            for &fid in candidates.as_deref().unwrap_or(&every_file) {
+                if let Some(path) = graph.file_path(fid) {
+                    by_path.entry(path).or_default().push(needle);
+                }
+            }
+        }
+        let readable = walker::readable_paths(&self.paths.repo_root, by_path.keys().copied())?;
+        let mut found: HashMap<String, String> = HashMap::new();
+        for (path, wanted) in by_path {
+            if !readable.contains(path) || wanted.iter().all(|n| found.contains_key(*n)) {
+                continue;
+            }
+            let Some(content) = read_confined_text(
+                &readable,
+                &self.paths.repo_root,
+                path,
+                self.config.index.max_file_size_bytes,
+            ) else {
+                continue;
+            };
+            for needle in wanted {
+                if !found.contains_key(needle)
+                    && contains_ascii_ignore_case(content.as_bytes(), needle.as_bytes())
+                {
+                    found.insert(needle.clone(), path.to_owned());
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn format_find(&self, query: &str, hits: &[FindHit], max_tokens: usize) -> String {
         let header = format!(
             "# fcg_find query={query} total={}\n# fmt: score | kind | path:line | match",
-            hits.len()
+            hits.iter()
+                .filter(|h| h.kind != FIND_TRUNCATED_KIND)
+                .count()
         );
         let mut w = BudgetedWriter::new(&header, max_tokens);
-        for h in hits {
+        for h in hits.iter().filter(|h| h.kind != FIND_TRUNCATED_KIND) {
             let row = format!(
                 "{:.2} | {} | {}:{} | {}",
                 h.score, h.kind, h.path, h.line, h.label
@@ -868,7 +1017,10 @@ impl Engine {
                 break;
             }
         }
-        let extra = (w.omitted() > 0).then_some("narrow with pathPrefix or kind=symbol|file|text");
+        let truncated = hits.iter().find(|h| h.kind == FIND_TRUNCATED_KIND);
+        let extra = truncated.map(|h| h.label.as_str()).or_else(|| {
+            (w.omitted() > 0).then_some("narrow with pathPrefix or kind=symbol|file|text")
+        });
         w.finish(extra)
     }
 
@@ -936,12 +1088,13 @@ impl Engine {
         include_tests: bool,
     ) -> Result<(Vec<ImpactHit>, usize), FcgError> {
         let graph = self.load_graph()?;
-        let mut seeds: Vec<u32> = Vec::new();
+        let mut seeds: Vec<SymbolId> = Vec::new();
 
         if let Some(git_ref) = target.strip_prefix("git:") {
             let changed_files = git_changed_files(&self.paths.repo_root, git_ref)?;
+            let orphaned = self.dependents_of_deleted(&graph, &changed_files)?;
             for (fid, path) in graph.files_iter() {
-                if changed_files.contains(path) {
+                if changed_files.contains(path) || orphaned.contains(path) {
                     seeds.extend(file_seeds(&graph, fid, include_tests));
                 }
             }
@@ -968,7 +1121,7 @@ impl Engine {
         max_nodes: usize,
     ) -> Result<GraphExport, FcgError> {
         let graph = self.load_graph()?;
-        let seeds: Vec<u32> = target
+        let seeds: Vec<SymbolId> = target
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|t| resolve_graph_seeds(&graph, t))
@@ -1105,13 +1258,32 @@ impl Engine {
             ));
         }
 
-        let mut changed_fids: Vec<u32> = Vec::new();
+        let orphaned = self.dependents_of_deleted(&graph, &changed_paths)?;
+        let mut changed_fids: Vec<FileId> = Vec::new();
+        let mut reported: Vec<String> = Vec::new();
         for (fid, path) in graph.files_iter() {
-            if changed_paths.contains(path) {
+            let changed = changed_paths.contains(path);
+            if changed || orphaned.contains(path) {
                 changed_fids.push(fid);
+            }
+            if changed {
+                reported.push(path.to_owned());
             }
         }
         let mut result = graph.affected_tests(&changed_fids, max_hops);
+        for test in &mut result.direct {
+            if orphaned.contains(&test.file_path) && !changed_paths.contains(&test.file_path) {
+                test.edge_kind = "IMPORTS_DELETED".to_owned();
+            }
+        }
+        reported.extend(
+            changed_paths
+                .iter()
+                .filter(|p| !self.paths.repo_root.join(p).exists())
+                .cloned(),
+        );
+        reported.sort();
+        result.changed_files = reported;
         if !input_reasons.is_empty() {
             result.input_truncated = true;
             result.truncated = true;
@@ -1242,7 +1414,10 @@ impl Engine {
             if resolved.len() >= MAX_SLICE_SPANS {
                 break;
             }
-            if let Some((rel_path, range_str)) = raw_span.rsplit_once(':') {
+            let line_range = raw_span.rsplit_once(':').filter(|(_, r)| {
+                !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            });
+            if let Some((rel_path, range_str)) = line_range {
                 let (start_req, end_req) = match range_str.split_once('-') {
                     Some((s, e)) => {
                         let (Ok(sv), Ok(ev)) = (s.parse::<u32>(), e.parse::<u32>()) else {
@@ -1416,8 +1591,8 @@ impl Engine {
             });
         }
 
-        let mut cand_scores: HashMap<u32, f32> = HashMap::new();
-        let mut record_sym = |sym_id: u32, score: f32| {
+        let mut cand_scores: HashMap<SymbolId, f32> = HashMap::new();
+        let mut record_sym = |sym_id: SymbolId, score: f32| {
             cand_scores
                 .entry(sym_id)
                 .and_modify(|s| {
@@ -1496,7 +1671,7 @@ impl Engine {
         // Filter by path_prefix, boost exported symbols, prefer code definitions over incidental
         // doc headings/data keys when BM25 scores are close (unless the query explicitly targets
         // config/manifest files), and downrank tests when !include_tests.
-        let mut scored: Vec<(u32, f32)> = cand_scores
+        let mut scored: Vec<(SymbolId, f32)> = cand_scores
             .into_iter()
             .filter_map(|(sym_id, mut score)| {
                 let sym = graph.symbol(sym_id)?;
@@ -1531,7 +1706,7 @@ impl Engine {
         scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         let mut entries: Vec<ExploreEntry> = Vec::new();
-        let mut seed_candidates: Vec<(u32, f32)> = Vec::new();
+        let mut seed_candidates: Vec<(SymbolId, f32)> = Vec::new();
         let mut slice_candidates: Vec<(String, f32)> = Vec::new();
         let mut seen_loc: HashSet<(String, u32)> = HashSet::new();
 
@@ -1564,7 +1739,7 @@ impl Engine {
         // Focus graph expansion and source slicing on high-confidence hits when an exact/near-exact
         // symbol match exists so weak BM25 fallbacks don't drown out true callers or waste tokens.
         let top_score = entries.first().map_or(0.0, |e| e.score);
-        let seed_ids: Vec<u32> = if top_score >= 0.85 {
+        let seed_ids: Vec<SymbolId> = if top_score >= 0.85 {
             seed_candidates
                 .iter()
                 .filter(|(_, s)| *s >= 0.85)
@@ -1751,7 +1926,52 @@ impl Engine {
         limit: usize,
     ) -> Result<crate::health::DeadCodeResult, FcgError> {
         let graph = self.load_graph()?;
-        crate::health::find_dead_symbols(&graph, ignore_patterns, exported_only, limit)
+        let mut result =
+            crate::health::find_dead_symbols(&graph, ignore_patterns, exported_only, usize::MAX)?;
+        self.drop_mentioned(&graph, &mut result.symbols);
+        result.total_dead = result.symbols.len();
+        result.truncated = result.total_dead > limit.max(1);
+        result.symbols.truncate(limit.max(1));
+        Ok(result)
+    }
+
+    /// The graph has no edge for a value reference (a constant read, a callback passed by name),
+    /// so anything named outside its own definition is not reported as dead.
+    fn drop_mentioned(&self, graph: &CodeGraph, symbols: &mut Vec<crate::health::DeadSymbol>) {
+        let mut mentions: HashMap<&str, Vec<(&str, u32)>> = symbols
+            .iter()
+            .map(|s| (s.name.as_str(), Vec::new()))
+            .collect();
+        for (_, path) in graph.files_iter() {
+            if matches!(Lang::from_rel_path(path), Lang::Markdown | Lang::Text) {
+                continue;
+            }
+            let Some(bytes) = read_bounded_bytes(
+                &self.paths.repo_root.join(path),
+                self.config.index.max_file_size_bytes,
+            ) else {
+                continue;
+            };
+            for (line, text) in (1u32..).zip(String::from_utf8_lossy(&bytes).lines()) {
+                for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+                    if let Some(seen) = mentions.get_mut(word) {
+                        seen.push((path, line));
+                    }
+                }
+            }
+        }
+        let keep: Vec<bool> = symbols
+            .iter()
+            .map(|s| {
+                mentions.get(s.name.as_str()).is_none_or(|seen| {
+                    seen.iter().all(|&(path, line)| {
+                        path == s.path && (s.line_start..=s.line_end).contains(&line)
+                    })
+                })
+            })
+            .collect();
+        let mut keep = keep.into_iter();
+        symbols.retain(|_| keep.next().unwrap_or(true));
     }
 
     /// Detects file-level circular import dependencies.
@@ -1777,13 +1997,45 @@ impl Engine {
             .strip_prefix("git:")
             .unwrap_or(git_ref_or_prefixed);
         let changed_files = git_changed_files(&self.paths.repo_root, git_ref)?;
+        let orphaned = self.dependents_of_deleted(&graph, &changed_files)?;
         crate::review::build_review_briefing(
             &graph,
             git_ref,
             &changed_files,
+            &orphaned,
             &self.config.boundaries,
             hops,
         )
+    }
+
+    /// Indexed files that import something in `changed` which no longer exists.
+    fn dependents_of_deleted(
+        &self,
+        graph: &CodeGraph,
+        changed: &HashSet<String>,
+    ) -> Result<HashSet<String>, FcgError> {
+        let indexed: HashSet<&str> = graph.files_iter().map(|(_, p)| p).collect();
+        let deleted: Vec<String> = changed
+            .iter()
+            .filter(|p| !indexed.contains(p.as_str()) && !self.paths.repo_root.join(p).exists())
+            .cloned()
+            .collect();
+        if deleted.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let entries = self.manifest.load()?.entries;
+        let hashes: Vec<[u8; 32]> = entries.iter().map(|(_, e)| e.hash).collect();
+        let mut blobs = self.cas.load_blobs(&hashes)?;
+        let parsed: Vec<(String, ParsedFile)> = entries
+            .into_iter()
+            .filter(|(_, e)| (e.flags & FLAG_BINARY) == 0)
+            .filter_map(|(path, e)| Some((path, blobs.remove(&e.hash)?.0)))
+            .collect();
+        Ok(graph::importers_of_missing(
+            &self.paths.repo_root,
+            &parsed,
+            &deleted,
+        ))
     }
 
     pub fn status(&self) -> Result<IndexStatus, FcgError> {
@@ -1825,6 +2077,7 @@ impl Engine {
             &self.paths.graph_csr_path,
             &self.paths.trigram_idx_path,
             &self.paths.bm25_idx_path,
+            &self.pending_marker(),
         ] {
             if path.is_file() && fs::remove_file(path).is_ok() {
                 removed_files += 1;
@@ -1832,7 +2085,7 @@ impl Engine {
         }
         let mut removed_cas = false;
         if include_cas && self.paths.cas_dir.is_dir() {
-            fs::remove_dir_all(&self.paths.cas_dir)?;
+            CasStore::purge(&self.paths.cas_dir)?;
             removed_cas = true;
         }
         if let Ok(mut guard) = self.cache.write() {
@@ -2045,7 +2298,7 @@ fn is_safe_git_ref(git_ref: &str) -> bool {
     is_safe_git_ref_atom(git_ref)
 }
 
-fn file_seeds(graph: &CodeGraph, fid: u32, include_tests: bool) -> Vec<u32> {
+fn file_seeds(graph: &CodeGraph, fid: FileId, include_tests: bool) -> Vec<SymbolId> {
     let mut ids = graph.file_symbol_ids(fid);
     if !include_tests {
         ids.retain(|&id| {
@@ -2057,11 +2310,15 @@ fn file_seeds(graph: &CodeGraph, fid: u32, include_tests: bool) -> Vec<u32> {
     ids
 }
 
-fn resolve_graph_seeds(graph: &CodeGraph, target: &str) -> Vec<u32> {
+fn resolve_graph_seeds(graph: &CodeGraph, target: &str) -> Vec<SymbolId> {
     resolve_graph_seeds_filtered(graph, target, true)
 }
 
-fn resolve_graph_seeds_filtered(graph: &CodeGraph, target: &str, include_tests: bool) -> Vec<u32> {
+fn resolve_graph_seeds_filtered(
+    graph: &CodeGraph,
+    target: &str,
+    include_tests: bool,
+) -> Vec<SymbolId> {
     if target.is_empty() {
         return Vec::new();
     }
@@ -2083,7 +2340,7 @@ fn resolve_seed_symbols(
     path_filter: Option<&str>,
     sym_name: &str,
     include_tests: bool,
-) -> Vec<u32> {
+) -> Vec<SymbolId> {
     let direct = collect_seed_candidates(graph, path_filter, None, sym_name, include_tests);
     if !direct.is_empty() {
         return direct;
@@ -2111,7 +2368,7 @@ fn collect_seed_candidates(
     parent_filter: Option<&str>,
     sym_name: &str,
     include_tests: bool,
-) -> Vec<u32> {
+) -> Vec<SymbolId> {
     let mut matches: Vec<SymbolView<'_>> = graph
         .lookup_symbols_by_name_ci(sym_name)
         .into_iter()
@@ -2146,7 +2403,7 @@ fn collect_seed_candidates(
     let pool = if !exact.is_empty() { exact } else { matches };
 
     if path_filter.is_none() && parent_filter.is_none() && pool.len() > 1 {
-        let exported: Vec<u32> = pool
+        let exported: Vec<SymbolId> = pool
             .iter()
             .filter(|s| (s.flags & SYM_FLAG_EXPORTED) != 0)
             .map(|s| s.id)
@@ -2165,7 +2422,18 @@ fn resolve_slice_symbols<'a>(
     sym_name: &str,
     limit: usize,
 ) -> Vec<SymbolView<'a>> {
-    let candidates = graph.lookup_symbols_by_name_ci(sym_name);
+    let mut candidates = graph.lookup_symbols_by_name_ci(sym_name);
+    let mut sym_name = sym_name;
+    if candidates.is_empty() {
+        if let Some((parent, member)) = sym_name
+            .rsplit_once("::")
+            .or_else(|| sym_name.rsplit_once('.'))
+        {
+            candidates = graph.lookup_symbols_by_name_ci(member);
+            candidates.retain(|s| s.parent == Some(parent));
+            sym_name = member;
+        }
+    }
     let mut exact: Vec<SymbolView<'a>> = Vec::new();
     let mut ci: Vec<SymbolView<'a>> = Vec::new();
 
@@ -2198,6 +2466,22 @@ fn resolve_slice_symbols<'a>(
     matches
 }
 
+/// Runs `job` where the recursive extractors have room: walking a tree of the maximum depth
+/// outgrows rayon's default 2 MiB worker stacks.
+fn on_parse_threads<T: Send>(job: impl FnOnce() -> T + Send) -> T {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .stack_size(PARSE_STACK_BYTES)
+            .build()
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(job),
+        None => job(),
+    }
+}
+
 fn git_changed_files(repo_root: &Path, git_ref: &str) -> Result<HashSet<String>, FcgError> {
     if !is_safe_git_ref(git_ref) {
         return Err(FcgError::InvalidInput(format!(
@@ -2206,7 +2490,15 @@ fn git_changed_files(repo_root: &Path, git_ref: &str) -> Result<HashSet<String>,
     }
     let output = Command::new("git")
         .current_dir(repo_root)
-        .args(["diff", "--name-only", "-z", git_ref, "--"])
+        .args([
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--relative",
+            git_ref,
+            "--",
+        ])
         .output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -2219,8 +2511,18 @@ fn git_changed_files(repo_root: &Path, git_ref: &str) -> Result<HashSet<String>,
             "git diff failed for ref `{git_ref}`: {detail}"
         )));
     }
-    Ok(output
-        .stdout
+    let mut stdout = output.stdout;
+    // A diff against the working tree never lists new files that are not staged yet.
+    if !git_ref.contains("..") {
+        let untracked = Command::new("git")
+            .current_dir(repo_root)
+            .args(["ls-files", "--others", "--exclude-standard", "-z"])
+            .output()?;
+        if untracked.status.success() {
+            stdout.extend(untracked.stdout);
+        }
+    }
+    Ok(stdout
         .split(|&b| b == 0)
         .filter(|raw| !raw.is_empty())
         .map(|raw| String::from_utf8_lossy(raw).replace('\\', "/"))
