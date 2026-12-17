@@ -13,7 +13,7 @@ use fcg_core::budget::{
 };
 use fcg_core::graph::ImpactDirection;
 use fcg_core::{Engine, ExploreResult, FcgError, FindKind, SliceEntry};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde::Serialize;
 use serde_json::{json, Value};
 
