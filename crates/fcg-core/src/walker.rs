@@ -260,11 +260,11 @@ fn walk_builder(repo_root: &Path, cfg: &FcgConfig, force_include_only: bool) -> 
 }
 
 // Reapply current ignore rules only along paths needed for a live source read.
-pub(crate) fn readable_paths<'a>(
+pub(crate) fn readable_paths_with_config<'a>(
     root: &Path,
+    cfg: &FcgConfig,
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<HashSet<String>, FcgError> {
-    let cfg = FcgConfig::load(root)?;
     let mut scope = HashSet::new();
     for path in paths.filter(|p| crate::is_safe_rel_path(p)) {
         scope.extend(Path::new(path).ancestors().map(|p| root.join(p)));
@@ -282,14 +282,14 @@ pub(crate) fn readable_paths<'a>(
     }
     let scope = std::sync::Arc::new(scope);
     let rules = cfg.compile_rules()?;
-    let (patterns, negations) = load_fcgignore_negations(root, &cfg);
+    let (patterns, negations) = load_fcgignore_negations(root, cfg);
     let force_glob = effective_force_glob(&rules, &patterns, negations);
     for force in [false, true] {
         if force && patterns.is_empty() {
             break;
         }
         let wanted = scope.clone();
-        let mut builder = walk_builder(root, &cfg, force);
+        let mut builder = walk_builder(root, cfg, force);
         let owned_root = root.to_path_buf();
         builder.filter_entry(move |entry| {
             wanted.contains(entry.path()) && should_descend_entry(entry, &owned_root)
@@ -302,7 +302,7 @@ pub(crate) fn readable_paths<'a>(
                 root,
                 entry.path(),
                 entry.metadata().ok(),
-                &cfg,
+                cfg,
                 &rules,
                 &force_glob,
                 force,

@@ -4,6 +4,18 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+### Added
+- **Diff-hunk slicing (`fcg diff` / `fcg_slice spans=["diff:<path>"]`)**: return only changed unified diff hunks annotated with enclosing symbols (`@@ path:start..end [in symbol] @@`) for working-tree or ref diffs, with zero new MCP tools.
+
+### Performance & Token Efficiency
+- **File-grouped compact output**: `fcg outline`, `fcg refs`, and `fcg find --compact` group hits under `## <path>` headers instead of repeating long repo-relative file paths on every row; MCP `fcg_find` now defaults to `compact: true`.
+- **Interval-aware MCP session deduplication**: `fcg_slice` and `fcg_explore` track per-file line hashes so strict subset slices are fully deduplicated and partially overlapping slices collapse unchanged runs into a single marker.
+- **Slice indent dedent & blank-line collapse**: `dedent_and_collapse_slice` strips common leading indentation across numbered slice lines and collapses consecutive blank lines while preserving exact line numbers.
+- **Zero-allocation O(log N) path lookup**: `CodeGraph::file_id_by_path` replaces O(F) `HashMap` rebuilds across `slice`, `refs`, `conflicts`, and `diff`.
+- **Rayon parallel candidate scanning**: full-text search (`Engine::find`) and reference scanning (`fcg refs`) now scan candidate files in parallel with shared atomic byte/hit caps.
+- **Zero per-query config reloads**: `walker::readable_paths_with_config` reuses `Engine`'s loaded `FcgConfig` instead of re-reading `.fcg.toml` on every query.
+- **Dirty-file fast-path in `fcg mcp`**: when 1..=4 edited files are pending from the watcher with newer mtimes than `manifest.bin`, MCP queries trigger an immediate lightweight sync instead of waiting for the watcher debounce.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

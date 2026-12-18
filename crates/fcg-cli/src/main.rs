@@ -165,6 +165,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show changed git diff hunks annotated with enclosing symbols instead of full files.
+    Diff {
+        /// Optional repo-relative file paths to restrict the diff to.
+        paths: Vec<String>,
+        /// Optional git ref or range (e.g. `HEAD`, `HEAD~1`, `main..HEAD`). Defaults to working tree diff.
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Number of unified diff context lines around each hunk.
+        #[arg(long, default_value_t = 2)]
+        context: u32,
+        #[arg(long, default_value_t = 1600)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Print compact file skeletons (signatures + line spans, no bodies).
     Outline {
         paths: Vec<String>,
@@ -596,6 +613,22 @@ fn run_cli() -> ExitCode {
             max_tokens,
             json,
         } => run_conflicts(&path, cli.no_sync, &paths, context, max_tokens, json),
+        Command::Diff {
+            paths,
+            git_ref,
+            path,
+            context,
+            max_tokens,
+            json,
+        } => run_diff(
+            &path,
+            cli.no_sync,
+            git_ref.as_deref(),
+            &paths,
+            context,
+            max_tokens,
+            json,
+        ),
         Command::Outline {
             paths,
             repo,
@@ -1045,6 +1078,31 @@ fn run_conflicts(
         print!(
             "{}",
             fcg_core::conflicts::format_conflicts(&report, max_tokens)
+        );
+    }
+    Ok(())
+}
+
+fn run_diff(
+    path: &Path,
+    no_sync: bool,
+    git_ref: Option<&str>,
+    paths: &[String],
+    context_lines: u32,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let report = engine.diff_hunks(git_ref, paths, context_lines)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        print!(
+            "{}",
+            fcg_core::diff_slice::format_diff_hunks(&report, max_tokens)
         );
     }
     Ok(())

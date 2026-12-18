@@ -318,6 +318,7 @@ fcg explore <QUERY> --path [PATH]                # Single-call exploration: entr
 fcg find <QUERY> --path [PATH] [--limit N] [--exact] [--compact] # Hybrid symbol + filename + trigram/BM25 search
 fcg refs <TARGET> --path [PATH] [--access all|write|read|decl]   # Syntax-aware field/property read, write & decl sites
 fcg conflicts [PATHS...] --path [PATH] [--context 2]             # Extract merge conflict hunks (ours/base/theirs) with line spans
+fcg diff [PATHS...] [--ref GIT_REF] [--context 2]                # Show changed git diff hunks annotated with enclosing symbols
 fcg outline <FILE...> --repo [PATH]              # Compact signatures + line ranges (no bodies)
 fcg impact <TARGET> --path [PATH] [--bundle]     # Ranked callers/callees (+ optional definition body) for symbol, file, or git:HEAD
 fcg trace <FROM> <TO> --path [PATH]              # Shortest and alternative cross-file/cross-bridge execution paths

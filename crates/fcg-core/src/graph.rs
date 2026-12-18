@@ -775,6 +775,32 @@ impl CodeGraph {
         self.pool_str(path_off, path_len)
     }
 
+    /// Zero-allocation O(log N) lookup of a `FileId` by its repo-relative path.
+    pub fn file_id_by_path(&self, target: &str) -> Option<FileId> {
+        let mut lo = 0u32;
+        let mut hi = self.layout.num_files;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(p) = self.file_path(FileId(mid)) else {
+                break;
+            };
+            match p.cmp(target) {
+                std::cmp::Ordering::Equal => return Some(FileId(mid)),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        // Defensive fallback for small synthetic test graphs built with unsorted paths.
+        if self.layout.num_files <= 64 {
+            for id in 0..self.layout.num_files {
+                if self.file_path(FileId(id)) == Some(target) {
+                    return Some(FileId(id));
+                }
+            }
+        }
+        None
+    }
+
     pub fn file_root_sym(&self, file_id: FileId) -> Option<SymbolId> {
         if file_id.0 >= self.layout.num_files {
             return None;

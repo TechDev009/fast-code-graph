@@ -26,13 +26,16 @@ const MIN_MCP_TOKENS: usize = 64;
 const MAX_MCP_TOKENS: usize = 32_000;
 const MAX_BANNER_PENDING_FILES: usize = 8;
 const MAX_TRACKED_PENDING_FILES: usize = 2_048;
-const MAX_SLICE_SESSION_CACHE: usize = 4_096;
+const MAX_SLICE_SESSION_CACHE: usize = 65_536;
 const MCP_WORKER_THREAD_CAP: usize = 4;
 const WATCHER_STANDBY_POLL: Duration = Duration::from_secs(1);
 const WATCHER_PENDING_FILE: &str = "watcher.pending";
 const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
+const FAST_SYNC_MAX_PENDING: usize = 4;
 
-type SliceSessionCache = HashMap<(String, u32, u32), (u64, usize)>;
+/// Per-file cache of already-shown line numbers -> FNV-1a hash of the raw line text.
+/// Enables exact, strict-subset, and partial-overlap session deduplication.
+type SliceSessionCache = HashMap<String, HashMap<u32, u64>>;
 
 #[derive(Debug, Default, Clone, Serialize)]
 struct FreshnessSnapshot {
@@ -699,6 +702,37 @@ fn handle_request(
     })
 }
 
+/// When 1..=FAST_SYNC_MAX_PENDING files are pending from the watcher and at least one
+/// actually exists on disk with an mtime newer than `manifest.bin`, trigger an immediate
+/// lightweight sync so post-edit MCP queries return fresh results without waiting for debounce.
+fn maybe_fast_sync(engine: &Engine, freshness: &FreshnessState) {
+    let snap = freshness.snapshot();
+    if snap.initial_indexing
+        || snap.syncing
+        || !(1..=FAST_SYNC_MAX_PENDING).contains(&snap.pending_count)
+    {
+        return;
+    }
+    let Ok(manifest_mtime) = fs::metadata(&engine.paths().manifest_path).and_then(|m| m.modified())
+    else {
+        return;
+    };
+    let root = &engine.paths().repo_root;
+    let any_newer = snap.pending_files.iter().any(|rel| {
+        fs::metadata(root.join(rel))
+            .and_then(|m| m.modified())
+            .is_ok_and(|mt| mt > manifest_mtime)
+    });
+    if !any_newer {
+        return;
+    }
+    let seq = freshness.mark_sync_started();
+    match engine.sync() {
+        Ok(stats) => freshness.mark_sync_succeeded(seq, stats.elapsed_ms),
+        Err(err) => freshness.mark_sync_failed(err.to_string()),
+    }
+}
+
 fn handle_tool_call(
     engine: &Engine,
     freshness: &FreshnessState,
@@ -713,6 +747,9 @@ fn handle_tool_call(
     let args = params.get("arguments").unwrap_or(&Value::Null);
     let as_json = args.get("json").and_then(Value::as_bool).unwrap_or(false);
     let mcp_cfg = &engine.config().mcp;
+    if name != "fcg_status" {
+        maybe_fast_sync(engine, freshness);
+    }
     let fresh_snap = freshness.snapshot();
     let banner = if !as_json && name != "fcg_status" {
         freshness.banner()
@@ -810,10 +847,7 @@ fn handle_tool_call(
                 .and_then(|v| usize::try_from(v).ok())
                 .map(|v| v.clamp(1, 500));
             let exact = args.get("exact").and_then(Value::as_bool).unwrap_or(false);
-            let compact = args
-                .get("compact")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_find_tokens);
             if kind_str == "refs" {
                 let report = engine
@@ -1033,22 +1067,61 @@ fn handle_tool_call(
                 let report = engine
                     .conflicts(&conflict_paths, context_lines)
                     .map_err(|e| (-32000, format!("conflicts error: {e}")))?;
-                if as_json {
-                    let payload = json!({
+                format_report_response(
+                    as_json,
+                    json!({
                         "total_files": report.total_files,
                         "total_hunks": report.total_hunks,
                         "files": report.files,
                         "freshness": fresh_snap,
-                    });
-                    let s = serde_json::to_string_pretty(&payload).unwrap_or_default();
-                    (fcg_core::budget::enforce_token_budget(&s, max_tokens), None)
-                } else {
-                    let body_budget = max_tokens.saturating_sub(banner_tokens);
-                    (
-                        fcg_core::conflicts::format_conflicts(&report, body_budget),
-                        Some(max_tokens),
-                    )
+                    }),
+                    max_tokens,
+                    banner_tokens,
+                    |b| fcg_core::conflicts::format_conflicts(&report, b),
+                )
+            } else if !spans.is_empty()
+                && spans.iter().all(|s| s == "diff" || s.starts_with("diff:"))
+            {
+                let mut git_ref: Option<String> = None;
+                let mut diff_paths: Vec<String> = Vec::new();
+                for s in &spans {
+                    if let Some(rest) = s.strip_prefix("diff:") {
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        if let Some((r, p)) = rest.split_once(':') {
+                            if !r.is_empty() {
+                                git_ref = Some(r.to_owned());
+                            }
+                            if !p.is_empty() {
+                                diff_paths.push(p.to_owned());
+                            }
+                        } else if rest.contains('/')
+                            || (rest.contains('.') && !rest.contains(".."))
+                            || engine.paths().repo_root.join(rest).exists()
+                        {
+                            diff_paths.push(rest.to_owned());
+                        } else {
+                            git_ref = Some(rest.to_owned());
+                        }
+                    }
                 }
+                let report = engine
+                    .diff_hunks(git_ref.as_deref(), &diff_paths, context_lines)
+                    .map_err(|e| (-32000, format!("diff error: {e}")))?;
+                format_report_response(
+                    as_json,
+                    json!({
+                        "git_ref": report.git_ref,
+                        "total_files": report.total_files,
+                        "total_hunks": report.total_hunks,
+                        "files": report.files,
+                        "freshness": fresh_snap,
+                    }),
+                    max_tokens,
+                    banner_tokens,
+                    |b| fcg_core::diff_slice::format_diff_hunks(&report, b),
+                )
             } else {
                 let slices = engine
                     .slice(&spans, context_lines)
@@ -1083,6 +1156,22 @@ fn handle_tool_call(
     Ok(json!({
         "content": [{ "type": "text", "text": text }]
     }))
+}
+
+fn format_report_response(
+    as_json: bool,
+    json_payload: Value,
+    max_tokens: usize,
+    banner_tokens: usize,
+    format_text: impl FnOnce(usize) -> String,
+) -> (String, Option<usize>) {
+    if as_json {
+        let s = serde_json::to_string_pretty(&json_payload).unwrap_or_default();
+        (fcg_core::budget::enforce_token_budget(&s, max_tokens), None)
+    } else {
+        let body_budget = max_tokens.saturating_sub(banner_tokens);
+        (format_text(body_budget), Some(max_tokens))
+    }
 }
 
 fn read_only_annotations() -> Value {
@@ -1134,7 +1223,7 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
                     "pathPrefix": { "type": "string", "description": "Optional repo-relative directory prefix filter." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
                     "exact": { "type": "boolean", "default": false },
-                    "compact": { "type": "boolean", "default": false },
+                    "compact": { "type": "boolean", "default": true },
                     "maxTokens": { "type": "integer", "default": mcp.default_find_tokens },
                     "json": { "type": "boolean", "default": false }
                 },
@@ -1176,7 +1265,7 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
         },
         {
             "name": "fcg_slice",
-            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, or bare SymbolName) for 1-8 locations instead of full files.",
+            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, bare SymbolName, conflicts:<path>, or diff[:<ref>]:<path>) for 1-8 locations instead of full files.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
@@ -1203,6 +1292,86 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
     ])
 }
 
+fn parse_numbered_slice_lines(content: &str, fallback_start: u32) -> Vec<(u32, u64, &str)> {
+    content
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            let line_no = line
+                .find("| ")
+                .and_then(|pos| line[..pos].trim().parse::<u32>().ok())
+                .unwrap_or_else(|| fallback_start.saturating_add(u32::try_from(i).unwrap_or(0)));
+            (line_no, fnv1a_64_bytes(line.as_bytes()), line)
+        })
+        .collect()
+}
+
+fn cache_slice_lines(seen_slices: &mut SliceSessionCache, path: &str, lines: &[(u32, u64, &str)]) {
+    let total_cached: usize = seen_slices.values().map(HashMap::len).sum();
+    if total_cached.saturating_add(lines.len()) > MAX_SLICE_SESSION_CACHE {
+        seen_slices.clear();
+    }
+    let entry = seen_slices.entry(path.to_owned()).or_default();
+    for &(line_no, hash, _) in lines {
+        entry.insert(line_no, hash);
+    }
+}
+
+fn build_delta_slice_body(
+    parsed: &[(u32, u64, &str)],
+    file_cache: Option<&HashMap<u32, u64>>,
+) -> (String, bool) {
+    let Some(cache) = file_cache else {
+        let raw: String = parsed.iter().map(|(_, _, l)| format!("{l}\n")).collect();
+        return (fcg_core::dedent_and_collapse_slice(&raw), false);
+    };
+    let flags: Vec<bool> = parsed
+        .iter()
+        .map(|&(ln, h, _)| cache.get(&ln) == Some(&h))
+        .collect();
+    if !flags.is_empty() && flags.iter().all(|&c| c) {
+        return (String::new(), true);
+    }
+    if flags.iter().all(|&c| !c) {
+        let raw: String = parsed.iter().map(|(_, _, l)| format!("{l}\n")).collect();
+        return (fcg_core::dedent_and_collapse_slice(&raw), false);
+    }
+    // Partial overlap: collapse contiguous cached runs of >= 3 lines into a marker.
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < parsed.len() {
+        if flags[i] {
+            let run_start = i;
+            while i < parsed.len() && flags[i] {
+                i += 1;
+            }
+            if i - run_start >= 3 {
+                let first_ln = parsed[run_start].0;
+                let last_ln = parsed[i - 1].0;
+                out.push_str(&format!(
+                    "// ... lines {first_ln}-{last_ln} unchanged (already shown) ...\n"
+                ));
+            } else {
+                for &(_, _, line) in &parsed[run_start..i] {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        } else {
+            let run_start = i;
+            while i < parsed.len() && !flags[i] {
+                i += 1;
+            }
+            let chunk: String = parsed[run_start..i]
+                .iter()
+                .map(|(_, _, l)| format!("{l}\n"))
+                .collect();
+            out.push_str(&fcg_core::dedent_and_collapse_slice(&chunk));
+        }
+    }
+    (out, false)
+}
+
 fn format_slice_deduped(
     slices: &[SliceEntry],
     max_tokens: usize,
@@ -1213,17 +1382,16 @@ fn format_slice_deduped(
     let mut omitted = 0usize;
     for (idx, s) in slices.iter().enumerate() {
         let has_more = idx + 1 < slices.len();
-        let key = (s.path.clone(), s.line_start, s.line_end);
-        let fp = (fnv1a_64_bytes(s.content.as_bytes()), s.content.len());
-        let is_cached = seen_slices.get(&key) == Some(&fp);
+        let parsed = parse_numbered_slice_lines(&s.content, s.line_start);
+        let (body, all_cached) = build_delta_slice_body(&parsed, seen_slices.get(&s.path));
         let header = format!("--- {}:{}-{} ---\n", s.path, s.line_start, s.line_end);
-        let block = if is_cached {
+        let block = if all_cached {
             format!(
                 "--- {}:{}-{} (unchanged; already shown earlier in session) ---\n",
                 s.path, s.line_start, s.line_end
             )
         } else {
-            format!("{header}{}", s.content)
+            format!("{header}{body}")
         };
         let reserve = if has_more || omitted > 0 {
             OMITTED_RESERVE_TOKENS
@@ -1234,14 +1402,10 @@ fn format_slice_deduped(
         let used = estimate_tokens(&out);
         let block_tok = estimate_tokens(&block);
         if used.saturating_add(block_tok) > usable {
-            if out.is_empty() && !is_cached {
-                let (trimmed, was_truncated) =
-                    format_slice_block_truncated(&header, &s.content, usable);
+            if out.is_empty() && !all_cached {
+                let (trimmed, was_truncated) = format_slice_block_truncated(&header, &body, usable);
                 if !was_truncated {
-                    if seen_slices.len() >= MAX_SLICE_SESSION_CACHE {
-                        seen_slices.clear();
-                    }
-                    seen_slices.insert(key, fp);
+                    cache_slice_lines(seen_slices, &s.path, &parsed);
                 }
                 out.push_str(&trimmed);
                 continue;
@@ -1249,10 +1413,9 @@ fn format_slice_deduped(
             omitted += 1;
             continue;
         }
-        if seen_slices.len() >= MAX_SLICE_SESSION_CACHE {
-            seen_slices.clear();
+        if !all_cached {
+            cache_slice_lines(seen_slices, &s.path, &parsed);
         }
-        seen_slices.insert(key, fp);
         out.push_str(&block);
     }
     if omitted > 0 {
@@ -1707,6 +1870,54 @@ mod tests {
         }];
         let third = format_slice_deduped(&entry_v2, 1200, &mut cache);
         assert!(third.contains("pub fn hello_v2()"));
+    }
+
+    #[test]
+    fn slice_session_dedup_handles_subsets_and_overlaps() {
+        let mut cache = SliceSessionCache::new();
+        let wide = vec![SliceEntry {
+            span: "src/app.rs:1-6".to_owned(),
+            path: "src/app.rs".to_owned(),
+            line_start: 1,
+            line_end: 6,
+            content: "   1 |         fn a() {}\n   2 |         fn b() {}\n   3 |         fn c() {}\n   4 |         fn d() {}\n   5 |         fn e() {}\n   6 |         fn f() {}\n".to_owned(),
+        }];
+        let first = format_slice_deduped(&wide, 1200, &mut cache);
+        // Common 8-space indent is stripped while keeping line numbers.
+        assert!(first.contains("   1 | fn a() {}"), "first={first}");
+
+        // Strict subset 2-4 is fully deduplicated.
+        let subset = vec![SliceEntry {
+            span: "src/app.rs:2-4".to_owned(),
+            path: "src/app.rs".to_owned(),
+            line_start: 2,
+            line_end: 4,
+            content:
+                "   2 |         fn b() {}\n   3 |         fn c() {}\n   4 |         fn d() {}\n"
+                    .to_owned(),
+        }];
+        let sub_out = format_slice_deduped(&subset, 1200, &mut cache);
+        assert!(
+            sub_out.contains("unchanged; already shown earlier in session"),
+            "sub_out={sub_out}"
+        );
+
+        // Partial overlap 4-8 collapses 4-6 and emits only 7-8.
+        let overlap = vec![SliceEntry {
+            span: "src/app.rs:4-8".to_owned(),
+            path: "src/app.rs".to_owned(),
+            line_start: 4,
+            line_end: 8,
+            content: "   4 |         fn d() {}\n   5 |         fn e() {}\n   6 |         fn f() {}\n   7 |         fn g() {}\n   8 |         fn h() {}\n".to_owned(),
+        }];
+        let ov_out = format_slice_deduped(&overlap, 1200, &mut cache);
+        assert!(
+            ov_out.contains("lines 4-6 unchanged (already shown)"),
+            "ov_out={ov_out}"
+        );
+        assert!(ov_out.contains("fn g() {}"), "ov_out={ov_out}");
+        assert!(ov_out.contains("fn h() {}"), "ov_out={ov_out}");
+        assert!(!ov_out.contains("fn d() {}"), "ov_out={ov_out}");
     }
 
     #[test]

@@ -5,7 +5,6 @@
 //! hunks with exact line spans, enclosing symbol, `ours`, optional `diff3` `base`,
 //! and `theirs` sides so agents never have to read conflicted files line-by-line.
 
-use std::collections::HashMap;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -82,16 +81,13 @@ pub fn find_conflicts(
         });
     }
 
-    let readable = walker::readable_paths(
+    let readable = walker::readable_paths_with_config(
         &engine.paths.repo_root,
+        &engine.config,
         target_paths.iter().map(String::as_str),
     )?;
     // Best-effort graph load for enclosing symbol annotations (works even if repo isn't indexed yet).
     let graph = engine.load_graph().ok();
-    let path_to_fid: HashMap<String, crate::ids::FileId> = graph
-        .as_ref()
-        .map(|g| g.files_iter().map(|(fid, p)| (p.to_owned(), fid)).collect())
-        .unwrap_or_default();
 
     let mut files_out = Vec::new();
     let mut total_hunks = 0usize;
@@ -113,7 +109,7 @@ pub fn find_conflicts(
             continue;
         }
         if let Some(ref g) = graph {
-            if let Some(&fid) = path_to_fid.get(&rel_path) {
+            if let Some(fid) = g.file_id_by_path(&rel_path) {
                 for hunk in &mut hunks {
                     hunk.enclosing = crate::refs::find_enclosing_symbol(g, fid, hunk.line_start);
                 }
