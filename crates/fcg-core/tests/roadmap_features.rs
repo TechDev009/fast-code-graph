@@ -453,8 +453,12 @@ export function handleRequest(source: Source) {
     );
 
     let formatted = fcg_core::refs::format_references(&all, 800);
-    assert!(formatted.contains("write | src/serve.ts:"));
-    assert!(formatted.contains("read | src/serve.ts:"));
+    assert!(
+        formatted.contains("## src/serve.ts"),
+        "formatted={formatted}"
+    );
+    assert!(formatted.contains("[write]"), "formatted={formatted}");
+    assert!(formatted.contains("[read]"), "formatted={formatted}");
 }
 
 #[test]
@@ -506,11 +510,11 @@ export function verifyTokenLegacy() { return false; }
         .expect("limited find");
     assert_eq!(limited.len(), 2, "expected limit=2, got: {limited:?}");
 
-    // Compact format drops float score column
+    // Compact format groups by file header and drops float score column
     let compact = engine.format_find_with_options("verify", &limited, 600, true);
-    assert!(compact.contains("# fmt: kind | path:line | match"));
-    assert!(!compact.contains("0.98 |"));
-    assert!(!compact.contains("1.00 |"));
+    assert!(compact.contains("## src/auth.ts"), "compact={compact}");
+    assert!(!compact.contains("0.98 |"), "compact={compact}");
+    assert!(!compact.contains("1.00 |"), "compact={compact}");
 }
 
 #[test]
@@ -561,4 +565,109 @@ fn feature7_conflicts_ours_base_theirs_and_path_confinement() {
     assert!(formatted.contains("<<<<<<< OURS (HEAD)"));
     assert!(formatted.contains("||||||| BASE (base)"));
     assert!(formatted.contains("======= THEIRS (origin/main)"));
+}
+
+#[test]
+fn feature8_diff_hunks_dedent_and_file_grouped_outline() {
+    let dir = tempdir().unwrap();
+    let run_git = |args: &[&str]| {
+        let st = Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?} failed");
+    };
+
+    run_git(&["init", "-b", "main"]);
+    write_file(
+        dir.path(),
+        "src/math.ts",
+        r#"export function computeSum(a: number, b: number): number {
+        const x = a + b;
+
+
+        return x;
+}
+export function computeDiff(a: number, b: number): number {
+        return a - b;
+}
+"#,
+    );
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+
+    // Working-tree edit inside computeSum
+    write_file(
+        dir.path(),
+        "src/math.ts",
+        r#"export function computeSum(a: number, b: number): number {
+        const x = a + b + 1;
+
+
+        return x;
+}
+export function computeDiff(a: number, b: number): number {
+        return a - b;
+}
+"#,
+    );
+
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+
+    // 1. Diff-hunk slicing returns only changed hunks annotated with enclosing symbol
+    let diff = engine
+        .diff_hunks(None, &["src/math.ts".to_owned()], 1)
+        .unwrap();
+    assert_eq!(diff.total_files, 1);
+    assert_eq!(diff.total_hunks, 1);
+    assert_eq!(diff.files[0].path, "src/math.ts");
+    assert_eq!(
+        diff.files[0].hunks[0].enclosing.as_deref(),
+        Some("computeSum")
+    );
+    let diff_txt = fcg_core::diff_slice::format_diff_hunks(&diff, 800);
+    assert!(diff_txt.contains("## src/math.ts"), "diff_txt={diff_txt}");
+    assert!(diff_txt.contains("[in computeSum]"), "diff_txt={diff_txt}");
+    assert!(
+        diff_txt.contains("+        const x = a + b + 1;"),
+        "diff_txt={diff_txt}"
+    );
+
+    // 2. File-grouped outline emits ## <path> header instead of repeating path per symbol
+    let outline = engine.outline(&["src/math.ts".to_owned()], 1).unwrap();
+    let outline_txt = engine.format_outline(&outline, 800);
+    assert!(
+        outline_txt.contains("## src/math.ts"),
+        "outline_txt={outline_txt}"
+    );
+    assert_eq!(
+        outline_txt.matches("src/math.ts").count(),
+        1,
+        "outline_txt={outline_txt}"
+    );
+
+    // 3. Slice dedent & blank-line collapse strips common indent and collapses 2+ blank lines
+    let dedented = fcg_core::dedent_and_collapse_slice(
+        "   2 |         const x = 1;
+   3 | 
+   4 | 
+   5 |         return x;
+",
+    );
+    assert!(
+        dedented.contains("   2 | const x = 1;"),
+        "dedented={dedented}"
+    );
+    assert!(dedented.contains("   5 | return x;"), "dedented={dedented}");
+    assert_eq!(
+        dedented.lines().count(),
+        3,
+        "expected 1 collapsed blank line: {dedented}"
+    );
 }

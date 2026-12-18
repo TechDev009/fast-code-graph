@@ -158,6 +158,7 @@ impl Default for ExcludeConfig {
         Self {
             global_exclude: vec![
                 "**/.git/**".into(),
+                "**/.jj/**".into(),
                 "**/node_modules/**".into(),
                 "**/.next/**".into(),
                 "**/.turbo/**".into(),

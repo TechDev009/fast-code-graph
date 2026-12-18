@@ -2,12 +2,13 @@
 resolver = "2"
 members = [
   "crates/fcg-core",
+  "crates/fcg-lsp",
   "crates/fcg-mcp",
   "crates/fcg-cli",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.91"
@@ -31,20 +32,22 @@ libc = "0.2"
 memchr = "2.8"
 memmap2 = "0.9"
 notify = "9"
-postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 rayon = "1.12"
 roaring = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3.27"
 thiserror = "2.0"
-toml = "1.1"
+toml = "1.2"
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25"
 tree-sitter-c = "0.24"
-tree-sitter-c-sharp = "0.24"
+tree-sitter-c-sharp = "0.25"
 tree-sitter-cpp = "0.23"
+tree-sitter-css = "0.25"
 tree-sitter-go = "0.25"
+tree-sitter-html = "0.23"
 tree-sitter-java = "0.23"
 tree-sitter-javascript = "0.25"
 tree-sitter-kotlin-ng = "1.1"
@@ -54,6 +57,7 @@ tree-sitter-ruby = "0.23"
 tree-sitter-rust = "0.24"
 tree-sitter-swift = "0.7"
 tree-sitter-typescript = "0.23"
+tree-sitter-zig = "1.1"
 
 [profile.release]
 lto = "thin"

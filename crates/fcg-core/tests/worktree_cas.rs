@@ -270,3 +270,275 @@ fn slice_clamps_huge_context_lines_to_preserve_requested_span() {
     assert_eq!(slices[0].line_start, 100);
     assert_eq!(slices[0].line_end, 200);
 }
+
+#[test]
+fn phase1_cross_worktree_overlap_detects_semantic_caller_and_blocks_secret_leak() {
+    let tmp = TempDir::new().expect("tempdir");
+    let main_repo = tmp.path().join("main");
+    let wt_b = tmp.path().join("wt-agent-b");
+    fs::create_dir_all(main_repo.join("src")).expect("mkdir src");
+
+    git(&main_repo, &["init", "-b", "main"]);
+    git(&main_repo, &["config", "user.email", "test@fcg.local"]);
+    git(&main_repo, &["config", "user.name", "FCG Test"]);
+    git(&main_repo, &["config", "core.autocrlf", "false"]);
+
+    fs::write(main_repo.join(".gitignore"), "peer_secret.env\n").expect("gitignore");
+    fs::write(
+        main_repo.join("src/auth.ts"),
+        "export function verifyToken(token: string): boolean {\n  return token.length > 0;\n}\n",
+    )
+    .expect("write auth.ts");
+    fs::write(
+        main_repo.join("src/api.ts"),
+        "import { verifyToken } from './auth.ts';\nexport function handleReq(tok: string): boolean {\n  return verifyToken(tok);\n}\n",
+    )
+    .expect("write api.ts");
+    git(&main_repo, &["add", "."]);
+    git(&main_repo, &["commit", "-m", "base"]);
+
+    git(
+        &main_repo,
+        &["worktree", "add", "-b", "agent-b", wt_b.to_str().unwrap()],
+    );
+
+    // Agent A (main) changes verifyToken signature (takes 2 args now).
+    fs::write(
+        main_repo.join("src/auth.ts"),
+        "export function verifyToken(token: string, strict: boolean): boolean {\n  return strict && token.length > 0;\n}\n",
+    )
+    .expect("edit auth.ts");
+
+    // Agent B (wt_b) modifies api.ts (calling verifyToken with 1 arg) AND creates an ignored secret.
+    fs::write(
+        wt_b.join("src/api.ts"),
+        "import { verifyToken } from './auth.ts';\nexport function handleReq(tok: string): boolean {\n  const trimmed = tok.trim();\n  return verifyToken(trimmed);\n}\n",
+    )
+    .expect("edit api.ts");
+    fs::write(wt_b.join("peer_secret.env"), "TOKEN=topsecret\n").expect("write peer secret");
+
+    let eng_a = Engine::open(&main_repo).expect("open A");
+    let eng_b = Engine::open(&wt_b).expect("open B");
+    eng_a.sync().expect("sync A");
+    eng_b.sync().expect("sync B");
+
+    let report = eng_a.overlap(None, false).expect("overlap all");
+    assert_eq!(report.peers_checked, 1);
+    assert!(
+        report.semantic_collisions >= 1,
+        "expected SemanticCaller collision, got: {report:?}"
+    );
+    let peer = &report.peers[0];
+    assert!(
+        peer.hits.iter().any(
+            |h| h.kind == fcg_core::overlap::CollisionKind::SemanticCaller
+                && h.symbol == "verifyToken"
+                && h.detail.contains("src/api.ts")
+        ),
+        "expected verifyToken semantic caller hit pointing to src/api.ts, got: {:?}",
+        peer.hits
+    );
+    assert!(
+        !peer.hits.iter().any(|h| h.path.contains("peer_secret.env")),
+        "gitignored peer secret must never appear in overlap report"
+    );
+
+    // Reject invalid / traversal worktree IDs.
+    assert!(eng_a.overlap(Some("../etc"), false).is_err());
+    assert!(eng_a.overlap(Some("short"), false).is_err());
+    assert!(eng_a
+        .overlap(Some(&eng_a.paths().worktree_id), false)
+        .is_err());
+
+    // Formatting respects budget and includes semantic collision label.
+    let formatted = fcg_core::overlap::format_overlap(&report, 600);
+    assert!(
+        formatted.contains("SEMANTIC_CALLER"),
+        "formatted={formatted}"
+    );
+    assert!(formatted.contains("verifyToken"), "formatted={formatted}");
+}
+
+#[test]
+fn phase2_graph_enriched_conflicts_and_diff_summary() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("src")).expect("mkdir src");
+
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.email", "test@fcg.local"]);
+    git(root, &["config", "user.name", "FCG Test"]);
+    git(root, &["config", "core.autocrlf", "false"]);
+
+    fs::write(
+        root.join("src/math.rs"),
+        "pub fn compute_price(a: i32) -> i32 {\n    a * 2\n}\n",
+    )
+    .expect("write math.rs");
+    fs::write(
+        root.join("src/checkout.rs"),
+        "use crate::math::compute_price;\npub fn run_checkout(x: i32) -> i32 {\n    compute_price(x)\n}\n",
+    )
+    .expect("write checkout.rs");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "initial"]);
+
+    // Modify math.rs and verify compact diff summary output.
+    fs::write(
+        root.join("src/math.rs"),
+        "pub fn compute_price(a: i32) -> i32 {\n    a * 3\n}\n",
+    )
+    .expect("edit math.rs");
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let diff_report = engine.diff_hunks(Some("HEAD"), &[], 1).expect("diff_hunks");
+    let summary = fcg_core::diff_slice::format_diff_summary(&diff_report, 400);
+    assert!(summary.contains("# fcg_diff_summary"), "summary={summary}");
+    assert!(summary.contains("src/math.rs"), "summary={summary}");
+    assert!(summary.contains("compute_price"), "summary={summary}");
+    assert!(
+        !summary.contains("a * 3"),
+        "summary must omit raw diff body lines: {summary}"
+    );
+
+    // Inject conflict markers inside compute_price and verify callers are attached.
+    fs::write(
+        root.join("src/math.rs"),
+        "pub fn compute_price(a: i32) -> i32 {\n<<<<<<< HEAD\n    a * 2\n=======\n    a * 5\n>>>>>>> feat\n}\n",
+    )
+    .expect("write conflict");
+    engine.sync().expect("sync conflict");
+
+    let conflicts = engine
+        .conflicts(&["src/math.rs".to_owned()], 1)
+        .expect("conflicts");
+    assert_eq!(conflicts.total_hunks, 1);
+    let hunk = &conflicts.files[0].hunks[0];
+    assert!(
+        hunk.callers.iter().any(|c| c.contains("run_checkout")),
+        "expected run_checkout caller attached to conflict hunk, got: {:?}",
+        hunk.callers
+    );
+    let formatted = fcg_core::conflicts::format_conflicts(&conflicts, 600);
+    assert!(formatted.contains("# callers:"), "formatted={formatted}");
+    assert!(formatted.contains("run_checkout"), "formatted={formatted}");
+}
+
+#[test]
+fn phase3_packed_refs_head_resolution_and_orphan_worktree_pruning() {
+    let tmp = TempDir::new().expect("tempdir");
+    let main_repo = tmp.path().join("main");
+    let wt_orphan = tmp.path().join("wt-orphan");
+    fs::create_dir_all(main_repo.join("src")).expect("mkdir src");
+
+    git(&main_repo, &["init", "-b", "main"]);
+    git(&main_repo, &["config", "user.email", "test@fcg.local"]);
+    git(&main_repo, &["config", "user.name", "FCG Test"]);
+    git(&main_repo, &["config", "core.autocrlf", "false"]);
+
+    fs::write(main_repo.join("src/a.rs"), "pub fn a() -> i32 { 1 }\n").expect("write a.rs");
+    git(&main_repo, &["add", "."]);
+    git(&main_repo, &["commit", "-m", "init"]);
+
+    // Pack refs so loose refs/heads/main is removed and only packed-refs holds the SHA.
+    git(&main_repo, &["pack-refs", "--all", "--prune"]);
+    let eng_main = Engine::open(&main_repo).expect("open main");
+    let head = fcg_core::git_worktree::read_git_head(eng_main.paths()).expect("read_git_head");
+    assert!(
+        head.starts_with("refs/heads/main:") && head.len() > "refs/heads/main:".len() + 20,
+        "expected packed-refs SHA resolution, got: {head}"
+    );
+    eng_main.sync().expect("sync main");
+
+    // Create a linked worktree, sync it so its cache + meta.json exist, then delete the checkout.
+    git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "orphan-branch",
+            wt_orphan.to_str().unwrap(),
+        ],
+    );
+    let eng_orphan = Engine::open(&wt_orphan).expect("open orphan");
+    eng_orphan.sync().expect("sync orphan");
+    let orphan_cache_dir = eng_orphan.paths().worktree_dir.clone();
+    assert!(orphan_cache_dir.join("meta.json").is_file());
+
+    // Delete the orphan checkout directory and prune stale worktrees.
+    fs::remove_dir_all(&wt_orphan).expect("delete wt_orphan");
+    let pruned = eng_main.prune_stale_worktrees().expect("prune");
+    assert_eq!(pruned, 1);
+    assert!(!orphan_cache_dir.exists());
+    assert!(eng_main.paths().worktree_dir.exists());
+
+    // Engine::clean also removes meta.json.
+    eng_main.clean(false).expect("clean main");
+    assert!(!eng_main.paths().worktree_dir.join("meta.json").exists());
+}
+
+#[test]
+fn phase4_jj_hygiene_root_detection_shared_cas_and_security_validation() {
+    let tmp = TempDir::new().expect("tempdir");
+    let ws1 = tmp.path().join("jj-ws1");
+    let ws2 = tmp.path().join("jj-ws2");
+    let fake_git = tmp.path().join("shared-git");
+    fs::create_dir_all(fake_git.join("objects")).expect("mkdir objects");
+    fs::write(fake_git.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+
+    // Primary jj workspace with .jj/repo/store/git_target pointing to shared-git.
+    fs::create_dir_all(ws1.join(".jj/repo/store")).expect("mkdir jj store");
+    fs::write(
+        ws1.join(".jj/repo/store/git_target"),
+        fake_git.to_str().unwrap(),
+    )
+    .expect("write git_target");
+    fs::create_dir_all(ws1.join("src")).expect("mkdir src");
+    fs::write(ws1.join("src/lib.rs"), "pub fn jj_ok() -> i32 { 7 }\n").expect("write lib.rs");
+    fs::write(ws1.join(".jj/secret_op"), "INTERNAL_JJ_DATA").expect("write jj file");
+
+    // Secondary jj workspace with .jj/repo pointer file pointing to ws1/.jj/repo.
+    fs::create_dir_all(ws2.join(".jj")).expect("mkdir ws2 .jj");
+    fs::write(ws2.join(".jj/repo"), ws1.join(".jj/repo").to_str().unwrap())
+        .expect("write repo ptr");
+    fs::create_dir_all(ws2.join("src")).expect("mkdir ws2 src");
+    fs::write(ws2.join("src/lib.rs"), "pub fn jj_ok() -> i32 { 7 }\n").expect("write ws2 lib.rs");
+
+    // 1. Subdirectory root detection stops at .jj root.
+    let detected = fcg_core::git_worktree::detect_repo_root(&ws1.join("src")).expect("detect root");
+    assert_eq!(detected, fs::canonicalize(&ws1).expect("canon ws1"));
+
+    // 2. Both workspaces share the same CAS under shared-git/fcg/cas and exclude .jj/ files.
+    let e1 = Engine::open(&ws1).expect("open ws1");
+    let e2 = Engine::open(&ws2).expect("open ws2");
+    assert_eq!(e1.paths().cas_dir, e2.paths().cas_dir);
+    let s1 = e1.sync().expect("sync ws1");
+    assert_eq!(s1.files_indexed, 1, ".jj internals must be excluded");
+    let s2 = e2.sync().expect("sync ws2");
+    assert_eq!(
+        s2.cas_hits, 1,
+        "secondary jj workspace should hit shared CAS"
+    );
+
+    // 3. Malicious .jj/repo/store/git_target pointing to a non-git dir is rejected.
+    let evil_ws = tmp.path().join("evil-jj");
+    let non_git = tmp.path().join("not-a-git-dir");
+    fs::create_dir_all(&non_git).expect("mkdir non_git");
+    fs::create_dir_all(evil_ws.join(".jj/repo/store")).expect("mkdir evil store");
+    fs::write(
+        evil_ws.join(".jj/repo/store/git_target"),
+        non_git.to_str().unwrap(),
+    )
+    .expect("write evil target");
+    let e_evil = Engine::open(&evil_ws).expect("open evil");
+    assert!(
+        !e_evil
+            .paths()
+            .cas_dir
+            .starts_with(fs::canonicalize(&non_git).unwrap()),
+        "malicious non-git target must not be used as CAS dir"
+    );
+}

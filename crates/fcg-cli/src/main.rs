@@ -1,4 +1,6 @@
+mod edit;
 mod install;
+mod lsp;
 mod ui;
 mod update;
 
@@ -74,13 +76,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remove cached index files for this worktree (and optionally the shared CAS store).
+    /// Remove cached index files for this worktree (and optionally the shared CAS store or orphaned worktrees).
     Clean {
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Also delete the shared `cas/` content-addressed store across worktrees.
         #[arg(long)]
         all_cas: bool,
+        /// Prune stale sibling worktree index directories whose checkout paths no longer exist.
+        #[arg(long)]
+        prune_worktrees: bool,
         #[arg(long)]
         json: bool,
     },
@@ -161,6 +166,40 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         context: u32,
         #[arg(long, default_value_t = 1600)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show changed git diff hunks annotated with enclosing symbols instead of full files.
+    Diff {
+        /// Optional repo-relative file paths to restrict the diff to.
+        paths: Vec<String>,
+        /// Optional git ref or range (e.g. `HEAD`, `HEAD~1`, `main..HEAD`). Defaults to working tree diff.
+        #[arg(long = "ref")]
+        git_ref: Option<String>,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Number of unified diff context lines around each hunk.
+        #[arg(long, default_value_t = 2)]
+        context: u32,
+        /// Print compact symbol-only diff summary (changed files + enclosing symbols, no hunk bodies).
+        #[arg(long)]
+        summary: bool,
+        #[arg(long, default_value_t = 1600)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Detect semantic collisions (caller/callee overlap, signature drift, shared files) against sibling git worktrees.
+    Overlap {
+        /// Optional 16-hex sibling worktree ID to compare against (scans all active sibling worktrees when omitted).
+        peer: Option<String>,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Include test files in overlap detection.
+        #[arg(long)]
+        include_tests: bool,
+        #[arg(long, default_value_t = 1200)]
         max_tokens: usize,
         #[arg(long)]
         json: bool,
@@ -256,6 +295,19 @@ enum Command {
         /// Expose only the unified `fcg_explore` tool (for minimal-tool A/B benchmarking).
         #[arg(long)]
         explore_only: bool,
+        /// Opt-in flag to expose `fcg_edit_symbol` and `fcg_lsp_rename` (both default to preview-only).
+        #[arg(long)]
+        allow_edits: bool,
+    },
+    /// AST-bounded symbolic code editor (`replace`, `insert-before`, `insert-after`, `delete`; preview-only by default).
+    Edit {
+        #[command(subcommand)]
+        action: edit::EditAction,
+    },
+    /// Hardened LSP client and persistent JSON-RPC stdio broker (`status`, `definition`, `references`, `hover`, `diagnostics`, `symbols`, `calls`, `rename`, `serve`).
+    Lsp {
+        #[command(subcommand)]
+        action: lsp::LspAction,
     },
     /// Watch a repository with native OS file events and keep the index continuously fresh.
     Watch {
@@ -526,8 +578,9 @@ fn run_cli() -> ExitCode {
         Command::Clean {
             path,
             all_cas,
+            prune_worktrees,
             json,
-        } => run_clean(&path, all_cas, json),
+        } => run_clean(&path, all_cas, prune_worktrees, json),
         Command::Doctor { path } => run_doctor(&path),
         Command::Explore {
             query,
@@ -596,6 +649,38 @@ fn run_cli() -> ExitCode {
             max_tokens,
             json,
         } => run_conflicts(&path, cli.no_sync, &paths, context, max_tokens, json),
+        Command::Diff {
+            paths,
+            git_ref,
+            path,
+            context,
+            summary,
+            max_tokens,
+            json,
+        } => run_diff(
+            &path,
+            cli.no_sync,
+            git_ref.as_deref(),
+            &paths,
+            context,
+            summary,
+            max_tokens,
+            json,
+        ),
+        Command::Overlap {
+            peer,
+            path,
+            include_tests,
+            max_tokens,
+            json,
+        } => run_overlap(
+            &path,
+            cli.no_sync,
+            peer.as_deref(),
+            include_tests,
+            max_tokens,
+            json,
+        ),
         Command::Outline {
             paths,
             repo,
@@ -693,13 +778,25 @@ fn run_cli() -> ExitCode {
             json,
         } => run_review(&path, cli.no_sync, &git_ref, hops, markdown, json),
         Command::Workspace { file, path, action } => run_workspace(file.as_deref(), &path, action),
-        Command::Mcp { path, explore_only } => {
-            if explore_only {
-                fcg_mcp::serve_stdio_with_options(&path, true)
+        Command::Mcp {
+            path,
+            explore_only,
+            allow_edits,
+        } => {
+            if explore_only || allow_edits {
+                fcg_mcp::serve_stdio_with_config(
+                    &path,
+                    fcg_mcp::McpServeOptions {
+                        explore_only,
+                        allow_edits,
+                    },
+                )
             } else {
                 fcg_mcp::serve_stdio(&path)
             }
         }
+        Command::Edit { action } => edit::run_edit(action, cli.no_sync),
+        Command::Lsp { action } => lsp::run_lsp(action),
         Command::Watch { path } => fcg_mcp::watch_repo(&path),
         Command::Ui {
             path,
@@ -829,23 +926,66 @@ fn run_init(path: &Path, force: bool, no_index: bool) -> Result<(), FcgError> {
     Ok(())
 }
 
-fn run_clean(path: &Path, all_cas: bool, as_json: bool) -> Result<(), FcgError> {
+fn run_clean(
+    path: &Path,
+    all_cas: bool,
+    prune_worktrees: bool,
+    as_json: bool,
+) -> Result<(), FcgError> {
     let engine = Engine::open(path)?;
+    if prune_worktrees && !all_cas {
+        let pruned_count = engine.prune_stale_worktrees()?;
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "pruned_worktrees": pruned_count,
+                }))
+                .unwrap_or_default()
+            );
+        } else if pruned_count == 0 {
+            println!("fcg clean: no stale sibling worktree caches found");
+        } else {
+            println!("fcg clean: pruned {pruned_count} stale worktree cache(s)");
+        }
+        return Ok(());
+    }
     let stats = engine.clean(all_cas)?;
+    let pruned_count = if prune_worktrees {
+        engine.prune_stale_worktrees()?
+    } else {
+        0
+    };
     if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&stats).unwrap_or_default()
-        );
+        if prune_worktrees {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "clean": stats,
+                    "pruned_worktrees": pruned_count,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&stats).unwrap_or_default()
+            );
+        }
     } else {
         println!(
-            "fcg clean: removed {} worktree index file(s) in {}{}",
+            "fcg clean: removed {} worktree index file(s) in {}{}{}",
             stats.removed_files,
             stats.worktree_dir,
             if stats.removed_cas {
                 " (+ shared CAS cleared)"
             } else {
                 ""
+            },
+            if prune_worktrees {
+                format!(" (+ {pruned_count} stale worktree(s) pruned)")
+            } else {
+                String::new()
             }
         );
     }
@@ -1046,6 +1186,60 @@ fn run_conflicts(
             "{}",
             fcg_core::conflicts::format_conflicts(&report, max_tokens)
         );
+    }
+    Ok(())
+}
+
+// 1:1 mapping from CLI diff subcommand flags.
+#[allow(clippy::too_many_arguments)]
+fn run_diff(
+    path: &Path,
+    no_sync: bool,
+    git_ref: Option<&str>,
+    paths: &[String],
+    context_lines: u32,
+    summary: bool,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let report = engine.diff_hunks(git_ref, paths, context_lines)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else if summary {
+        print!(
+            "{}",
+            fcg_core::diff_slice::format_diff_summary(&report, max_tokens)
+        );
+    } else {
+        print!(
+            "{}",
+            fcg_core::diff_slice::format_diff_hunks(&report, max_tokens)
+        );
+    }
+    Ok(())
+}
+
+fn run_overlap(
+    path: &Path,
+    no_sync: bool,
+    peer: Option<&str>,
+    include_tests: bool,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let report = engine.overlap(peer, include_tests)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        print!("{}", fcg_core::overlap::format_overlap(&report, max_tokens));
     }
     Ok(())
 }

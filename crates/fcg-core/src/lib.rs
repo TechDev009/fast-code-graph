@@ -3,12 +3,15 @@ pub mod budget;
 pub mod cas;
 pub mod config;
 pub mod conflicts;
+pub mod diff_slice;
+pub mod edit;
 pub mod extract;
 pub mod git_worktree;
 pub mod graph;
 pub mod health;
 pub mod ids;
 pub mod ir;
+pub mod overlap;
 pub mod refs;
 pub mod resolve;
 pub mod review;
@@ -21,6 +24,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -682,6 +686,12 @@ impl Engine {
         if manifest_dirty {
             self.manifest.save_atomic(&manifest_data)?;
         }
+        if manifest_dirty || !self.paths.worktree_dir.join("meta.json").is_file() {
+            let _ = crate::git_worktree::write_worktree_meta(
+                &self.paths,
+                manifest_data.git_head.clone(),
+            );
+        }
         let _ = fs::remove_file(self.pending_marker());
 
         if let Ok(mut guard) = self.last_verified.write() {
@@ -938,49 +948,54 @@ impl Engine {
                 .collect();
             let unscanned = paths.len().saturating_sub(MAX_TEXT_CANDIDATE_FILES);
             let paths: Vec<_> = paths.into_iter().take(MAX_TEXT_CANDIDATE_FILES).collect();
-            let readable = walker::readable_paths(&self.paths.repo_root, paths.iter().copied())?;
-            let mut text_hits_added = 0usize;
-            let mut bytes_scanned = 0usize;
-            text_incomplete = unscanned > 0;
-            for path in paths {
-                if text_hits_added >= 80 || bytes_scanned >= MAX_TEXT_SCAN_BYTES {
-                    text_incomplete = true;
-                    break;
-                }
-                if !readable.contains(path) {
-                    continue;
-                }
-                let Some(content) = read_confined_text(
-                    &readable,
-                    &self.paths.repo_root,
-                    path,
-                    self.config.index.max_file_size_bytes,
-                ) else {
-                    continue;
-                };
-                bytes_scanned += content.len();
-                for (idx, line) in content.lines().enumerate() {
-                    let line_matched = if opts.exact {
-                        line.contains(query)
-                    } else {
-                        contains_ascii_ignore_case(line.as_bytes(), q_bytes)
-                    };
-                    if line_matched {
-                        let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
-                        let snippet = crate::ir::compact_signature(line, 110);
-                        if seen.insert((path.to_owned(), line_no)) {
-                            hits.push(FindHit {
+            let readable = walker::readable_paths_with_config(
+                &self.paths.repo_root,
+                &self.config,
+                paths.iter().copied(),
+            )?;
+            let budget = ScanBudget::new(MAX_TEXT_SCAN_BYTES, 80, unscanned > 0);
+            let repo_root = &self.paths.repo_root;
+            let max_file_bytes = self.config.index.max_file_size_bytes;
+            let exact_mode = opts.exact;
+
+            let batches: Vec<Vec<FindHit>> = paths
+                .par_iter()
+                .filter_map(|&path| {
+                    if budget.exhausted() || !readable.contains(path) {
+                        return None;
+                    }
+                    let content = read_confined_text(&readable, repo_root, path, max_file_bytes)?;
+                    budget.record_bytes(content.len());
+                    let mut local = Vec::new();
+                    for (idx, line) in content.lines().enumerate() {
+                        let line_matched = if exact_mode {
+                            line.contains(query)
+                        } else {
+                            contains_ascii_ignore_case(line.as_bytes(), q_bytes)
+                        };
+                        if line_matched {
+                            if !budget.claim_hit() {
+                                break;
+                            }
+                            let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+                            let snippet = crate::ir::compact_signature(line, 110);
+                            local.push(FindHit {
                                 score: 0.55,
                                 kind: "text".to_owned(),
                                 path: path.to_owned(),
                                 line: line_no,
                                 label: snippet,
                             });
-                            text_hits_added += 1;
-                            if text_hits_added >= 80 {
-                                break;
-                            }
                         }
+                    }
+                    (!local.is_empty()).then_some(local)
+                })
+                .collect();
+            text_incomplete = budget.was_capped();
+            for batch in batches {
+                for h in batch {
+                    if seen.insert((h.path.clone(), h.line)) {
+                        hits.push(h);
                     }
                 }
             }
@@ -1062,7 +1077,11 @@ impl Engine {
                 }
             }
         }
-        let readable = walker::readable_paths(&self.paths.repo_root, by_path.keys().copied())?;
+        let readable = walker::readable_paths_with_config(
+            &self.paths.repo_root,
+            &self.config,
+            by_path.keys().copied(),
+        )?;
         let mut found: HashMap<String, String> = HashMap::new();
         for (path, wanted) in by_path {
             if !readable.contains(path) || wanted.iter().all(|n| found.contains_key(*n)) {
@@ -1098,29 +1117,48 @@ impl Engine {
         max_tokens: usize,
         compact: bool,
     ) -> String {
-        let fmt_line = if compact {
-            "kind | path:line | match"
+        let visible: Vec<&FindHit> = hits
+            .iter()
+            .filter(|h| h.kind != FIND_TRUNCATED_KIND)
+            .collect();
+        let header = if compact {
+            format!("# fcg_find query={query} total={}", visible.len())
         } else {
-            "score | kind | path:line | match"
+            format!(
+                "# fcg_find query={query} total={}\n# fmt: score | kind | path:line | match",
+                visible.len()
+            )
         };
-        let header = format!(
-            "# fcg_find query={query} total={}\n# fmt: {fmt_line}",
-            hits.iter()
-                .filter(|h| h.kind != FIND_TRUNCATED_KIND)
-                .count()
-        );
         let mut w = BudgetedWriter::new(&header, max_tokens);
-        for h in hits.iter().filter(|h| h.kind != FIND_TRUNCATED_KIND) {
-            let row = if compact {
-                format!("{} | {}:{} | {}", h.kind, h.path, h.line, h.label)
-            } else {
-                format!(
+        if compact {
+            let mut by_file: Vec<(&str, Vec<&FindHit>)> = Vec::new();
+            for h in visible {
+                if let Some((_, list)) = by_file.iter_mut().find(|(p, _)| *p == h.path.as_str()) {
+                    list.push(h);
+                } else {
+                    by_file.push((h.path.as_str(), vec![h]));
+                }
+            }
+            'outer: for (path, group) in by_file {
+                if !w.push_line(&format!("## {path}")) {
+                    break;
+                }
+                for h in group {
+                    let row = format!("  :{} {} {}", h.line, h.kind, h.label);
+                    if !w.push_line(&row) {
+                        break 'outer;
+                    }
+                }
+            }
+        } else {
+            for h in visible {
+                let row = format!(
                     "{:.2} | {} | {}:{} | {}",
                     h.score, h.kind, h.path, h.line, h.label
-                )
-            };
-            if !w.push_line(&row) {
-                break;
+                );
+                if !w.push_line(&row) {
+                    break;
+                }
             }
         }
         let truncated = hits.iter().find(|h| h.kind == FIND_TRUNCATED_KIND);
@@ -1129,6 +1167,16 @@ impl Engine {
                 .then_some("narrow with pathPrefix, limit, exact, or kind=symbol|file|text|refs")
         });
         w.finish(extra)
+    }
+
+    /// Extract unified git diff hunks (`@@ -old +new @@`) with enclosing symbols.
+    pub fn diff_hunks(
+        &self,
+        git_ref: Option<&str>,
+        paths: &[String],
+        context_lines: u32,
+    ) -> Result<crate::diff_slice::DiffHunksReport, FcgError> {
+        crate::diff_slice::extract_diff_hunks(self, git_ref, paths, context_lines)
     }
 
     /// Find syntax-aware read/write/declaration references for a field, property, or member expression.
@@ -1149,6 +1197,21 @@ impl Engine {
         context_lines: u32,
     ) -> Result<crate::conflicts::ConflictsReport, FcgError> {
         crate::conflicts::find_conflicts(self, paths, context_lines)
+    }
+
+    /// Compare the current worktree against sibling worktrees sharing the same CAS to detect
+    /// direct signature drift and cross-worktree semantic caller collisions.
+    pub fn overlap(
+        &self,
+        target_worktree_id: Option<&str>,
+        include_tests: bool,
+    ) -> Result<crate::overlap::OverlapReport, FcgError> {
+        crate::overlap::detect_overlap(self, target_worktree_id, include_tests)
+    }
+
+    /// Removes orphaned `worktrees/<id>/` index directories whose checkout no longer exists on disk.
+    pub fn prune_stale_worktrees(&self) -> Result<usize, FcgError> {
+        crate::git_worktree::prune_stale_worktrees(&self.paths.common_dir, &self.paths.worktree_id)
     }
 
     /// Returns skeleton signatures + line spans for 1..=10 repo-relative paths.
@@ -1188,15 +1251,19 @@ impl Engine {
     }
 
     pub fn format_outline(&self, entries: &[OutlineEntry], max_tokens: usize) -> String {
-        let header = format!(
-            "# fcg_outline symbols={}\n# fmt: kind | path:lines | signature",
-            entries.len()
-        );
+        let header = format!("# fcg_outline symbols={}", entries.len());
         let mut w = BudgetedWriter::new(&header, max_tokens);
+        let mut current_path: Option<&str> = None;
         for e in entries {
+            if current_path != Some(e.path.as_str()) {
+                if !w.push_line(&format!("## {}", e.path)) {
+                    break;
+                }
+                current_path = Some(e.path.as_str());
+            }
             let row = format!(
-                "{} | {}:{}-{} | {}",
-                e.kind, e.path, e.line_start, e.line_end, e.signature
+                "  :{}-{} {} {}",
+                e.line_start, e.line_end, e.kind, e.signature
             );
             if !w.push_line(&row) {
                 break;
@@ -1533,7 +1600,6 @@ impl Engine {
     /// (blocks path traversal, symlink escapes, and reading gitignored secrets such as `.env`).
     pub fn slice(&self, spans: &[String], context_lines: u32) -> Result<Vec<SliceEntry>, FcgError> {
         let graph = self.load_graph()?;
-        let indexed_files: HashSet<&str> = graph.files_iter().map(|(_, p)| p).collect();
         let mut resolved: Vec<(String, String, u32, u32)> = Vec::new();
         let mut seen: HashSet<(String, u32, u32)> = HashSet::new();
 
@@ -1563,7 +1629,7 @@ impl Engine {
                     resolved.push((raw_span.clone(), rel_path.to_owned(), start_req, end_req));
                 }
             } else if let Some((rel_path, sym_name)) = raw_span.rsplit_once('#') {
-                if !is_safe_rel_path(rel_path) || !indexed_files.contains(rel_path) {
+                if !is_safe_rel_path(rel_path) || graph.file_id_by_path(rel_path).is_none() {
                     continue;
                 }
                 for sym in resolve_slice_symbols(&graph, Some(rel_path), sym_name, 4) {
@@ -1606,16 +1672,17 @@ impl Engine {
         if resolved.is_empty() {
             return Ok(Vec::new());
         }
-        let readable = walker::readable_paths(
+        let readable = walker::readable_paths_with_config(
             &self.paths.repo_root,
+            &self.config,
             resolved
                 .iter()
                 .map(|(_, path, _, _)| path.as_str())
-                .filter(|p| indexed_files.contains(p)),
+                .filter(|p| graph.file_id_by_path(p).is_some()),
         )?;
         let mut out = Vec::with_capacity(resolved.len());
         for (raw_span, rel_path, start_req, end_req) in resolved {
-            if !indexed_files.contains(rel_path.as_str()) || !readable.contains(&rel_path) {
+            if graph.file_id_by_path(&rel_path).is_none() || !readable.contains(&rel_path) {
                 continue;
             }
             let Some(text) = read_confined_text(
@@ -1663,7 +1730,8 @@ impl Engine {
         for (idx, s) in slices.iter().enumerate() {
             let has_more = idx + 1 < slices.len();
             let header = format!("--- {}:{}-{} ---\n", s.path, s.line_start, s.line_end);
-            let block = format!("{header}{}", s.content);
+            let cleaned = dedent_and_collapse_slice(&s.content);
+            let block = format!("{header}{cleaned}");
             let reserve = if has_more || omitted > 0 {
                 OMITTED_RESERVE_TOKENS
             } else {
@@ -1674,7 +1742,7 @@ impl Engine {
             let block_tok = estimate_tokens(&block);
             if used.saturating_add(block_tok) > usable {
                 if out.is_empty() {
-                    let (trimmed, _) = format_slice_block_truncated(&header, &s.content, usable);
+                    let (trimmed, _) = format_slice_block_truncated(&header, &cleaned, usable);
                     out.push_str(&trimmed);
                     continue;
                 }
@@ -2199,12 +2267,15 @@ impl Engine {
     pub fn clean(&self, include_cas: bool) -> Result<CleanStats, FcgError> {
         let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut removed_files = 0usize;
+        let meta_path = self.paths.worktree_dir.join("meta.json");
+        let pending_path = self.pending_marker();
         for path in [
             &self.paths.manifest_path,
             &self.paths.graph_csr_path,
             &self.paths.trigram_idx_path,
             &self.paths.bm25_idx_path,
-            &self.pending_marker(),
+            &meta_path,
+            &pending_path,
         ] {
             if path.is_file() && fs::remove_file(path).is_ok() {
                 removed_files += 1;
@@ -2353,6 +2424,103 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
         return None;
     }
     Some(buf)
+}
+
+/// Strip common leading indentation across numbered code lines (`  42|     code`)
+/// and collapse runs of 2+ consecutive blank lines into 1 to save tokens without
+/// losing line numbers or relative indentation.
+pub(crate) struct ScanBudget {
+    bytes: AtomicUsize,
+    hits: AtomicUsize,
+    capped: AtomicBool,
+    max_bytes: usize,
+    max_hits: usize,
+}
+
+impl ScanBudget {
+    pub(crate) fn new(max_bytes: usize, max_hits: usize, already_capped: bool) -> Self {
+        Self {
+            bytes: AtomicUsize::new(0),
+            hits: AtomicUsize::new(0),
+            capped: AtomicBool::new(already_capped),
+            max_bytes,
+            max_hits,
+        }
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        if self.bytes.load(Ordering::Relaxed) >= self.max_bytes
+            || self.hits.load(Ordering::Relaxed) >= self.max_hits
+        {
+            self.capped.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn record_bytes(&self, n: usize) {
+        self.bytes.fetch_add(n, Ordering::Relaxed);
+    }
+
+    pub(crate) fn claim_hit(&self) -> bool {
+        if self.hits.fetch_add(1, Ordering::Relaxed) >= self.max_hits {
+            self.capped.store(true, Ordering::Relaxed);
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn was_capped(&self) -> bool {
+        self.capped.load(Ordering::Relaxed)
+    }
+}
+
+pub fn dedent_and_collapse_slice(content: &str) -> String {
+    let parsed: Vec<(&str, &str)> = content
+        .lines()
+        .map(|line| {
+            if let Some(pos) = line.find("| ") {
+                let prefix = &line[..pos + 2];
+                let code = &line[pos + 2..];
+                if prefix[..pos].trim().bytes().all(|b| b.is_ascii_digit())
+                    && !prefix[..pos].trim().is_empty()
+                {
+                    return (prefix, code);
+                }
+            }
+            ("", line)
+        })
+        .collect();
+
+    let min_indent = parsed
+        .iter()
+        .filter(|(_, code)| !code.trim().is_empty())
+        .map(|(_, code)| code.bytes().take_while(|&b| b == b' ').count())
+        .min()
+        .unwrap_or(0);
+
+    let mut out = String::with_capacity(content.len());
+    let mut prev_blank = false;
+    for (prefix, code) in parsed {
+        let is_blank = code.trim().is_empty();
+        if is_blank {
+            if prev_blank {
+                continue;
+            }
+            prev_blank = true;
+            out.push_str(prefix.trim_end());
+            out.push('\n');
+        } else {
+            prev_blank = false;
+            out.push_str(prefix);
+            let stripped = code.get(min_indent..).unwrap_or(code);
+            out.push_str(stripped.trim_end());
+            out.push('\n');
+        }
+    }
+    out
 }
 
 fn sort_and_limit_find_hits(hits: &mut Vec<FindHit>, limit: Option<usize>) {

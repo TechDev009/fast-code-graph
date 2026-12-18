@@ -601,7 +601,12 @@ impl CodeGraph {
                     let caller_is_route = symbols[caller_sym.index()].kind == SymbolKind::Route;
                     let is_schema_or_text = matches!(
                         pf.lang,
-                        Lang::GenericCode | Lang::Text | Lang::Yaml | Lang::Json | Lang::Toml
+                        Lang::GenericCode
+                            | Lang::Text
+                            | Lang::Css
+                            | Lang::Yaml
+                            | Lang::Json
+                            | Lang::Toml
                     );
                     let skip_builtin = call.receiver.as_deref().is_some_and(is_builtin_receiver);
                     if !skip_builtin {
@@ -773,6 +778,32 @@ impl CodeGraph {
         let path_off = read_u32_le(&self.backing, rec_off)?;
         let path_len = read_u32_le(&self.backing, rec_off + 4)?;
         self.pool_str(path_off, path_len)
+    }
+
+    /// Zero-allocation O(log N) lookup of a `FileId` by its repo-relative path.
+    pub fn file_id_by_path(&self, target: &str) -> Option<FileId> {
+        let mut lo = 0u32;
+        let mut hi = self.layout.num_files;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(p) = self.file_path(FileId(mid)) else {
+                break;
+            };
+            match p.cmp(target) {
+                std::cmp::Ordering::Equal => return Some(FileId(mid)),
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        // Defensive fallback for small synthetic test graphs built with unsorted paths.
+        if self.layout.num_files <= 64 {
+            for id in 0..self.layout.num_files {
+                if self.file_path(FileId(id)) == Some(target) {
+                    return Some(FileId(id));
+                }
+            }
+        }
+        None
     }
 
     pub fn file_root_sym(&self, file_id: FileId) -> Option<SymbolId> {
@@ -1818,7 +1849,13 @@ fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
     let is_web = |l: Lang| {
         matches!(
             l,
-            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
+            Lang::TypeScript
+                | Lang::Tsx
+                | Lang::JavaScript
+                | Lang::Vue
+                | Lang::Svelte
+                | Lang::Html
+                | Lang::Css
         )
     };
     (is_web(a) && is_web(b))
@@ -1965,6 +2002,9 @@ fn resolve_import_for_lang(
         | Lang::Bash
         | Lang::Kotlin
         | Lang::Swift
+        | Lang::Zig
+        | Lang::Html
+        | Lang::Css
         | Lang::GenericCode
         | Lang::Yaml
         | Lang::Text => resolver.resolve_polyglot_import(lang, from_file, specifier),

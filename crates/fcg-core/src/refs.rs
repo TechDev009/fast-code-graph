@@ -4,7 +4,8 @@
 //! single-pass comment- and string-literal-aware scanner to classify every occurrence
 //! as a `Write`, `Read`, or `Decl` with zero index-format bloat.
 
-use std::collections::{HashMap, HashSet};
+use rayon::prelude::*;
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +13,7 @@ use crate::budget::BudgetedWriter;
 use crate::graph::CodeGraph;
 use crate::ids::FileId;
 use crate::ir::SymbolKind;
-use crate::{read_confined_text, walker, Engine, FcgError};
+use crate::{read_confined_text, walker, Engine, FcgError, ScanBudget};
 
 /// Hard cap on candidate files scanned per reference query.
 const MAX_REF_SCAN_FILES: usize = 1_500;
@@ -158,73 +159,76 @@ pub fn find_references(
             .filter(|(_, p)| path_matches_prefix(p, path_prefix))
             .collect(),
     };
-    let path_to_fid: HashMap<&str, FileId> = candidate_files
-        .iter()
-        .take(MAX_REF_SCAN_FILES)
-        .map(|&(fid, p)| (p, fid))
-        .collect();
-    let candidate_paths: Vec<&str> = candidate_files.into_iter().map(|(_, p)| p).collect();
-
-    let mut truncated = candidate_paths.len() > MAX_REF_SCAN_FILES;
-    let scan_paths: Vec<&str> = candidate_paths
+    let mut truncated = candidate_files.len() > MAX_REF_SCAN_FILES;
+    let scan_files: Vec<(FileId, &str)> = candidate_files
         .into_iter()
         .take(MAX_REF_SCAN_FILES)
         .collect();
-    let readable = walker::readable_paths(&engine.paths.repo_root, scan_paths.iter().copied())?;
+    let readable = walker::readable_paths_with_config(
+        &engine.paths.repo_root,
+        &engine.config,
+        scan_files.iter().map(|(_, p)| *p),
+    )?;
+
+    let budget = ScanBudget::new(MAX_REF_SCAN_BYTES, MAX_REF_HITS, false);
+    let repo_root = &engine.paths.repo_root;
+    let max_file_bytes = engine.config.index.max_file_size_bytes;
+
+    let per_file_hits: Vec<Vec<RefHit>> = scan_files
+        .par_iter()
+        .filter_map(|&(fid, path)| {
+            if budget.exhausted() || !readable.contains(path) {
+                return None;
+            }
+            let content = read_confined_text(&readable, repo_root, path, max_file_bytes)?;
+            budget.record_bytes(content.len());
+
+            let raw_hits = scan_file_references(&content, &segments, uses_hash_comments(path));
+            if raw_hits.is_empty() {
+                return None;
+            }
+            let mut local = Vec::new();
+            for (line_no, col_no, access, snippet) in raw_hits {
+                if !access_filter.matches(access) {
+                    continue;
+                }
+                if !budget.claim_hit() {
+                    break;
+                }
+                let enclosing = find_enclosing_symbol(&graph, fid, line_no);
+                local.push(RefHit {
+                    path: path.to_owned(),
+                    line: line_no,
+                    column: col_no,
+                    access,
+                    enclosing,
+                    snippet,
+                });
+            }
+            (!local.is_empty()).then_some(local)
+        })
+        .collect();
+
+    if budget.was_capped() {
+        truncated = true;
+    }
 
     let mut hits: Vec<RefHit> = Vec::new();
     let mut seen: HashSet<(String, u32, u32)> = HashSet::new();
-    let mut bytes_scanned = 0usize;
     let mut writes = 0usize;
     let mut reads = 0usize;
     let mut decls = 0usize;
-
-    for path in scan_paths {
-        if bytes_scanned >= MAX_REF_SCAN_BYTES || hits.len() >= MAX_REF_HITS {
-            truncated = true;
-            break;
-        }
-        if !readable.contains(path) {
-            continue;
-        }
-        let Some(content) = read_confined_text(
-            &readable,
-            &engine.paths.repo_root,
-            path,
-            engine.config.index.max_file_size_bytes,
-        ) else {
-            continue;
-        };
-        bytes_scanned += content.len();
-
-        let hash_comments = uses_hash_comments(path);
-        let file_hits = scan_file_references(&content, &segments, hash_comments);
-        if file_hits.is_empty() {
-            continue;
-        }
-
-        let file_id = path_to_fid.get(path).copied();
-        for (line_no, col_no, access, snippet) in file_hits {
-            if !access_filter.matches(access) {
+    for batch in per_file_hits {
+        for hit in batch {
+            if !seen.insert((hit.path.clone(), hit.line, hit.column)) {
                 continue;
             }
-            if !seen.insert((path.to_owned(), line_no, col_no)) {
-                continue;
-            }
-            match access {
+            match hit.access {
                 RefAccessKind::Write => writes += 1,
                 RefAccessKind::Read => reads += 1,
                 RefAccessKind::Decl => decls += 1,
             }
-            let enclosing = file_id.and_then(|fid| find_enclosing_symbol(&graph, fid, line_no));
-            hits.push(RefHit {
-                path: path.to_owned(),
-                line: line_no,
-                column: col_no,
-                access,
-                enclosing,
-                snippet,
-            });
+            hits.push(hit);
             if hits.len() >= MAX_REF_HITS {
                 truncated = true;
                 break;
@@ -261,30 +265,37 @@ pub fn find_references(
 /// Format reference hits into a compact, token-efficient table with a hard token budget.
 pub fn format_references(report: &RefReport, max_tokens: usize) -> String {
     let header = format!(
-        "# fcg_refs target={} total={} (writes={} reads={} decls={})\n# fmt: access | path:line | [in symbol] | code",
+        "# fcg_refs target={} total={} (writes={} reads={} decls={})",
         report.target, report.total, report.writes, report.reads, report.decls
     );
     let mut w = BudgetedWriter::new(&header, max_tokens);
+    // Group rows by file path to avoid repeating long path prefixes on every hit.
+    let mut by_file: Vec<(&str, Vec<&RefHit>)> = Vec::new();
     for hit in &report.hits {
-        let row = match &hit.enclosing {
-            Some(sym) => format!(
-                "{} | {}:{} | in {} | {}",
-                hit.access.as_str(),
-                hit.path,
-                hit.line,
-                sym,
-                hit.snippet
-            ),
-            None => format!(
-                "{} | {}:{} | {}",
-                hit.access.as_str(),
-                hit.path,
-                hit.line,
-                hit.snippet
-            ),
-        };
-        if !w.push_line(&row) {
+        if let Some((_, list)) = by_file.iter_mut().find(|(p, _)| *p == hit.path.as_str()) {
+            list.push(hit);
+        } else {
+            by_file.push((hit.path.as_str(), vec![hit]));
+        }
+    }
+    'outer: for (path, file_hits) in by_file {
+        if !w.push_line(&format!("## {path}")) {
             break;
+        }
+        for hit in file_hits {
+            let row = match &hit.enclosing {
+                Some(sym) => format!(
+                    "  :{} [{}] (in {}) {}",
+                    hit.line,
+                    hit.access.as_str(),
+                    sym,
+                    hit.snippet
+                ),
+                None => format!("  :{} [{}] {}", hit.line, hit.access.as_str(), hit.snippet),
+            };
+            if !w.push_line(&row) {
+                break 'outer;
+            }
         }
     }
     let extra = if report.truncated || w.omitted() > 0 {
@@ -347,12 +358,12 @@ fn uses_hash_comments(path: &str) -> bool {
         || lower.ends_with(".hcl")
 }
 
-pub(crate) fn find_enclosing_symbol(
+pub(crate) fn find_enclosing_symbol_id(
     graph: &CodeGraph,
     file_id: FileId,
     line: u32,
-) -> Option<String> {
-    let mut best: Option<(u32, &str)> = None;
+) -> Option<crate::ids::SymbolId> {
+    let mut best: Option<(u32, crate::ids::SymbolId)> = None;
     for sym_id in graph.file_symbol_ids(file_id) {
         let Some(sym) = graph.symbol(sym_id) else {
             continue;
@@ -363,11 +374,20 @@ pub(crate) fn find_enclosing_symbol(
         if sym.line_start <= line && line <= sym.line_end {
             let span = sym.line_end.saturating_sub(sym.line_start);
             if best.is_none_or(|(best_span, _)| span < best_span) {
-                best = Some((span, sym.name));
+                best = Some((span, sym_id));
             }
         }
     }
-    best.map(|(_, name)| name.to_owned())
+    best.map(|(_, id)| id)
+}
+
+pub(crate) fn find_enclosing_symbol(
+    graph: &CodeGraph,
+    file_id: FileId,
+    line: u32,
+) -> Option<String> {
+    let sid = find_enclosing_symbol_id(graph, file_id, line)?;
+    graph.symbol(sid).map(|s| s.name.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

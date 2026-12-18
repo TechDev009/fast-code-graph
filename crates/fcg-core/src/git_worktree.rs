@@ -40,6 +40,9 @@ pub fn detect_repo_root(start: &Path) -> Result<PathBuf, FcgError> {
         if dot_git.is_dir() || dot_git.is_file() {
             return Ok(ancestor.to_path_buf());
         }
+        if ancestor.join(".jj").is_dir() {
+            return Ok(ancestor.to_path_buf());
+        }
     }
 
     let home = std::env::var_os("HOME")
@@ -71,6 +74,126 @@ fn validate_fallback_root(dir: &Path, home: Option<&Path>) -> Result<(), FcgErro
 
 /// User-controlled way to place the index outside the repository.
 pub const CAS_DIR_ENV: &str = "FCG_CAS_DIR";
+
+/// Maximum `packed-refs` file size read when resolving a packed git branch ref (4 MiB).
+const MAX_PACKED_REFS_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum `.jj/repo` or `git_target` pointer file size read (4 KiB).
+const MAX_JJ_POINTER_BYTES: u64 = 4 * 1024;
+/// Maximum `meta.json` sidecar size read per worktree (16 KiB).
+const MAX_WORKTREE_META_BYTES: u64 = 16 * 1024;
+
+/// Lightweight per-worktree metadata persisted atomically as `worktrees/<id>/meta.json`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorktreeMeta {
+    pub worktree_id: String,
+    pub repo_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+/// Validates that a worktree ID is strictly 16 lowercase hexadecimal characters.
+pub fn is_valid_worktree_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Persists `worktrees/<id>/meta.json` atomically so sibling worktrees can discover each other
+/// and stale/deleted worktrees can be pruned safely.
+pub fn write_worktree_meta(paths: &StoragePaths, git_head: Option<String>) -> Result<(), FcgError> {
+    let updated_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let meta = WorktreeMeta {
+        worktree_id: paths.worktree_id.clone(),
+        repo_root: paths.repo_root.to_string_lossy().into_owned(),
+        git_head,
+        updated_at_ms,
+    };
+    let encoded = serde_json::to_vec(&meta)
+        .map_err(|e| FcgError::CorruptIndex(format!("worktree meta encode: {e}")))?;
+    crate::cas::write_atomic_bytes(&paths.worktree_dir.join("meta.json"), &encoded)
+}
+
+/// Reads a sibling worktree's `meta.json` sidecar with a strict 16 KiB cap.
+pub fn read_worktree_meta(worktree_dir: &Path) -> Option<WorktreeMeta> {
+    let bytes =
+        crate::read_bounded_bytes(&worktree_dir.join("meta.json"), MAX_WORKTREE_META_BYTES)?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Lists all valid sibling worktree directories under `<common_dir>/worktrees/` (excluding `self_id`).
+pub fn list_sibling_worktrees(
+    common_dir: &Path,
+    self_id: &str,
+) -> Vec<(String, PathBuf, Option<WorktreeMeta>)> {
+    let root = common_dir.join("worktrees");
+    let Ok(rd) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name == self_id || !is_valid_worktree_id(&name) {
+            continue;
+        }
+        let dir = entry.path();
+        let meta = read_worktree_meta(&dir);
+        out.push((name, dir, meta));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Removes orphaned `worktrees/<id>/` index directories whose recorded `repo_root` no longer
+/// exists on disk. Only deletes known `fcg` index artifacts so unrelated files are never touched.
+pub fn prune_stale_worktrees(common_dir: &Path, current_id: &str) -> Result<usize, FcgError> {
+    const KNOWN_FILES: &[&str] = &[
+        "manifest.bin",
+        "graph.csr",
+        "trigram.idx",
+        "bm25.idx",
+        "meta.json",
+        "sync.lock",
+        "sync.pending",
+        "watcher.lock",
+        "watcher.pending",
+        "graph.html",
+    ];
+    let mut pruned = 0usize;
+    for (_id, dir, meta) in list_sibling_worktrees(common_dir, current_id) {
+        let Some(meta) = meta else {
+            continue;
+        };
+        let root_trimmed = meta.repo_root.trim();
+        let root_path = Path::new(root_trimmed);
+        if root_trimmed.is_empty() || !root_path.is_absolute() || root_path.exists() {
+            continue;
+        }
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for ent in entries.flatten() {
+                if !ent.file_type().is_ok_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                let fname = ent.file_name();
+                let Some(name) = fname.to_str() else {
+                    continue;
+                };
+                if KNOWN_FILES.contains(&name) || name.contains(".tmp.") {
+                    let _ = fs::remove_file(ent.path());
+                }
+            }
+        }
+        if fs::remove_dir(&dir).is_ok() {
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
 
 /// `.fcg.toml` ships with the repository, so it may only name a directory inside it.
 fn confined_override(
@@ -150,8 +273,8 @@ pub fn resolve_storage_paths(
     })
 }
 
-/// Reads the current worktree's `HEAD` pointer (and resolved ref hash if symbolic) so branch
-/// switches or commits inside a worktree reliably trigger a fast CAS-backed refresh.
+/// Reads the current worktree's `HEAD` pointer (and resolved ref hash if symbolic, checking
+/// both loose refs and `packed-refs`) so branch switches or commits reliably trigger a refresh.
 pub fn read_git_head(paths: &StoragePaths) -> Option<String> {
     let git_dir = paths.git_dir.as_ref()?;
     let head_raw = fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -169,10 +292,33 @@ pub fn read_git_head(paths: &StoragePaths) -> Option<String> {
             if let Ok(hash) = fs::read_to_string(real_git_common.join(ref_rel)) {
                 return Some(format!("{ref_rel}:{}", hash.trim()));
             }
+            if let Some(hash) = lookup_packed_ref(&real_git_common.join("packed-refs"), ref_rel) {
+                return Some(format!("{ref_rel}:{hash}"));
+            }
+        }
+        if let Some(hash) = lookup_packed_ref(&git_dir.join("packed-refs"), ref_rel) {
+            return Some(format!("{ref_rel}:{hash}"));
         }
         return Some(trimmed.to_owned());
     }
     Some(trimmed.to_owned())
+}
+
+fn lookup_packed_ref(packed_refs_path: &Path, ref_rel: &str) -> Option<String> {
+    let bytes = crate::read_bounded_bytes(packed_refs_path, MAX_PACKED_REFS_BYTES)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('^') {
+            continue;
+        }
+        if let Some((sha, name)) = trimmed.split_once(' ') {
+            if name.trim() == ref_rel && !sha.is_empty() {
+                return Some(sha.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn is_safe_git_ref_path(ref_rel: &str) -> bool {
@@ -228,8 +374,78 @@ fn find_git_dirs(start: &Path) -> Result<(Option<PathBuf>, Option<PathBuf>), Fcg
                 return Ok((Some(gitdir.clone()), Some(gitdir)));
             }
         }
+        let dot_jj = ancestor.join(".jj");
+        if dot_jj.is_dir() {
+            if let Some(common_git) = resolve_jj_git_store(&dot_jj) {
+                return Ok((Some(common_git.clone()), Some(common_git)));
+            }
+        }
     }
     Ok((None, None))
+}
+
+/// Resolves the backing Git store for primary or secondary Jujutsu (`.jj`) workspaces so
+/// multiple `jj` workspaces share a single lock-free `blake3` CAS.
+fn resolve_jj_git_store(dot_jj: &Path) -> Option<PathBuf> {
+    let repo_entry = dot_jj.join("repo");
+    let jj_repo_dir = if repo_entry.is_dir() {
+        fs::canonicalize(&repo_entry).ok()?
+    } else if repo_entry.is_file() {
+        let bytes = crate::read_bounded_bytes(&repo_entry, MAX_JJ_POINTER_BYTES)?;
+        let raw = std::str::from_utf8(&bytes).ok()?.trim();
+        if raw.is_empty() || raw.contains('\0') {
+            return None;
+        }
+        let target = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            dot_jj.join(raw)
+        };
+        let canon = fs::canonicalize(target).ok()?;
+        if !canon.is_dir() {
+            return None;
+        }
+        canon
+    } else {
+        return None;
+    };
+
+    let store_dir = jj_repo_dir.join("store");
+    let git_target = store_dir.join("git_target");
+    if git_target.is_file() {
+        if let Some(bytes) = crate::read_bounded_bytes(&git_target, MAX_JJ_POINTER_BYTES) {
+            if let Ok(raw) = std::str::from_utf8(&bytes) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && !trimmed.contains('\0') {
+                    let target = if Path::new(trimmed).is_absolute() {
+                        PathBuf::from(trimmed)
+                    } else {
+                        store_dir.join(trimmed)
+                    };
+                    if let Ok(canon) = fs::canonicalize(target) {
+                        if is_valid_git_store_dir(&canon) {
+                            return Some(canon);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let internal_git = store_dir.join("git");
+    if let Ok(canon) = fs::canonicalize(internal_git) {
+        if is_valid_git_store_dir(&canon) {
+            return Some(canon);
+        }
+    }
+    None
+}
+
+/// Verifies a `.jj` git store target looks like a real Git directory before writing `fcg/` into it.
+fn is_valid_git_store_dir(dir: &Path) -> bool {
+    dir.is_dir()
+        && dir.join("objects").is_dir()
+        && (dir.join("HEAD").is_file() || dir.join("refs").is_dir())
 }
 
 fn parse_gitdir_line(content: &str) -> Option<&str> {

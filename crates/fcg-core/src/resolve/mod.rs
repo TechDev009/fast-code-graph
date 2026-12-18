@@ -262,7 +262,7 @@ impl WorkspaceResolver {
                     .or_else(|| self.file_id(specifier))
                     .or_else(|| self.find_suffix_match(&format!("/{specifier}")))
             }
-            Lang::Yaml | Lang::Text => {
+            Lang::Yaml | Lang::Text | Lang::Zig | Lang::Html | Lang::Css => {
                 let cleaned = specifier.trim_start_matches("./");
                 let rel = normalize_joined_path(base_dir, specifier);
                 self.file_id(cleaned)
