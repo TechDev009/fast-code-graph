@@ -232,15 +232,23 @@ mod tests {
     fn loads_valid_user_lsp_config() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("lsp.toml");
+        let bin = dir
+            .path()
+            .join("custom-rust-analyzer")
+            .to_string_lossy()
+            .into_owned();
+        let bin_config = toml::Value::String(bin.clone()).to_string();
         fs::write(
             &cfg,
-            r#"
+            format!(
+                r#"
 [servers.rust]
-bin = "/opt/custom/rust-analyzer"
+bin = {bin_config}
 args = ["--log-file", "/tmp/ra.log"]
 env_allowlist = ["RUSTUP_TOOLCHAIN"]
 root_markers = ["Cargo.toml"]
 "#,
+            ),
         )
         .unwrap();
         #[cfg(unix)]
@@ -252,7 +260,7 @@ root_markers = ["Cargo.toml"]
         let specs = load_user_specs_from_path(&cfg).expect("valid config");
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].language, LspLanguage::Rust);
-        assert_eq!(specs[0].candidates, vec!["/opt/custom/rust-analyzer"]);
+        assert_eq!(specs[0].candidates, vec![bin]);
         assert_eq!(specs[0].args, vec!["--log-file", "/tmp/ra.log"]);
         assert_eq!(specs[0].env_allowlist, vec!["RUSTUP_TOOLCHAIN"]);
     }
