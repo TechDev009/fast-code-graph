@@ -977,6 +977,7 @@ fn handle_tool_call(
                 .collect();
             let depth =
                 u8::try_from(args.get("depth").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
+            let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_outline_tokens);
             let entries = engine
                 .outline(&paths, depth)
@@ -995,7 +996,7 @@ fn handle_tool_call(
             } else {
                 let body_budget = max_tokens.saturating_sub(banner_tokens);
                 (
-                    engine.format_outline(&entries, body_budget),
+                    engine.format_outline_with_options(&entries, body_budget, compact),
                     Some(max_tokens),
                 )
             }
@@ -1523,6 +1524,7 @@ fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value {
                 "properties": {
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 10 },
                     "depth": { "type": "integer", "enum": [1, 2], "default": 1 },
+                    "compact": { "type": "boolean", "default": true },
                     "maxTokens": { "type": "integer", "default": mcp.default_outline_tokens },
                     "json": { "type": "boolean", "default": false }
                 },
@@ -2700,6 +2702,64 @@ mod tests {
                 assert!(text.contains("target_fn"), "text={text}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_defaults_to_compact_and_saves_tokens() {
+        let dir = make_temp_repo("outline_compact");
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        let mut cache = SliceSessionCache::new();
+
+        let compact_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_outline",
+                "arguments": { "paths": ["src/lib.rs"] }
+            }
+        });
+        let full_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_outline",
+                "arguments": { "paths": ["src/lib.rs"], "compact": false }
+            }
+        });
+        let compact_resp =
+            handle_request(&engine, &freshness, false, &mut cache, &compact_req).expect("compact");
+        let full_resp =
+            handle_request(&engine, &freshness, false, &mut cache, &full_req).expect("full");
+
+        let compact_txt = compact_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("compact text");
+        let full_txt = full_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("full text");
+
+        assert!(
+            compact_txt.contains("fn: target_fn, caller_fn"),
+            "compact={compact_txt}"
+        );
+        assert!(!compact_txt.contains("-> i32"), "compact={compact_txt}");
+        assert!(
+            full_txt.contains("pub fn target_fn() -> i32"),
+            "full={full_txt}"
+        );
+        assert!(
+            estimate_tokens(compact_txt) < estimate_tokens(full_txt),
+            "expected compact ({}) < full ({})",
+            estimate_tokens(compact_txt),
+            estimate_tokens(full_txt)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

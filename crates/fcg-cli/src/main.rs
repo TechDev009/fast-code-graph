@@ -221,6 +221,9 @@ enum Command {
         repo: PathBuf,
         #[arg(long, default_value_t = 1)]
         depth: u8,
+        /// Group symbol names by kind without full type signatures.
+        #[arg(long)]
+        compact: bool,
         #[arg(long, default_value_t = 800)]
         max_tokens: usize,
         #[arg(long)]
@@ -696,9 +699,10 @@ fn run_cli() -> ExitCode {
             paths,
             repo,
             depth,
+            compact,
             max_tokens,
             json,
-        } => run_outline(&repo, cli.no_sync, &paths, depth, max_tokens, json),
+        } => run_outline(&repo, cli.no_sync, &paths, depth, compact, max_tokens, json),
         Command::Impact {
             target,
             path,
@@ -1318,6 +1322,7 @@ fn run_outline(
     no_sync: bool,
     paths: &[String],
     depth: u8,
+    compact: bool,
     max_tokens: usize,
     as_json: bool,
 ) -> Result<(), FcgError> {
@@ -1326,7 +1331,7 @@ fn run_outline(
     let rendered = if as_json {
         serde_json::to_string_pretty(&entries).unwrap_or_default()
     } else {
-        engine.format_outline(&entries, max_tokens)
+        engine.format_outline_with_options(&entries, max_tokens, compact)
     };
     let baseline = baseline_tokens_for_paths(&engine, entries.iter().map(|e| e.path.as_str()));
     engine.record_stat("outline", estimate_tokens(&rendered), baseline);
