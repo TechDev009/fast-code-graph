@@ -2509,11 +2509,13 @@ mod tests {
     #[test]
     fn only_one_watcher_lock_holder_per_worktree() {
         let dir = std::env::temp_dir().join(format!(
-            "fcg_watcher_lock_{}",
+            "fcg_watcher_lock_{}_{}",
+            std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         ));
+        std::fs::create_dir(&dir).expect("create temp dir");
         let first = try_acquire_watcher_lock(&dir);
         assert!(first.is_some(), "first watcher should acquire lock");
         let second = try_acquire_watcher_lock(&dir);
