@@ -22,6 +22,10 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - `FileId` and `SymbolId` replace raw `u32` ids in the core API. The on-disk format and JSON output are unchanged by this.
 - `FCG_CAS_DIR` sets the shared store location; `cas_dir_override` in `.fcg.toml` must stay inside the repository.
 
+- **Field & property references (`fcg refs` / `fcg_find kind="refs"`)**: syntax-aware read/write/declaration reference scanner for fields, properties, and member expressions (e.g. `source.asyncScope`, `source?.asyncScope`), skipping comments and string literals, annotating enclosing symbols, and using the trigram index + FD-confined live-ignore reads.
+- **Compact `find` output (`--limit`, `--exact`, `--compact`)**: add hard result caps (`--limit`), exact-match mode (`--exact`, disabling fuzzy/BM25/synonym fallback), and score-free compact formatting (`--compact`) to both `fcg find` and `fcg_find`.
+- **Merge conflict hunk extractor (`fcg conflicts` / `fcg_slice spans=["conflicts:<path>"]`)**: list standard and `diff3` merge conflict hunks (`ours`, `base`, `theirs`) with exact line spans, enclosing symbols, and surrounding context for explicit paths or all unmerged git files.
+
 ### Security & Fixed
 - **Crash-safe sync**: a pending marker, manifest written last and blob repair let an interrupted sync recover instead of serving a partial index. Files that cannot be read are recorded once and no longer force a resync on every query.
 - **Deeply nested sources** no longer overflow the stack: tree walking is depth-limited and parsing runs on 8 MiB threads.

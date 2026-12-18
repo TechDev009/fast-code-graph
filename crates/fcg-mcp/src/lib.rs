@@ -802,34 +802,81 @@ fn handle_tool_call(
                 .get("query")
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: query".to_owned()))?;
-            let kind = match args.get("kind").and_then(Value::as_str).unwrap_or("all") {
-                "symbol" => FindKind::Symbol,
-                "file" => FindKind::File,
-                "text" => FindKind::Text,
-                _ => FindKind::All,
-            };
+            let kind_str = args.get("kind").and_then(Value::as_str).unwrap_or("all");
             let path_prefix = args.get("pathPrefix").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .map(|v| v.clamp(1, 500));
+            let exact = args.get("exact").and_then(Value::as_bool).unwrap_or(false);
+            let compact = args
+                .get("compact")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_find_tokens);
-            let hits = engine
-                .find(query, kind, path_prefix)
-                .map_err(|e| (-32000, format!("find error: {e}")))?;
-            if as_json {
-                (
-                    format_list_json_budgeted(
-                        "hits",
-                        &hits,
-                        json!({ "query": query, "total": hits.len() }),
-                        &fresh_snap,
-                        max_tokens,
-                    ),
-                    None,
-                )
+            if kind_str == "refs" {
+                let report = engine
+                    .references(
+                        query,
+                        path_prefix,
+                        fcg_core::refs::RefAccessFilter::All,
+                        limit.unwrap_or(50),
+                    )
+                    .map_err(|e| (-32000, format!("refs error: {e}")))?;
+                if as_json {
+                    (
+                        format_list_json_budgeted(
+                            "hits",
+                            &report.hits,
+                            json!({
+                                "target": report.target,
+                                "total": report.total,
+                                "writes": report.writes,
+                                "reads": report.reads,
+                                "decls": report.decls,
+                            }),
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        fcg_core::refs::format_references(&report, body_budget),
+                        Some(max_tokens),
+                    )
+                }
             } else {
-                let body_budget = max_tokens.saturating_sub(banner_tokens);
-                (
-                    engine.format_find(query, &hits, body_budget),
-                    Some(max_tokens),
-                )
+                let kind = match kind_str {
+                    "symbol" => FindKind::Symbol,
+                    "file" => FindKind::File,
+                    "text" => FindKind::Text,
+                    _ => FindKind::All,
+                };
+                let opts = fcg_core::FindOptions { exact, limit };
+                let hits = engine
+                    .find_with_options(query, kind, path_prefix, opts)
+                    .map_err(|e| (-32000, format!("find error: {e}")))?;
+                if as_json {
+                    (
+                        format_list_json_budgeted(
+                            "hits",
+                            &hits,
+                            json!({ "query": query, "total": hits.len() }),
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        engine.format_find_with_options(query, &hits, body_budget, compact),
+                        Some(max_tokens),
+                    )
+                }
             }
         }
         "fcg_outline" => {
@@ -972,20 +1019,52 @@ fn handle_tool_call(
             .unwrap_or(2)
             .min(10);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_slice_tokens);
-            let slices = engine
-                .slice(&spans, context_lines)
-                .map_err(|e| (-32000, format!("slice error: {e}")))?;
-            if as_json {
-                (
-                    format_slices_json_budgeted(&slices, &fresh_snap, max_tokens),
-                    None,
-                )
+            let all_conflicts = !spans.is_empty()
+                && spans
+                    .iter()
+                    .all(|s| s == "conflicts" || s.starts_with("conflicts:"));
+            if all_conflicts {
+                let conflict_paths: Vec<String> = spans
+                    .iter()
+                    .filter_map(|s| s.strip_prefix("conflicts:"))
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let report = engine
+                    .conflicts(&conflict_paths, context_lines)
+                    .map_err(|e| (-32000, format!("conflicts error: {e}")))?;
+                if as_json {
+                    let payload = json!({
+                        "total_files": report.total_files,
+                        "total_hunks": report.total_hunks,
+                        "files": report.files,
+                        "freshness": fresh_snap,
+                    });
+                    let s = serde_json::to_string_pretty(&payload).unwrap_or_default();
+                    (fcg_core::budget::enforce_token_budget(&s, max_tokens), None)
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        fcg_core::conflicts::format_conflicts(&report, body_budget),
+                        Some(max_tokens),
+                    )
+                }
             } else {
-                let body_budget = max_tokens.saturating_sub(banner_tokens);
-                (
-                    format_slice_deduped(&slices, body_budget, seen_slices),
-                    Some(max_tokens),
-                )
+                let slices = engine
+                    .slice(&spans, context_lines)
+                    .map_err(|e| (-32000, format!("slice error: {e}")))?;
+                if as_json {
+                    (
+                        format_slices_json_budgeted(&slices, &fresh_snap, max_tokens),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        format_slice_deduped(&slices, body_budget, seen_slices),
+                        Some(max_tokens),
+                    )
+                }
             }
         }
         _ => return Err((-32602, format!("Unknown tool: {name}"))),
@@ -1051,8 +1130,11 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Symbol name, path fragment, or literal text to search." },
-                    "kind": { "type": "string", "enum": ["all", "symbol", "file", "text"], "default": "all" },
+                    "kind": { "type": "string", "enum": ["all", "symbol", "file", "text", "refs"], "default": "all" },
                     "pathPrefix": { "type": "string", "description": "Optional repo-relative directory prefix filter." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 },
+                    "exact": { "type": "boolean", "default": false },
+                    "compact": { "type": "boolean", "default": false },
                     "maxTokens": { "type": "integer", "default": mcp.default_find_tokens },
                     "json": { "type": "boolean", "default": false }
                 },
