@@ -544,4 +544,74 @@ mod tests {
         assert!(del.applied);
         assert!(!fs::read_to_string(&file).expect("read").contains("fn mul"));
     }
+
+    #[test]
+    fn zig_html_css_extract_and_syntax_gate() {
+        let dir = temp_repo("zig_html_css");
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).expect("mkdir");
+        fs::write(
+            src.join("math.zig"),
+            "pub fn add(a: i32, b: i32) i32 {\n    return a + b;\n}\n",
+        )
+        .expect("write zig");
+        fs::write(
+            src.join("index.html"),
+            "<!doctype html>\n<html><head><link href=\"./styles.css\" rel=\"stylesheet\"></head>\n<body><section id=\"hero\"><h1>Hi</h1></section></body></html>\n",
+        )
+        .expect("write html");
+        fs::write(
+            src.join("styles.css"),
+            ":root {\n  --brand-accent: #10b981;\n}\n.primaryButton {\n  color: var(--brand-accent);\n}\n",
+        )
+        .expect("write css");
+
+        let engine = Engine::open(dir.path()).expect("open");
+        engine.sync().expect("sync");
+
+        // Zig syntax gate blocks broken Zig code.
+        let bad_zig = engine.edit_symbol(SymbolEditRequest {
+            target: "src/math.zig#add",
+            op: SymbolEditOp::Replace,
+            body: Some("pub fn add(a: i32, b: i32) i32 {\n    return a + (;\n}"),
+            expected_hash: None,
+            apply: true,
+        });
+        assert!(bad_zig.is_err());
+
+        // Valid Zig edit applies cleanly.
+        let ok_zig = engine
+            .edit_symbol(SymbolEditRequest {
+                target: "src/math.zig#add",
+                op: SymbolEditOp::Replace,
+                body: Some("pub fn add(a: i32, b: i32) i32 {\n    return a + b + 1;\n}"),
+                expected_hash: None,
+                apply: true,
+            })
+            .expect("zig edit");
+        assert!(ok_zig.applied);
+
+        // HTML `#hero` and CSS `primaryButton` symbols are indexed and preview-editable.
+        let html_preview = engine
+            .edit_symbol(SymbolEditRequest {
+                target: "src/index.html#hero",
+                op: SymbolEditOp::Replace,
+                body: Some("<body><section id=\"hero\"><h1>Hello</h1></section></body></html>"),
+                expected_hash: None,
+                apply: false,
+            })
+            .expect("html preview");
+        assert!(html_preview.diff.contains("Hello"));
+
+        let css_preview = engine
+            .edit_symbol(SymbolEditRequest {
+                target: "src/styles.css#primaryButton",
+                op: SymbolEditOp::Replace,
+                body: Some(".primaryButton {\n  color: var(--brand-accent);\n  padding: 8px;\n}"),
+                expected_hash: None,
+                apply: false,
+            })
+            .expect("css preview");
+        assert!(css_preview.diff.contains("padding: 8px;"));
+    }
 }

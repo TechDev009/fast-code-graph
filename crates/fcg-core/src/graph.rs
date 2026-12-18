@@ -601,7 +601,12 @@ impl CodeGraph {
                     let caller_is_route = symbols[caller_sym.index()].kind == SymbolKind::Route;
                     let is_schema_or_text = matches!(
                         pf.lang,
-                        Lang::GenericCode | Lang::Text | Lang::Yaml | Lang::Json | Lang::Toml
+                        Lang::GenericCode
+                            | Lang::Text
+                            | Lang::Css
+                            | Lang::Yaml
+                            | Lang::Json
+                            | Lang::Toml
                     );
                     let skip_builtin = call.receiver.as_deref().is_some_and(is_builtin_receiver);
                     if !skip_builtin {
@@ -1844,7 +1849,13 @@ fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
     let is_web = |l: Lang| {
         matches!(
             l,
-            Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
+            Lang::TypeScript
+                | Lang::Tsx
+                | Lang::JavaScript
+                | Lang::Vue
+                | Lang::Svelte
+                | Lang::Html
+                | Lang::Css
         )
     };
     (is_web(a) && is_web(b))
@@ -1991,6 +2002,9 @@ fn resolve_import_for_lang(
         | Lang::Bash
         | Lang::Kotlin
         | Lang::Swift
+        | Lang::Zig
+        | Lang::Html
+        | Lang::Css
         | Lang::GenericCode
         | Lang::Yaml
         | Lang::Text => resolver.resolve_polyglot_import(lang, from_file, specifier),

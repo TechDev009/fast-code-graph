@@ -23,6 +23,7 @@ pub enum LspLanguage {
     Php,
     Html,
     Css,
+    Bash,
 }
 
 impl LspLanguage {
@@ -44,6 +45,7 @@ impl LspLanguage {
         Self::Php,
         Self::Html,
         Self::Css,
+        Self::Bash,
     ];
 
     /// Distinct language server groups (e.g. TS/JS share one server; C/C++ share `clangd`).
@@ -62,6 +64,7 @@ impl LspLanguage {
         Self::Php,
         Self::Html,
         Self::Css,
+        Self::Bash,
     ];
 
     /// Detects the LSP language from a file extension.
@@ -84,6 +87,7 @@ impl LspLanguage {
             "php" | "phtml" => Some(Self::Php),
             "html" | "htm" => Some(Self::Html),
             "css" | "scss" | "less" => Some(Self::Css),
+            "sh" | "bash" | "zsh" => Some(Self::Bash),
             _ => None,
         }
     }
@@ -107,6 +111,7 @@ impl LspLanguage {
             "php" => Some(Self::Php),
             "html" | "htm" => Some(Self::Html),
             "css" | "scss" | "less" => Some(Self::Css),
+            "sh" | "bash" | "zsh" | "shell" => Some(Self::Bash),
             _ => None,
         }
     }
@@ -130,6 +135,7 @@ impl LspLanguage {
             Self::Php => "php",
             Self::Html => "html",
             Self::Css => "css",
+            Self::Bash => "bash",
         }
     }
 
@@ -161,6 +167,7 @@ impl LspLanguage {
             (Self::Css, "scss") => "scss",
             (Self::Css, "less") => "less",
             (Self::Css, _) => "css",
+            (Self::Bash, _) => "shellscript",
         }
     }
 
@@ -191,6 +198,7 @@ impl LspLanguage {
             Self::Php => "FCG_LSP_PHP_BIN",
             Self::Html => "FCG_LSP_HTML_BIN",
             Self::Css => "FCG_LSP_CSS_BIN",
+            Self::Bash => "FCG_LSP_BASH_BIN",
         }
     }
 }
@@ -398,6 +406,15 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
             root_markers: vec!["package.json".into()],
             install_hint: "npm i -g vscode-langservers-extracted".into(),
+        },
+        LspLanguage::Bash => ServerSpec {
+            language: LspLanguage::Bash,
+            server_name: "bash-language-server".into(),
+            candidates: vec!["bash-language-server".into()],
+            args: vec!["start".into()],
+            env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
+            root_markers: vec![".git".into()],
+            install_hint: "npm i -g bash-language-server".into(),
         },
     }
 }

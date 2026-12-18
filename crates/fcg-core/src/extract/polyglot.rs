@@ -53,6 +53,9 @@ pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
         Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
         Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
         Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+        Lang::Zig => tree_sitter_zig::LANGUAGE.into(),
+        Lang::Html => tree_sitter_html::LANGUAGE.into(),
+        Lang::Css => tree_sitter_css::LANGUAGE.into(),
         _ => return None,
     })
 }
@@ -133,6 +136,9 @@ impl<'a> PolyCtx<'a> {
             Lang::Bash => self.walk_bash(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Kotlin => self.walk_kotlin(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Swift => self.walk_swift(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Zig => self.walk_zig(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Html => self.walk_html(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Css => self.walk_css(node, enclosing_sym, parent_name, inherited_flags),
             _ => {}
         }
     }
@@ -900,6 +906,17 @@ impl<'a> PolyCtx<'a> {
         let flags = inherited_flags
             | visibility_export_flag(&head, include_fileprivate)
             | if is_test { SYM_FLAG_IS_TEST } else { 0 };
+        self.push_fn_and_walk(name, parent_name, node, flags);
+        true
+    }
+
+    fn push_fn_and_walk(
+        &mut self,
+        name: String,
+        parent_name: Option<&str>,
+        node: Node<'_>,
+        flags: u8,
+    ) {
         let kind = if parent_name.is_some() {
             SymbolKind::Method
         } else {
@@ -907,7 +924,6 @@ impl<'a> PolyCtx<'a> {
         };
         let idx = self.push_symbol(name, parent_name.map(str::to_owned), kind, node, flags);
         self.walk_children(node, Some(idx), parent_name, flags);
-        true
     }
 
     fn push_import(
@@ -1160,6 +1176,273 @@ impl<'a> PolyCtx<'a> {
                 return;
             }
             "call_expression" => self.record_first_child_call(node, enclosing_sym),
+            _ => {}
+        }
+        self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn walk_zig(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        match node.kind() {
+            "function_declaration" => {
+                if let Some(name) = self
+                    .field_name_trimmed(node)
+                    .or_else(|| first_identifier_text(node, self.src))
+                {
+                    let exported = self.text(node).trim_start().starts_with("pub ");
+                    let flags = inherited_flags | if exported { SYM_FLAG_EXPORTED } else { 0 };
+                    self.push_fn_and_walk(name, parent_name, node, flags);
+                    return;
+                }
+            }
+            "test_declaration" => {
+                let mut test_name = "test".to_owned();
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "string" {
+                        let s = unquote(self.text(ch));
+                        if !s.is_empty() {
+                            test_name = s.to_owned();
+                            break;
+                        }
+                    }
+                }
+                let flags = inherited_flags | SYM_FLAG_IS_TEST;
+                let idx = self.push_symbol(test_name, None, SymbolKind::Function, node, flags);
+                self.walk_children(node, Some(idx), parent_name, flags);
+                return;
+            }
+            "variable_declaration" => {
+                if let Some(name) = first_identifier_text(node, self.src) {
+                    let raw = self.text(node);
+                    if let Some(after) = raw.split_once("@import(").map(|(_, r)| r) {
+                        if let Some(end) = after.find(')') {
+                            let spec = unquote(&after[..end]).to_owned();
+                            if !spec.is_empty() {
+                                self.push_import(spec, Vec::new(), Some(name), node);
+                                return;
+                            }
+                        }
+                    }
+                    let kind = if raw.contains("struct") || raw.contains("union") {
+                        Some(SymbolKind::Struct)
+                    } else if raw.contains("enum") {
+                        Some(SymbolKind::Enum)
+                    } else {
+                        None
+                    };
+                    if let Some(k) = kind {
+                        let exported = raw.trim_start().starts_with("pub ");
+                        let flags = inherited_flags | if exported { SYM_FLAG_EXPORTED } else { 0 };
+                        let idx = self.push_symbol(
+                            name.clone(),
+                            parent_name.map(str::to_owned),
+                            k,
+                            node,
+                            flags,
+                        );
+                        self.walk_children(node, Some(idx), Some(&name), flags);
+                        return;
+                    }
+                }
+            }
+            "call_expression" => self.record_first_child_call(node, enclosing_sym),
+            _ => {}
+        }
+        self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn walk_html(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        if matches!(node.kind(), "element" | "script_element" | "style_element") {
+            let mut tag_name = String::new();
+            let mut id_attr: Option<String> = None;
+            let mut src_or_href: Option<String> = None;
+            let mut c = node.walk();
+            for ch in node.children(&mut c) {
+                if ch.kind() == "start_tag" {
+                    let mut tc = ch.walk();
+                    for part in ch.children(&mut tc) {
+                        if part.kind() == "tag_name" {
+                            tag_name = self.text(part).trim().to_ascii_lowercase();
+                        } else if part.kind() == "attribute" {
+                            let mut aname = "";
+                            let mut aval = "";
+                            let mut ac = part.walk();
+                            for apart in part.children(&mut ac) {
+                                if apart.kind() == "attribute_name" {
+                                    aname = self.text(apart).trim();
+                                } else if matches!(
+                                    apart.kind(),
+                                    "quoted_attribute_value" | "attribute_value"
+                                ) {
+                                    aval = unquote(self.text(apart));
+                                }
+                            }
+                            if aname.eq_ignore_ascii_case("id") && !aval.is_empty() {
+                                id_attr = Some(aval.to_owned());
+                            } else if (aname.eq_ignore_ascii_case("src")
+                                || aname.eq_ignore_ascii_case("href"))
+                                && !aval.is_empty()
+                            {
+                                src_or_href = Some(aval.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(asset) = src_or_href {
+                if matches!(tag_name.as_str(), "script" | "link")
+                    && !asset.starts_with("http://")
+                    && !asset.starts_with("https://")
+                    && !asset.starts_with("//")
+                {
+                    self.push_import(asset, Vec::new(), None, node);
+                }
+            }
+            let sym_spec = id_attr.map(|id| (id, SymbolKind::Const)).or_else(|| {
+                tag_name
+                    .contains('-')
+                    .then_some((tag_name, SymbolKind::Class))
+            });
+            if let Some((name, kind)) = sym_spec {
+                let idx = self.push_symbol(
+                    name.clone(),
+                    parent_name.map(str::to_owned),
+                    kind,
+                    node,
+                    inherited_flags | SYM_FLAG_EXPORTED,
+                );
+                self.walk_children(node, Some(idx), Some(&name), inherited_flags);
+                return;
+            }
+        }
+        self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn walk_css(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        match node.kind() {
+            "rule_set" => {
+                let mut sel_name = String::new();
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "selectors" {
+                        let first = self.text(ch).split(',').next().unwrap_or("").trim();
+                        if let Some(cls) = first.strip_prefix('.') {
+                            if !cls.is_empty()
+                                && cls
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                            {
+                                sel_name = cls.to_owned();
+                            } else {
+                                sel_name = compact_signature(first, 64);
+                            }
+                        } else if !first.is_empty() {
+                            sel_name = compact_signature(first, 64);
+                        }
+                        break;
+                    }
+                }
+                if !sel_name.is_empty() {
+                    let idx = self.push_symbol(
+                        sel_name,
+                        None,
+                        SymbolKind::ConfigKey,
+                        node,
+                        inherited_flags | SYM_FLAG_EXPORTED,
+                    );
+                    self.walk_children(node, Some(idx), parent_name, inherited_flags);
+                    return;
+                }
+            }
+            "keyframes_statement" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "keyframes_name" {
+                        let name = self.text(ch).trim().to_owned();
+                        if !name.is_empty() {
+                            let _ = self.push_symbol(
+                                name,
+                                None,
+                                SymbolKind::Const,
+                                node,
+                                inherited_flags | SYM_FLAG_EXPORTED,
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
+            "import_statement" => {
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "string_value" {
+                        let spec = unquote(self.text(ch)).to_owned();
+                        if !spec.is_empty() {
+                            self.push_import(spec, Vec::new(), None, node);
+                        }
+                        return;
+                    }
+                }
+            }
+            "declaration" => {
+                let mut prop = String::new();
+                let mut c = node.walk();
+                for ch in node.children(&mut c) {
+                    if ch.kind() == "property_name" {
+                        prop = self.text(ch).trim().to_owned();
+                        break;
+                    }
+                }
+                if prop.starts_with("--") && prop.len() > 2 {
+                    let idx = self.push_symbol(
+                        prop,
+                        None,
+                        SymbolKind::ConfigKey,
+                        node,
+                        inherited_flags | SYM_FLAG_EXPORTED,
+                    );
+                    self.walk_children(node, Some(idx), parent_name, inherited_flags);
+                    return;
+                }
+            }
+            "call_expression" => {
+                let raw = self.text(node).trim();
+                if let Some(after) = raw.strip_prefix("var(") {
+                    let inner = after.trim_start();
+                    if inner.starts_with("--") {
+                        let end = inner
+                            .bytes()
+                            .take_while(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                            .count();
+                        if end > 2 {
+                            self.parsed.calls.push(RawCall {
+                                caller_sym_idx: enclosing_sym,
+                                receiver: None,
+                                callee: inner[..end].to_owned(),
+                                line: Self::line_start(node),
+                            });
+                        }
+                    }
+                }
+            }
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);

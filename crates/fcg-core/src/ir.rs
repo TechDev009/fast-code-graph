@@ -31,6 +31,9 @@ pub enum Lang {
     GenericCode = 20,
     Kotlin = 21,
     Swift = 22,
+    Zig = 23,
+    Html = 24,
+    Css = 25,
 }
 
 impl Lang {
@@ -59,6 +62,9 @@ impl Lang {
             20 => Self::GenericCode,
             21 => Self::Kotlin,
             22 => Self::Swift,
+            23 => Self::Zig,
+            24 => Self::Html,
+            25 => Self::Css,
             _ => return None,
         })
     }
@@ -105,6 +111,12 @@ impl Lang {
             Self::Kotlin
         } else if lower.ends_with(".swift") {
             Self::Swift
+        } else if lower.ends_with(".zig") {
+            Self::Zig
+        } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+            Self::Html
+        } else if lower.ends_with(".css") {
+            Self::Css
         } else if lower.ends_with(".svelte") {
             Self::Svelte
         } else if lower.ends_with(".vue") {
@@ -147,6 +159,8 @@ impl Lang {
             || file_name.ends_with("tests.kt")
             || file_name.ends_with("test.swift")
             || file_name.ends_with("tests.swift")
+            || file_name.ends_with("_test.zig")
+            || file_name.ends_with("tests.zig")
             || file_name.ends_with("test.cs")
             || file_name.ends_with("tests.cs")
             || file_name.ends_with("test.php")
@@ -161,9 +175,9 @@ impl Lang {
 
 fn is_generic_code_ext(lower: &str) -> bool {
     const EXTS: &[&str] = &[
-        ".dart", ".zig", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl", ".pm", ".r", ".sql",
-        ".prisma", ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf", ".hcl",
-        ".proto", ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
+        ".dart", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl", ".pm", ".r", ".sql", ".prisma",
+        ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf", ".hcl", ".proto",
+        ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
     ];
     EXTS.iter().any(|ext| lower.ends_with(ext))
 }

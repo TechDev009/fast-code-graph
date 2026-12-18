@@ -15,7 +15,7 @@ const FCG_AGENT_RULE: &str = "\
   - `fcg outline` / `fcg slice` (`fcg_outline` / `fcg_slice`): inspect file skeletons or exact symbol/line spans (`SymbolName`, `path#SymbolName`, `path:start-end`) instead of reading entire files.
   - `fcg impact` (`fcg_impact`): check blast radius, multi-hop callers/callees, and cross-boundary bridges (HTTP, gRPC, Tauri, frameworks) before refactoring or deleting symbols.
   - `fcg trace` / `fcg affected`: trace multi-hop execution paths and select direct/transitive affected tests.
-- **Use `fcg lsp` for compiler-grade semantics** (16 languages: TypeScript, JavaScript, Rust, Python, Go, C, C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS):
+- **Use `fcg lsp` for compiler-grade semantics** (17 languages: TypeScript, JavaScript, Rust, Python, Go, C, C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS, Bash):
   - `fcg lsp status .`: check which language servers are installed and running.
   - `fcg lsp hover <file> --line L --col C` / `fcg lsp definition <file> --line L --col C`: get inferred types, signatures, and exact cross-module definitions without reading dependency files.
   - `fcg lsp references <file> --line L --col C` / `fcg lsp calls <file> --line L --col C`: find compiler-verified usages and incoming/outgoing call hierarchies.
@@ -32,7 +32,7 @@ description: Always use fast-code-graph (fcg CLI / MCP), fcg lsp, and fcg edit f
 alwaysApply: true
 ---
 - Always use `fcg` CLI first (or `fcg_*` MCP tools when configured) for code search, symbol lookup, outlines, slices, call graphs, blast radius, and affected tests (`fcg find`, `fcg explore`, `fcg outline`, `fcg slice`, `fcg impact`, `fcg trace`, `fcg affected`). Only fall back to `grep` / `rg` or full-file reads when `fcg` cannot cover the target (such as non-code config/logs or after an `fcg index <repo>` retry).
-- Use `fcg lsp` (16 languages: TS/JS, Rust, Python, Go, C/C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS) for compiler-grade semantics: `fcg lsp status .`, `definition`, `references`, `hover`, `diagnostics`, `symbols`, `calls`, and `rename` (preview-only unless `--apply`).
+- Use `fcg lsp` (17 languages: TS/JS, Rust, Python, Go, C/C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS, Bash) for compiler-grade semantics: `fcg lsp status .`, `definition`, `references`, `hover`, `diagnostics`, `symbols`, `calls`, and `rename` (preview-only unless `--apply`).
 - Use `fcg edit replace|insert-before|insert-after|delete <path#Symbol>` for AST-bounded, syntax-gated symbolic edits (preview-only unless `--apply`; opt-in MCP edit tools via `fcg mcp --allow-edits .`).
 - Check index health before graph work; run `fcg index <repo>` and retry if the index is empty or unhealthy. Never replace `fcg impact` or `fcg lsp references` with a grep hit before changing or removing a symbol.
 ";

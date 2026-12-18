@@ -125,7 +125,10 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         | Lang::Php
         | Lang::Bash
         | Lang::Kotlin
-        | Lang::Swift => polyglot::extract_polyglot(lang, bytes),
+        | Lang::Swift
+        | Lang::Zig
+        | Lang::Html
+        | Lang::Css => polyglot::extract_polyglot(lang, bytes),
         Lang::Markdown | Lang::Json | Lang::Toml => structured::extract_structured(lang, bytes),
         Lang::Yaml => {
             let mut pf = structured::extract_structured(lang, bytes);
