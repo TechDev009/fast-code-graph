@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -151,8 +152,14 @@ impl Engine {
             check_safe_delete(&graph, target.sym_id, &target.rel_path, &target.sym_name)?;
         }
 
+        let canon_root = fs::canonicalize(&self.paths.repo_root)?;
+        let readable = walker::readable_paths_with_config(
+            &self.paths.repo_root,
+            &self.config,
+            std::iter::once(target.rel_path.as_str()),
+        )?;
         let (canon_file, orig_bytes, orig_text, old_hash) =
-            self.load_confined_edit_file(&target.rel_path)?;
+            self.load_confined_edit_file(&target.rel_path, &canon_root, &readable)?;
         check_expected_hash(&target.rel_path, req.expected_hash, &old_hash)?;
 
         let (patched_text, diff) = apply_line_span_edit(
@@ -219,10 +226,16 @@ impl Engine {
                 .push((target, item, body_text));
         }
 
+        let canon_root = fs::canonicalize(&self.paths.repo_root)?;
+        let readable = walker::readable_paths_with_config(
+            &self.paths.repo_root,
+            &self.config,
+            by_file.keys().map(String::as_str),
+        )?;
         let mut staged: Vec<StagedFileEdit> = Vec::with_capacity(by_file.len());
         for (rel_path, mut file_ops) in by_file {
             let (canon_file, orig_bytes, orig_text, old_hash) =
-                self.load_confined_edit_file(&rel_path)?;
+                self.load_confined_edit_file(&rel_path, &canon_root, &readable)?;
             for (_, item, _) in &file_ops {
                 check_expected_hash(&rel_path, item.expected_hash.as_deref(), &old_hash)?;
             }
@@ -289,12 +302,9 @@ impl Engine {
     fn load_confined_edit_file(
         &self,
         rel_path: &str,
+        canon_root: &Path,
+        readable: &HashSet<String>,
     ) -> Result<(PathBuf, Vec<u8>, String, String), FcgError> {
-        let readable = walker::readable_paths_with_config(
-            &self.paths.repo_root,
-            &self.config,
-            std::iter::once(rel_path),
-        )?;
         if !readable.contains(rel_path) {
             return Err(FcgError::InvalidInput(format!(
                 "path is ignored or outside workspace: {rel_path}"
@@ -302,9 +312,8 @@ impl Engine {
         }
 
         let abs = self.paths.repo_root.join(rel_path);
-        let canon_root = fs::canonicalize(&self.paths.repo_root)?;
         let canon_file = fs::canonicalize(&abs)?;
-        if !canon_file.starts_with(&canon_root) {
+        if !canon_file.starts_with(canon_root) {
             return Err(FcgError::InvalidInput(format!(
                 "symlink escapes workspace root: {rel_path}"
             )));
@@ -498,7 +507,7 @@ fn apply_batch_file_edits(
     ops: &[(ResolvedTarget, &BatchEditOp, &str)],
 ) -> Result<(String, String), FcgError> {
     let mut current = orig_text.to_owned();
-    let mut diffs = String::new();
+    let mut hunks: Vec<String> = Vec::with_capacity(ops.len());
     for (target, item, body_text) in ops.iter().rev() {
         let (next, diff) = apply_line_span_edit(
             rel_path,
@@ -509,9 +518,10 @@ fn apply_batch_file_edits(
             body_text,
         )?;
         current = next;
-        diffs.push_str(&diff);
+        hunks.push(diff);
     }
-    Ok((current, diffs))
+    hunks.reverse();
+    Ok((current, hunks.concat()))
 }
 
 fn is_sensitive_edit_path(rel_path: &str) -> bool {
@@ -715,6 +725,8 @@ fn count_syntax_errors(ts_lang: &Language, bytes: &[u8]) -> Option<(usize, Optio
 }
 
 fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), FcgError> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -723,7 +735,7 @@ fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), FcgError> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
-    let tmp = target.with_file_name(format!(".{name}.fcg.edit.{pid}.{nanos}"));
+    let tmp = target.with_file_name(format!(".{name}.fcg.edit.{pid}.{nanos}.{seq}"));
     let existing_perms = fs::metadata(target).ok().map(|m| m.permissions());
 
     let mut opts = fs::OpenOptions::new();

@@ -286,9 +286,7 @@ fn exec_batch(
     };
     let mut req: BatchEditRequest = serde_json::from_str(&raw)
         .map_err(|e| FcgError::InvalidInput(format!("invalid batch JSON: {e}")))?;
-    if apply {
-        req.apply = true;
-    }
+    req.apply = apply;
     let engine = Engine::open(repo)?.with_no_sync(no_sync);
     let res = engine.edit_batch(req)?;
     if as_json {
