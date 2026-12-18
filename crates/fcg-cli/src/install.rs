@@ -9,22 +9,28 @@ const FCG_RULE_START: &str = "<!-- fcg:start -->";
 const FCG_RULE_END: &str = "<!-- fcg:end -->";
 const FCG_AGENT_RULE: &str = "\
 <!-- fcg:start -->
-## Code Navigation (`fcg`)
-- **Use `fcg` for multi-file and graph work:**
-  - `fcg_impact` (`fcg impact`): blast radius, multi-hop callers/callees, and cross-boundary bridges (HTTP, gRPC, Tauri, frameworks) before refactoring.
-  - `fcg_explore` (`fcg explore`): unfamiliar subsystems or conceptual questions across files (raise `maxTokens` / `--max-tokens` if output is truncated).
-  - `fcg trace` / `fcg affected`: multi-hop execution paths and direct/transitive affected test selection.
-  - `fcg_outline` / `fcg_slice`: skeletons or exact spans (`SymbolName`, `path#SymbolName`, `path:start-end`) in large files.
-- **Skip `fcg` for trivial lookups:** if you already know the exact file path and only need a quick single-file read, edit, or local grep, read it directly instead of adding an extra tool turn.
+## Code Navigation (`fcg` + `fcg lsp`)
+- **Always use `fcg` CLI first** (or `fcg_*` MCP tools when configured) for code search, symbol lookup, structure, callers/callees, execution paths, slices, and blast radius. **Only fall back to `grep` / `rg` or full-file reads** when `fcg` cannot cover the target (for example, non-code config/logs or after an `fcg index <repo>` retry).
+  - `fcg find` / `fcg explore` (`fcg_find` / `fcg_explore`): locate symbols, files, and unfamiliar subsystems before grepping or reading whole files.
+  - `fcg outline` / `fcg slice` (`fcg_outline` / `fcg_slice`): inspect file skeletons or exact symbol/line spans (`SymbolName`, `path#SymbolName`, `path:start-end`) instead of reading entire files.
+  - `fcg impact` (`fcg_impact`): check blast radius, multi-hop callers/callees, and cross-boundary bridges (HTTP, gRPC, Tauri, frameworks) before refactoring or deleting symbols.
+  - `fcg trace` / `fcg affected`: trace multi-hop execution paths and select direct/transitive affected tests.
+- **Use `fcg lsp` for compiler-grade semantics** (read-only; supports TypeScript, JavaScript, Rust, Python, Go, C, C++, Java, Swift, Ruby, Zig, and C#):
+  - `fcg lsp status .`: check which language servers are installed and running.
+  - `fcg lsp hover <file> <line> <col>` / `fcg lsp definition <file> <line> <col>`: get inferred types, signatures, and exact cross-module definitions without reading dependency files.
+  - `fcg lsp references <file> <line> <col>` / `fcg lsp calls <file> <line> <col>`: find compiler-verified usages and incoming/outgoing call hierarchies.
+  - `fcg lsp diagnostics <file>` / `fcg lsp symbols <file>`: get file-scoped compiler errors/warnings instead of running noisy full builds.
+- If the repo index is empty or stale, run `fcg index <repo>` and retry before falling back. A grep hit never replaces `fcg impact` or `fcg lsp references` before changing or removing a symbol.
 <!-- fcg:end -->";
 
 const FCG_CURSOR_MDC: &str = "\
 ---
-description: Use fast-code-graph (fcg) for multi-file discovery, blast-radius impact, and targeted slicing; skip for trivial single-file reads
+description: Always use fast-code-graph (fcg CLI / MCP) and fcg lsp first for code navigation and semantics; fall back to grep/rg only when fcg cannot cover the target
 alwaysApply: true
 ---
-- Use `fcg_impact`, `fcg_explore`, `fcg_find`, `fcg_outline`, and `fcg_slice` for multi-file exploration, multi-hop callers/blast radius, cross-boundary bridges, and large-file slicing (raise `maxTokens` if truncated).
-- Skip `fcg` when you already know the exact file path for a trivial single-file read or edit.
+- Always use `fcg` CLI first (or `fcg_*` MCP tools when configured) for code search, symbol lookup, outlines, slices, call graphs, blast radius, and affected tests (`fcg find`, `fcg explore`, `fcg outline`, `fcg slice`, `fcg impact`, `fcg trace`, `fcg affected`). Only fall back to `grep` / `rg` or full-file reads when `fcg` cannot cover the target (such as non-code config/logs or after an `fcg index <repo>` retry).
+- Use `fcg lsp` (read-only; TS/JS, Rust, Python, Go, C/C++, Java, Swift, Ruby, Zig, C#) for compiler-grade semantics: `fcg lsp status .`, `fcg lsp definition`, `fcg lsp references`, `fcg lsp hover`, `fcg lsp diagnostics`, `fcg lsp symbols`, and `fcg lsp calls`.
+- Check index health before graph work; run `fcg index <repo>` and retry if the index is empty or unhealthy. Never replace `fcg impact` or `fcg lsp references` with a grep hit before changing or removing a symbol.
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

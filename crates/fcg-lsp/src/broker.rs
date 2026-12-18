@@ -176,16 +176,10 @@ impl LspBroker {
         let max_servers = inner.config.max_servers;
         let active_servers = inner.servers.len();
 
-        let groups = [
-            LspLanguage::TypeScript,
-            LspLanguage::Rust,
-            LspLanguage::Python,
-            LspLanguage::Go,
-            LspLanguage::Cpp,
-        ];
+        let groups = LspLanguage::ALL_SERVER_GROUPS;
 
         let mut servers = Vec::with_capacity(groups.len());
-        for group in groups {
+        for &group in groups {
             let spec = inner.spec_for(group);
             let bin = resolve_server_binary(&spec);
             let running_client = inner

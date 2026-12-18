@@ -14,6 +14,11 @@ pub enum LspLanguage {
     Go,
     C,
     Cpp,
+    Java,
+    Swift,
+    Ruby,
+    Zig,
+    CSharp,
 }
 
 impl LspLanguage {
@@ -26,6 +31,25 @@ impl LspLanguage {
         Self::Go,
         Self::C,
         Self::Cpp,
+        Self::Java,
+        Self::Swift,
+        Self::Ruby,
+        Self::Zig,
+        Self::CSharp,
+    ];
+
+    /// Distinct language server groups (e.g. TS/JS share one server; C/C++ share `clangd`).
+    pub const ALL_SERVER_GROUPS: &'static [Self] = &[
+        Self::TypeScript,
+        Self::Rust,
+        Self::Python,
+        Self::Go,
+        Self::Cpp,
+        Self::Java,
+        Self::Swift,
+        Self::Ruby,
+        Self::Zig,
+        Self::CSharp,
     ];
 
     /// Detects the LSP language from a file extension.
@@ -39,6 +63,11 @@ impl LspLanguage {
             "go" => Some(Self::Go),
             "c" | "h" => Some(Self::C),
             "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some(Self::Cpp),
+            "java" => Some(Self::Java),
+            "swift" => Some(Self::Swift),
+            "rb" | "rake" | "gemspec" => Some(Self::Ruby),
+            "zig" | "zon" => Some(Self::Zig),
+            "cs" => Some(Self::CSharp),
             _ => None,
         }
     }
@@ -53,6 +82,11 @@ impl LspLanguage {
             "go" | "golang" => Some(Self::Go),
             "c" => Some(Self::C),
             "cpp" | "c++" | "cxx" => Some(Self::Cpp),
+            "java" => Some(Self::Java),
+            "swift" => Some(Self::Swift),
+            "rb" | "ruby" => Some(Self::Ruby),
+            "zig" => Some(Self::Zig),
+            "cs" | "c#" | "csharp" => Some(Self::CSharp),
             _ => None,
         }
     }
@@ -67,6 +101,11 @@ impl LspLanguage {
             Self::Go => "go",
             Self::C => "c",
             Self::Cpp => "cpp",
+            Self::Java => "java",
+            Self::Swift => "swift",
+            Self::Ruby => "ruby",
+            Self::Zig => "zig",
+            Self::CSharp => "csharp",
         }
     }
 
@@ -87,6 +126,11 @@ impl LspLanguage {
             (Self::Go, _) => "go",
             (Self::C, _) => "c",
             (Self::Cpp, _) => "cpp",
+            (Self::Java, _) => "java",
+            (Self::Swift, _) => "swift",
+            (Self::Ruby, _) => "ruby",
+            (Self::Zig, _) => "zig",
+            (Self::CSharp, _) => "csharp",
         }
     }
 
@@ -108,6 +152,11 @@ impl LspLanguage {
             Self::Python => "FCG_LSP_PYTHON_BIN",
             Self::Go => "FCG_LSP_GO_BIN",
             Self::C | Self::Cpp => "FCG_LSP_CPP_BIN",
+            Self::Java => "FCG_LSP_JAVA_BIN",
+            Self::Swift => "FCG_LSP_SWIFT_BIN",
+            Self::Ruby => "FCG_LSP_RUBY_BIN",
+            Self::Zig => "FCG_LSP_ZIG_BIN",
+            Self::CSharp => "FCG_LSP_CSHARP_BIN",
         }
     }
 }
@@ -205,6 +254,71 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             root_markers: vec!["compile_commands.json".into(), "CMakeLists.txt".into()],
             install_hint: "brew install llvm".into(),
         },
+        LspLanguage::Java => ServerSpec {
+            language: LspLanguage::Java,
+            server_name: "jdtls".into(),
+            candidates: vec!["jdtls".into()],
+            args: Vec::new(),
+            env_allowlist: vec![
+                "JAVA_HOME".into(),
+                "JDK_HOME".into(),
+                "GRADLE_USER_HOME".into(),
+                "M2_HOME".into(),
+            ],
+            root_markers: vec![
+                "pom.xml".into(),
+                "build.gradle".into(),
+                "build.gradle.kts".into(),
+                "settings.gradle".into(),
+                "settings.gradle.kts".into(),
+            ],
+            install_hint: "brew install jdtls".into(),
+        },
+        LspLanguage::Swift => ServerSpec {
+            language: LspLanguage::Swift,
+            server_name: "sourcekit-lsp".into(),
+            candidates: vec!["sourcekit-lsp".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["DEVELOPER_DIR".into(), "TOOLCHAIN_DIR".into()],
+            root_markers: vec!["Package.swift".into(), "compile_commands.json".into()],
+            install_hint: "xcode-select --install".into(),
+        },
+        LspLanguage::Ruby => ServerSpec {
+            language: LspLanguage::Ruby,
+            server_name: "ruby-lsp".into(),
+            candidates: vec!["ruby-lsp".into()],
+            args: Vec::new(),
+            env_allowlist: vec![
+                "GEM_HOME".into(),
+                "GEM_PATH".into(),
+                "RBENV_ROOT".into(),
+                "BUNDLE_PATH".into(),
+            ],
+            root_markers: vec!["Gemfile".into(), ".ruby-version".into(), "Rakefile".into()],
+            install_hint: "gem install ruby-lsp".into(),
+        },
+        LspLanguage::Zig => ServerSpec {
+            language: LspLanguage::Zig,
+            server_name: "zls".into(),
+            candidates: vec!["zls".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["ZIG_GLOBAL_CACHE_DIR".into(), "ZIG_LOCAL_CACHE_DIR".into()],
+            root_markers: vec!["build.zig".into(), "build.zig.zon".into()],
+            install_hint: "brew install zls".into(),
+        },
+        LspLanguage::CSharp => ServerSpec {
+            language: LspLanguage::CSharp,
+            server_name: "csharp-ls".into(),
+            candidates: vec!["csharp-ls".into(), "omnisharp".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["DOTNET_ROOT".into(), "NUGET_PACKAGES".into()],
+            root_markers: vec![
+                "global.json".into(),
+                "Directory.Build.props".into(),
+                "Directory.Packages.props".into(),
+            ],
+            install_hint: "dotnet tool install --global csharp-ls".into(),
+        },
     }
 }
 
@@ -258,6 +372,8 @@ fn standard_toolchain_dirs() -> Vec<PathBuf> {
     #[cfg(unix)]
     {
         dirs.push(PathBuf::from("/opt/homebrew/opt/rustup/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/opt/openjdk/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/opt/ruby/bin"));
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
         if let Ok(home) = std::env::var("HOME") {
@@ -266,6 +382,7 @@ fn standard_toolchain_dirs() -> Vec<PathBuf> {
             dirs.push(h.join(".local/bin"));
             dirs.push(h.join("go/bin"));
             dirs.push(h.join(".bun/bin"));
+            dirs.push(h.join(".dotnet/tools"));
         }
     }
     #[cfg(windows)]
