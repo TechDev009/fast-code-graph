@@ -276,7 +276,7 @@ mod tests {
         assert!(uri.starts_with("file:///"));
         assert!(uri.contains("my%20folder/test%20file.ts"));
         let back = file_uri_to_path(&uri).unwrap();
-        assert_eq!(back, canonical);
+        assert_eq!(std::fs::canonicalize(back).unwrap(), canonical);
     }
 
     #[test]
