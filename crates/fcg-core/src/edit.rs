@@ -227,14 +227,10 @@ impl Engine {
 
 fn is_sensitive_edit_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
-    if lower.starts_with(".git/") || lower == ".git" || lower.contains("/.git/") {
-        return true;
-    }
-    if lower.starts_with(".jj/") || lower == ".jj" || lower.contains("/.jj/") {
-        return true;
-    }
-    if lower.contains("/.ssh/") || lower.starts_with(".ssh/") {
-        return true;
+    for seg in lower.split('/') {
+        if matches!(seg, ".git" | ".jj" | ".ssh" | ".aws" | ".gnupg") {
+            return true;
+        }
     }
     let file_name = Path::new(&lower)
         .file_name()
@@ -248,10 +244,23 @@ fn is_sensitive_edit_path(rel_path: &str) -> bool {
     {
         return true;
     }
+    if matches!(
+        file_name,
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | "vault.json"
+    ) {
+        return true;
+    }
     matches!(
         Path::new(file_name).extension().and_then(|e| e.to_str()),
         Some("pem" | "key" | "p8" | "p12" | "pfx" | "jwk" | "kdbx" | "jks" | "keystore")
-    ) || file_name == "vault.json"
+    )
 }
 
 fn apply_line_span_edit(
@@ -430,6 +439,8 @@ fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), FcgError> {
 
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let write_res = opts.open(&tmp).and_then(|mut f| {
         f.write_all(bytes)?;
         f.flush()?;

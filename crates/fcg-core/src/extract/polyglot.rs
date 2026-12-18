@@ -1219,25 +1219,37 @@ impl<'a> PolyCtx<'a> {
             }
             "variable_declaration" => {
                 if let Some(name) = first_identifier_text(node, self.src) {
-                    let raw = self.text(node);
-                    if let Some(after) = raw.split_once("@import(").map(|(_, r)| r) {
-                        if let Some(end) = after.find(')') {
-                            let spec = unquote(&after[..end]).to_owned();
-                            if !spec.is_empty() {
-                                self.push_import(spec, Vec::new(), Some(name), node);
-                                return;
+                    let mut import_spec: Option<String> = None;
+                    let mut decl_kind: Option<SymbolKind> = None;
+                    let mut c = node.walk();
+                    for ch in node.children(&mut c) {
+                        match ch.kind() {
+                            "builtin_function" => {
+                                let raw_bi = self.text(ch);
+                                if let Some(after) = raw_bi.strip_prefix("@import(") {
+                                    if let Some(end) = after.find(')') {
+                                        let spec = unquote(&after[..end]);
+                                        if !spec.is_empty() {
+                                            import_spec = Some(spec.to_owned());
+                                        }
+                                    }
+                                }
                             }
+                            "struct_declaration" | "union_declaration" => {
+                                decl_kind = Some(SymbolKind::Struct);
+                            }
+                            "enum_declaration" => {
+                                decl_kind = Some(SymbolKind::Enum);
+                            }
+                            _ => {}
                         }
                     }
-                    let kind = if raw.contains("struct") || raw.contains("union") {
-                        Some(SymbolKind::Struct)
-                    } else if raw.contains("enum") {
-                        Some(SymbolKind::Enum)
-                    } else {
-                        None
-                    };
-                    if let Some(k) = kind {
-                        let exported = raw.trim_start().starts_with("pub ");
+                    if let Some(spec) = import_spec {
+                        self.push_import(spec, Vec::new(), Some(name), node);
+                        return;
+                    }
+                    if let Some(k) = decl_kind {
+                        let exported = self.text(node).trim_start().starts_with("pub ");
                         let flags = inherited_flags | if exported { SYM_FLAG_EXPORTED } else { 0 };
                         let idx = self.push_symbol(
                             name.clone(),
@@ -1302,10 +1314,15 @@ impl<'a> PolyCtx<'a> {
                 }
             }
             if let Some(asset) = src_or_href {
+                let lower = asset.to_ascii_lowercase();
                 if matches!(tag_name.as_str(), "script" | "link")
-                    && !asset.starts_with("http://")
-                    && !asset.starts_with("https://")
-                    && !asset.starts_with("//")
+                    && !lower.starts_with("http://")
+                    && !lower.starts_with("https://")
+                    && !lower.starts_with("//")
+                    && !lower.starts_with("data:")
+                    && !lower.starts_with("javascript:")
+                    && !lower.starts_with("mailto:")
+                    && !lower.starts_with('#')
                 {
                     self.push_import(asset, Vec::new(), None, node);
                 }

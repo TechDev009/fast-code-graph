@@ -383,6 +383,8 @@ fn write_atomic_preserving_mode(target: &Path, bytes: &[u8]) -> Result<(), LspEr
 
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let write_res = opts.open(&tmp).and_then(|mut f| {
         f.write_all(bytes)?;
         f.flush()?;
