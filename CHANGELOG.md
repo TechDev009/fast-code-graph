@@ -4,8 +4,16 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
+- **LSP broker crate (`fcg-lsp`) & `fcg lsp` subcommands**: lazy, workspace-confined LSP broker with framing limits, sanitized environment stripping, bidi/control-character sanitization, and crash circuit breaker across 17 languages (TypeScript/JS, Rust, Python, Go, Java, C/C++, C#, Ruby, PHP, Kotlin, Swift, Zig, HTML, CSS, and Bash).
+- **17/17 tree-sitter and LSP language parity**: added `tree-sitter-zig`, `tree-sitter-html`, and `tree-sitter-css` extractors and syntax-gate support alongside `LspLanguage::Bash`.
+- **Symbolic edit engine (`fcg edit`)**: tree-sitter span-based `replace`, `insert-before`, `insert-after`, and `delete` operations with preview-by-default unified diffs, optimistic `blake3` hash checks, tree-sitter syntax regression gating, and atomic writes.
+- **Atomic cross-file LSP rename (`fcg lsp rename`)**: workspace-edit validation, path/sensitive-file confinement, preview-by-default diffs, and atomic file writes preserving permissions.
+- **Opt-in MCP editing (`fcg mcp --allow-edits`)**: keeps MCP read-only by default and exposes edit capabilities only when explicitly opted in, defaulting to preview mode.
 - **Diff-hunk slicing (`fcg diff` / `fcg_slice spans=["diff:<path>"]`)**: return only changed unified diff hunks annotated with enclosing symbols (`@@ path:start..end [in symbol] @@`) for working-tree or ref diffs, with zero new MCP tools.
+- **Upgraded `fcg-first` agent rules (`fcg install`)**: updated generated agent instructions to prioritize `fcg` CLI queries and LSP commands before falling back to raw grep/file scans.
 
 ### Performance & Token Efficiency
 - **File-grouped compact output**: `fcg outline`, `fcg refs`, and `fcg find --compact` group hits under `## <path>` headers instead of repeating long repo-relative file paths on every row; MCP `fcg_find` now defaults to `compact: true`.
@@ -15,6 +23,12 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - **Rayon parallel candidate scanning**: full-text search (`Engine::find`) and reference scanning (`fcg refs`) now scan candidate files in parallel with shared atomic byte/hit caps.
 - **Zero per-query config reloads**: `walker::readable_paths_with_config` reuses `Engine`'s loaded `FcgConfig` instead of re-reading `.fcg.toml` on every query.
 - **Dirty-file fast-path in `fcg mcp`**: when 1..=4 edited files are pending from the watcher with newer mtimes than `manifest.bin`, MCP queries trigger an immediate lightweight sync instead of waiting for the watcher debounce.
+
+### Security & Fixed
+- **Atomic temp file modes**: create Unix temp files in `write_file_atomic` (`fcg-core/src/edit.rs`) and `write_atomic_preserving_mode` (`fcg-lsp/src/rename.rs`) with mode `0o600` to eliminate any world-readable window before `set_permissions`.
+- **Sensitive edit path parity**: aligned `is_sensitive_edit_path` in `fcg-core/src/edit.rs` with `fcg-lsp/src/security.rs::is_sensitive_rel_path` to also block `.aws`, `.gnupg`, `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa`, `.npmrc`, `.pypirc`, and `.netrc` (keeping `.env.example`/`.env.sample`/`.env.template`/`.env.dist` allowed).
+- **Zig AST-accurate extraction**: replaced raw substring checks in `walk_zig` with child node kind checks (`builtin_function`, `struct_declaration`, `union_declaration`, `enum_declaration`) so string literals and comments cannot emit false symbols or imports.
+- **HTML asset URI filtering**: skipped `data:`, `javascript:`, `mailto:`, and `#` (case-insensitive) in `<script src>` / `<link href>` asset imports.
 
 ## [0.4.0] - 2026-12-17
 
