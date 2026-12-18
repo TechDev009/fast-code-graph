@@ -40,7 +40,7 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
     parsed
 }
 
-fn ts_language(lang: Lang) -> Option<Language> {
+pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
     Some(match lang {
         Lang::Python => tree_sitter_python::LANGUAGE.into(),
         Lang::Go => tree_sitter_go::LANGUAGE.into(),

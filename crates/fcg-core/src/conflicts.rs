@@ -18,6 +18,8 @@ const MAX_CONFLICT_FILES: usize = 64;
 const MAX_CONFLICTS_PER_FILE: usize = 128;
 /// Maximum lines retained per conflict side (`ours`, `base`, or `theirs`) before truncating.
 const MAX_SIDE_LINES: usize = 120;
+/// Maximum 1-hop non-test callers attached to each conflict hunk for contract context.
+const MAX_HUNK_CALLERS: usize = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConflictHunk {
@@ -26,6 +28,8 @@ pub struct ConflictHunk {
     pub line_end: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<String>,
     pub ours_label: String,
     pub theirs_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,7 +115,27 @@ pub fn find_conflicts(
         if let Some(ref g) = graph {
             if let Some(fid) = g.file_id_by_path(&rel_path) {
                 for hunk in &mut hunks {
-                    hunk.enclosing = crate::refs::find_enclosing_symbol(g, fid, hunk.line_start);
+                    if let Some(sid) =
+                        crate::refs::find_enclosing_symbol_id(g, fid, hunk.line_start)
+                    {
+                        if let Some(sym) = g.symbol(sid) {
+                            hunk.enclosing = Some(sym.name.to_owned());
+                        }
+                        let (hits, _) =
+                            g.impact(&[sid], crate::graph::ImpactDirection::Callers, 1, false);
+                        hunk.callers = hits
+                            .into_iter()
+                            .take(MAX_HUNK_CALLERS)
+                            .map(|h| {
+                                format!(
+                                    "{} ({}:{h_line})",
+                                    h.symbol,
+                                    h.file_path,
+                                    h_line = h.line_start
+                                )
+                            })
+                            .collect();
+                    }
                 }
             }
         }
@@ -157,6 +181,14 @@ pub fn format_conflicts(report: &ConflictsReport, max_tokens: usize) -> String {
                 return w.finish(Some(
                     "narrow with explicit file paths or higher --max-tokens",
                 ));
+            }
+            if !hunk.callers.is_empty() {
+                let callers_line = format!("# callers: {}", hunk.callers.join(", "));
+                if !w.push_line(&callers_line) {
+                    return w.finish(Some(
+                        "narrow with explicit file paths or higher --max-tokens",
+                    ));
+                }
             }
             for line in &hunk.context_before {
                 if !w.push_line(&format!("  {line}")) {
@@ -359,6 +391,7 @@ pub fn parse_conflict_hunks(content: &str, context_lines: usize) -> Vec<Conflict
                 line_start: u32::try_from(start_idx + 1).unwrap_or(u32::MAX),
                 line_end: u32::try_from(end_idx + 1).unwrap_or(u32::MAX),
                 enclosing: None,
+                callers: Vec::new(),
                 ours_label,
                 theirs_label,
                 base_label,

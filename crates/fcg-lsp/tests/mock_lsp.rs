@@ -196,6 +196,35 @@ while True:
                 "fromRanges": [{"start": {"line": 5, "character": 2}, "end": {"line": 5, "character": 8}}]
             }]
         })
+    elif method == "textDocument/rename":
+        uri = params["textDocument"]["uri"]
+        new_name = params["newName"]
+        if new_name == "escapeTest":
+            send_msg({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "changes": {
+                        "file:///etc/passwd": [{
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                            "newText": "pwned"
+                        }]
+                    }
+                }
+            })
+        else:
+            send_msg({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "changes": {
+                        uri: [
+                            {"range": {"start": {"line": 0, "character": 13}, "end": {"line": 0, "character": 23}}, "newText": new_name},
+                            {"range": {"start": {"line": 1, "character": 8}, "end": {"line": 1, "character": 18}}, "newText": new_name}
+                        ]
+                    }
+                }
+            })
     elif method == "shutdown":
         send_msg({"jsonrpc": "2.0", "id": req_id, "result": None})
     elif method == "exit":
@@ -310,7 +339,54 @@ fn end_to_end_mock_lsp_queries_security_and_timeouts() {
     assert_eq!(calls[0].name, "main");
     assert_eq!(calls[0].call_sites, vec![6]);
 
-    // 8. Hard per-request timeout on line 100 (0-indexed 99 triggers 2s sleep > 350ms timeout)
+    // 8. Rename preview (read-only), root-escape rejection, and atomic apply
+    let preview = broker
+        .rename(
+            ws.path(),
+            Path::new("src/app.ts"),
+            1,
+            14,
+            "renamedScope",
+            false,
+        )
+        .unwrap();
+    assert!(!preview.applied);
+    assert_eq!(preview.total_files, 1);
+    assert_eq!(preview.total_edits, 2);
+    assert!(preview.files[0].diff.contains("renamedScope"));
+    assert!(fs::read_to_string(&ts_file).unwrap().contains("asyncScope"));
+
+    let escape_err = broker
+        .rename(
+            ws.path(),
+            Path::new("src/app.ts"),
+            1,
+            14,
+            "escapeTest",
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(escape_err.code(), "LSP_PATH_ESCAPE");
+
+    let applied = broker
+        .rename(
+            ws.path(),
+            Path::new("src/app.ts"),
+            1,
+            14,
+            "renamedScope",
+            true,
+        )
+        .unwrap();
+    assert!(applied.applied);
+    assert_eq!(applied.total_edits, 2);
+    let updated = fs::read_to_string(&ts_file).unwrap();
+    assert_eq!(
+        updated,
+        "export const renamedScope = 2;\nlet y = renamedScope;\n"
+    );
+
+    // 9. Hard per-request timeout on line 100 (0-indexed 99 triggers 2s sleep > 350ms timeout)
     let err = broker
         .definition(ws.path(), Path::new("src/app.ts"), 100, 1, 10)
         .unwrap_err();

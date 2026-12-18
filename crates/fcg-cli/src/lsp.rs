@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use fcg_core::FcgError;
+use fcg_core::{Engine, FcgError};
 use fcg_lsp::{
-    format_diagnostics, format_locations, format_status, format_symbols, CallDirection, LspBroker,
-    LspError,
+    format_diagnostics, format_locations, format_rename, format_status, format_symbols,
+    CallDirection, LspBroker, LspError,
 };
 
 #[derive(Debug, Subcommand)]
@@ -110,6 +110,27 @@ pub enum LspAction {
         path: PathBuf,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Semantic cross-file rename via `textDocument/rename` (defaults to read-only diff preview).
+    Rename {
+        /// Workspace-relative file path.
+        file: PathBuf,
+        /// 1-indexed line number.
+        #[arg(long)]
+        line: u32,
+        /// 1-indexed column number.
+        #[arg(long, default_value_t = 1)]
+        col: u32,
+        /// New identifier name.
+        #[arg(long)]
+        new_name: String,
+        /// Commit all preflighted file edits atomically to disk (defaults to preview).
+        #[arg(long)]
+        apply: bool,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -263,6 +284,29 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
                         edge.kind, edge.name, edge.path, edge.line, edge.col
                     );
                 }
+            }
+            Ok(())
+        }
+        LspAction::Rename {
+            file,
+            line,
+            col,
+            new_name,
+            apply,
+            path,
+            json,
+        } => {
+            let broker = LspBroker::default();
+            let res = broker.rename(&path, &file, line, col, &new_name, apply)?;
+            if res.applied {
+                if let Ok(engine) = Engine::open(&path) {
+                    let _ = engine.sync();
+                }
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                print!("{}", format_rename(&res));
             }
             Ok(())
         }

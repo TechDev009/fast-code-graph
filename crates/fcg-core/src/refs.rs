@@ -358,12 +358,12 @@ fn uses_hash_comments(path: &str) -> bool {
         || lower.ends_with(".hcl")
 }
 
-pub(crate) fn find_enclosing_symbol(
+pub(crate) fn find_enclosing_symbol_id(
     graph: &CodeGraph,
     file_id: FileId,
     line: u32,
-) -> Option<String> {
-    let mut best: Option<(u32, &str)> = None;
+) -> Option<crate::ids::SymbolId> {
+    let mut best: Option<(u32, crate::ids::SymbolId)> = None;
     for sym_id in graph.file_symbol_ids(file_id) {
         let Some(sym) = graph.symbol(sym_id) else {
             continue;
@@ -374,11 +374,20 @@ pub(crate) fn find_enclosing_symbol(
         if sym.line_start <= line && line <= sym.line_end {
             let span = sym.line_end.saturating_sub(sym.line_start);
             if best.is_none_or(|(best_span, _)| span < best_span) {
-                best = Some((span, sym.name));
+                best = Some((span, sym_id));
             }
         }
     }
-    best.map(|(_, name)| name.to_owned())
+    best.map(|(_, id)| id)
+}
+
+pub(crate) fn find_enclosing_symbol(
+    graph: &CodeGraph,
+    file_id: FileId,
+    line: u32,
+) -> Option<String> {
+    let sid = find_enclosing_symbol_id(graph, file_id, line)?;
+    graph.symbol(sid).map(|s| s.name.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

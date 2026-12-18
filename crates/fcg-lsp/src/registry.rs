@@ -19,6 +19,10 @@ pub enum LspLanguage {
     Ruby,
     Zig,
     CSharp,
+    Kotlin,
+    Php,
+    Html,
+    Css,
 }
 
 impl LspLanguage {
@@ -36,6 +40,10 @@ impl LspLanguage {
         Self::Ruby,
         Self::Zig,
         Self::CSharp,
+        Self::Kotlin,
+        Self::Php,
+        Self::Html,
+        Self::Css,
     ];
 
     /// Distinct language server groups (e.g. TS/JS share one server; C/C++ share `clangd`).
@@ -50,6 +58,10 @@ impl LspLanguage {
         Self::Ruby,
         Self::Zig,
         Self::CSharp,
+        Self::Kotlin,
+        Self::Php,
+        Self::Html,
+        Self::Css,
     ];
 
     /// Detects the LSP language from a file extension.
@@ -68,6 +80,10 @@ impl LspLanguage {
             "rb" | "rake" | "gemspec" => Some(Self::Ruby),
             "zig" | "zon" => Some(Self::Zig),
             "cs" => Some(Self::CSharp),
+            "kt" | "kts" => Some(Self::Kotlin),
+            "php" | "phtml" => Some(Self::Php),
+            "html" | "htm" => Some(Self::Html),
+            "css" | "scss" | "less" => Some(Self::Css),
             _ => None,
         }
     }
@@ -87,6 +103,10 @@ impl LspLanguage {
             "rb" | "ruby" => Some(Self::Ruby),
             "zig" => Some(Self::Zig),
             "cs" | "c#" | "csharp" => Some(Self::CSharp),
+            "kt" | "kts" | "kotlin" => Some(Self::Kotlin),
+            "php" => Some(Self::Php),
+            "html" | "htm" => Some(Self::Html),
+            "css" | "scss" | "less" => Some(Self::Css),
             _ => None,
         }
     }
@@ -106,6 +126,10 @@ impl LspLanguage {
             Self::Ruby => "ruby",
             Self::Zig => "zig",
             Self::CSharp => "csharp",
+            Self::Kotlin => "kotlin",
+            Self::Php => "php",
+            Self::Html => "html",
+            Self::Css => "css",
         }
     }
 
@@ -131,6 +155,12 @@ impl LspLanguage {
             (Self::Ruby, _) => "ruby",
             (Self::Zig, _) => "zig",
             (Self::CSharp, _) => "csharp",
+            (Self::Kotlin, _) => "kotlin",
+            (Self::Php, _) => "php",
+            (Self::Html, _) => "html",
+            (Self::Css, "scss") => "scss",
+            (Self::Css, "less") => "less",
+            (Self::Css, _) => "css",
         }
     }
 
@@ -157,6 +187,10 @@ impl LspLanguage {
             Self::Ruby => "FCG_LSP_RUBY_BIN",
             Self::Zig => "FCG_LSP_ZIG_BIN",
             Self::CSharp => "FCG_LSP_CSHARP_BIN",
+            Self::Kotlin => "FCG_LSP_KOTLIN_BIN",
+            Self::Php => "FCG_LSP_PHP_BIN",
+            Self::Html => "FCG_LSP_HTML_BIN",
+            Self::Css => "FCG_LSP_CSS_BIN",
         }
     }
 }
@@ -318,6 +352,52 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
                 "Directory.Packages.props".into(),
             ],
             install_hint: "dotnet tool install --global csharp-ls".into(),
+        },
+        LspLanguage::Kotlin => ServerSpec {
+            language: LspLanguage::Kotlin,
+            server_name: "kotlin-language-server".into(),
+            candidates: vec!["kotlin-language-server".into()],
+            args: Vec::new(),
+            env_allowlist: vec![
+                "JAVA_HOME".into(),
+                "JDK_HOME".into(),
+                "GRADLE_USER_HOME".into(),
+            ],
+            root_markers: vec![
+                "settings.gradle.kts".into(),
+                "build.gradle.kts".into(),
+                "settings.gradle".into(),
+                "build.gradle".into(),
+                "pom.xml".into(),
+            ],
+            install_hint: "brew install kotlin-language-server".into(),
+        },
+        LspLanguage::Php => ServerSpec {
+            language: LspLanguage::Php,
+            server_name: "intelephense".into(),
+            candidates: vec!["intelephense".into(), "phpactor".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["COMPOSER_HOME".into()],
+            root_markers: vec!["composer.json".into()],
+            install_hint: "npm i -g intelephense".into(),
+        },
+        LspLanguage::Html => ServerSpec {
+            language: LspLanguage::Html,
+            server_name: "vscode-html-language-server".into(),
+            candidates: vec!["vscode-html-language-server".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
+            root_markers: vec!["package.json".into(), "index.html".into()],
+            install_hint: "npm i -g vscode-langservers-extracted".into(),
+        },
+        LspLanguage::Css => ServerSpec {
+            language: LspLanguage::Css,
+            server_name: "vscode-css-language-server".into(),
+            candidates: vec!["vscode-css-language-server".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
+            root_markers: vec!["package.json".into()],
+            install_hint: "npm i -g vscode-langservers-extracted".into(),
         },
     }
 }

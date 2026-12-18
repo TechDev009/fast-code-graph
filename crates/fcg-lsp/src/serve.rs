@@ -87,7 +87,8 @@ fn handle_rpc(
                     "lsp/hover",
                     "lsp/diagnostics",
                     "lsp/symbols",
-                    "lsp/call_hierarchy"
+                    "lsp/call_hierarchy",
+                    "lsp/renamePreview"
                 ]
             }
         })),
@@ -165,6 +166,16 @@ fn handle_rpc(
                 limit,
             )?;
             Ok(serde_json::to_value(edges)?)
+        }
+        "lsp/renamePreview" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let new_name = req_str(params, "newName")?;
+            // Strictly read-only preview over stdio JSON-RPC (apply = false).
+            let preview =
+                broker.rename(canonical_root, Path::new(file), line, col, new_name, false)?;
+            Ok(serde_json::to_value(preview)?)
         }
         other => Err(LspError::Protocol(format!("unknown method: {other}"))),
     }

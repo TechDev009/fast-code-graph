@@ -544,17 +544,43 @@ pub fn watch_repo(repo_root: &Path) -> Result<(), FcgError> {
     Ok(())
 }
 
+/// Configuration options for the MCP stdio server.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct McpServeOptions {
+    /// Expose only the unified `fcg_explore` tool.
+    pub explore_only: bool,
+    /// Opt-in flag to expose `fcg_edit_symbol` and `fcg_lsp_rename` (both default to preview-only).
+    pub allow_edits: bool,
+}
+
 /// Runs the JSON-RPC 2.0 MCP server over stdin/stdout (newline-delimited JSON) with a
 /// non-blocking cold-start background indexer and a debounced OS file watcher.
 pub fn serve_stdio(repo_root: &Path) -> Result<(), FcgError> {
     let explore_only = std::env::var("FCG_MCP_EXPLORE_ONLY")
         .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
-    serve_stdio_with_options(repo_root, explore_only)
+    serve_stdio_with_config(
+        repo_root,
+        McpServeOptions {
+            explore_only,
+            allow_edits: false,
+        },
+    )
 }
 
 /// Runs the MCP stdio server, optionally exposing only `fcg_explore` (`explore_only = true`).
 pub fn serve_stdio_with_options(repo_root: &Path, explore_only: bool) -> Result<(), FcgError> {
+    serve_stdio_with_config(
+        repo_root,
+        McpServeOptions {
+            explore_only,
+            allow_edits: false,
+        },
+    )
+}
+
+/// Runs the MCP stdio server with explicit `McpServeOptions`.
+pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Result<(), FcgError> {
     fcg_core::limit_worker_threads(MCP_WORKER_THREAD_CAP);
     let engine = Arc::new(Engine::open(repo_root)?);
     let freshness = FreshnessState::default();
@@ -598,7 +624,7 @@ pub fn serve_stdio_with_options(repo_root: &Path, explore_only: bool) -> Result<
             continue;
         };
         if let Some(resp) =
-            handle_request(&engine, &freshness, explore_only, &mut seen_slices, &req)
+            handle_request_with_options(&engine, &freshness, opts, &mut seen_slices, &req)
         {
             let serialized = serde_json::to_string(&resp).unwrap_or_default();
             writeln!(out, "{serialized}")?;
@@ -667,10 +693,30 @@ fn parse_max_tokens(args: &Value, default_val: usize) -> usize {
         .clamp(MIN_MCP_TOKENS, MAX_MCP_TOKENS)
 }
 
+#[cfg(test)]
 fn handle_request(
     engine: &Engine,
     freshness: &FreshnessState,
     explore_only: bool,
+    seen_slices: &mut SliceSessionCache,
+    req: &Value,
+) -> Option<Value> {
+    handle_request_with_options(
+        engine,
+        freshness,
+        McpServeOptions {
+            explore_only,
+            allow_edits: false,
+        },
+        seen_slices,
+        req,
+    )
+}
+
+fn handle_request_with_options(
+    engine: &Engine,
+    freshness: &FreshnessState,
+    opts: McpServeOptions,
     seen_slices: &mut SliceSessionCache,
     req: &Value,
 ) -> Option<Value> {
@@ -687,8 +733,14 @@ fn handle_request(
             }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tool_definitions(engine, explore_only) })),
-        "tools/call" => handle_tool_call(engine, freshness, seen_slices, req.get("params")),
+        "tools/list" => Ok(json!({ "tools": tool_definitions(engine, opts) })),
+        "tools/call" => handle_tool_call(
+            engine,
+            freshness,
+            opts.allow_edits,
+            seen_slices,
+            req.get("params"),
+        ),
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
 
@@ -736,6 +788,7 @@ fn maybe_fast_sync(engine: &Engine, freshness: &FreshnessState) {
 fn handle_tool_call(
     engine: &Engine,
     freshness: &FreshnessState,
+    allow_edits: bool,
     seen_slices: &mut SliceSessionCache,
     params: Option<&Value>,
 ) -> Result<Value, (i64, String)> {
@@ -952,39 +1005,39 @@ fn handle_tool_call(
                 .get("target")
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: target".to_owned()))?;
-            let direction = match args
-                .get("direction")
-                .and_then(Value::as_str)
-                .unwrap_or("callers")
-            {
-                "callees" => ImpactDirection::Callees,
-                "both" => ImpactDirection::Both,
-                _ => ImpactDirection::Callers,
-            };
-            let hops =
-                u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(2)).unwrap_or(2);
-            let include_tests = args
-                .get("includeTests")
-                .and_then(Value::as_bool)
-                .unwrap_or(mcp_cfg.include_tests_by_default);
-            let bundle = args.get("bundle").and_then(Value::as_bool).unwrap_or(false);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_impact_tokens);
-            let (hits, hidden_tests) = engine
-                .impact(target, direction, hops, include_tests)
-                .map_err(|e| (-32000, format!("impact error: {e}")))?;
-            if bundle {
-                let slices = if target.starts_with("git:") {
-                    Vec::new()
+            if target == "overlap"
+                || target.starts_with("overlap:")
+                || target.starts_with("worktree:")
+            {
+                let raw_peer = target
+                    .strip_prefix("overlap:")
+                    .or_else(|| target.strip_prefix("worktree:"))
+                    .unwrap_or("all");
+                let peer_filter = if raw_peer.is_empty() || raw_peer.eq_ignore_ascii_case("all") {
+                    None
                 } else {
-                    engine.slice(&[target.to_owned()], 2).unwrap_or_default()
+                    Some(raw_peer)
                 };
+                let include_tests = args
+                    .get("includeTests")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(mcp_cfg.include_tests_by_default);
+                let report = engine
+                    .overlap(peer_filter, include_tests)
+                    .map_err(|e| (-32000, format!("overlap error: {e}")))?;
                 if as_json {
                     (
-                        format_impact_bundle_json_budgeted(
-                            target,
-                            &slices,
-                            &hits,
-                            hidden_tests,
+                        format_list_json_budgeted(
+                            "peers",
+                            &report.peers,
+                            json!({
+                                "current_worktree_id": report.current_worktree_id,
+                                "peers_checked": report.peers_checked,
+                                "total_collisions": report.total_collisions,
+                                "semantic_collisions": report.semantic_collisions,
+                                "signature_collisions": report.signature_collisions,
+                            }),
                             &fresh_snap,
                             max_tokens,
                         ),
@@ -992,48 +1045,96 @@ fn handle_tool_call(
                     )
                 } else {
                     let body_budget = max_tokens.saturating_sub(banner_tokens);
-                    let formatted = if slices.is_empty() {
-                        engine.format_impact(target, hops, &hits, hidden_tests, body_budget)
+                    (
+                        fcg_core::overlap::format_overlap(&report, body_budget),
+                        Some(max_tokens),
+                    )
+                }
+            } else {
+                let direction = match args
+                    .get("direction")
+                    .and_then(Value::as_str)
+                    .unwrap_or("callers")
+                {
+                    "callees" => ImpactDirection::Callees,
+                    "both" => ImpactDirection::Both,
+                    _ => ImpactDirection::Callers,
+                };
+                let hops = u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(2))
+                    .unwrap_or(2);
+                let include_tests = args
+                    .get("includeTests")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(mcp_cfg.include_tests_by_default);
+                let bundle = args.get("bundle").and_then(Value::as_bool).unwrap_or(false);
+                let (hits, hidden_tests) = engine
+                    .impact(target, direction, hops, include_tests)
+                    .map_err(|e| (-32000, format!("impact error: {e}")))?;
+                if bundle {
+                    let slices = if target.starts_with("git:") {
+                        Vec::new()
                     } else {
-                        let slice_budget = (body_budget * 55 / 100).min(body_budget);
-                        let slice_txt = format_slice_deduped(&slices, slice_budget, seen_slices);
-                        let impact_budget = body_budget.saturating_sub(estimate_tokens(&slice_txt));
-                        if impact_budget > 24 {
-                            let impact_txt = engine.format_impact(
+                        engine.slice(&[target.to_owned()], 2).unwrap_or_default()
+                    };
+                    if as_json {
+                        (
+                            format_impact_bundle_json_budgeted(
                                 target,
-                                hops,
+                                &slices,
                                 &hits,
                                 hidden_tests,
-                                impact_budget,
-                            );
-                            format!("{slice_txt}\n{impact_txt}")
+                                &fresh_snap,
+                                max_tokens,
+                            ),
+                            None,
+                        )
+                    } else {
+                        let body_budget = max_tokens.saturating_sub(banner_tokens);
+                        let formatted = if slices.is_empty() {
+                            engine.format_impact(target, hops, &hits, hidden_tests, body_budget)
                         } else {
-                            slice_txt
-                        }
-                    };
-                    (formatted, Some(max_tokens))
+                            let slice_budget = (body_budget * 55 / 100).min(body_budget);
+                            let slice_txt =
+                                format_slice_deduped(&slices, slice_budget, seen_slices);
+                            let impact_budget =
+                                body_budget.saturating_sub(estimate_tokens(&slice_txt));
+                            if impact_budget > 24 {
+                                let impact_txt = engine.format_impact(
+                                    target,
+                                    hops,
+                                    &hits,
+                                    hidden_tests,
+                                    impact_budget,
+                                );
+                                format!("{slice_txt}\n{impact_txt}")
+                            } else {
+                                slice_txt
+                            }
+                        };
+                        (formatted, Some(max_tokens))
+                    }
+                } else if as_json {
+                    (
+                        format_list_json_budgeted(
+                            "hits",
+                            &hits,
+                            json!({
+                                "target": target,
+                                "total": hits.len(),
+                                "hidden_tests": hidden_tests,
+                            }),
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        engine.format_impact(target, hops, &hits, hidden_tests, body_budget),
+                        Some(max_tokens),
+                    )
                 }
-            } else if as_json {
-                (
-                    format_list_json_budgeted(
-                        "hits",
-                        &hits,
-                        json!({
-                            "target": target,
-                            "total": hits.len(),
-                            "hidden_tests": hidden_tests,
-                        }),
-                        &fresh_snap,
-                        max_tokens,
-                    ),
-                    None,
-                )
-            } else {
-                let body_budget = max_tokens.saturating_sub(banner_tokens);
-                (
-                    engine.format_impact(target, hops, &hits, hidden_tests, body_budget),
-                    Some(max_tokens),
-                )
             }
         }
         "fcg_slice" => {
@@ -1067,25 +1168,44 @@ fn handle_tool_call(
                 let report = engine
                     .conflicts(&conflict_paths, context_lines)
                     .map_err(|e| (-32000, format!("conflicts error: {e}")))?;
-                format_report_response(
-                    as_json,
-                    json!({
-                        "total_files": report.total_files,
-                        "total_hunks": report.total_hunks,
-                        "files": report.files,
-                        "freshness": fresh_snap,
-                    }),
-                    max_tokens,
-                    banner_tokens,
-                    |b| fcg_core::conflicts::format_conflicts(&report, b),
-                )
+                if as_json {
+                    (
+                        format_list_json_budgeted(
+                            "files",
+                            &report.files,
+                            json!({
+                                "total_files": report.total_files,
+                                "total_hunks": report.total_hunks,
+                            }),
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        fcg_core::conflicts::format_conflicts(&report, body_budget),
+                        Some(max_tokens),
+                    )
+                }
             } else if !spans.is_empty()
                 && spans.iter().all(|s| s == "diff" || s.starts_with("diff:"))
             {
                 let mut git_ref: Option<String> = None;
                 let mut diff_paths: Vec<String> = Vec::new();
+                let mut summary_mode = false;
                 for s in &spans {
                     if let Some(rest) = s.strip_prefix("diff:") {
+                        let rest = if rest == "summary" {
+                            summary_mode = true;
+                            ""
+                        } else if let Some(after) = rest.strip_prefix("summary:") {
+                            summary_mode = true;
+                            after
+                        } else {
+                            rest
+                        };
                         if rest.is_empty() {
                             continue;
                         }
@@ -1109,19 +1229,31 @@ fn handle_tool_call(
                 let report = engine
                     .diff_hunks(git_ref.as_deref(), &diff_paths, context_lines)
                     .map_err(|e| (-32000, format!("diff error: {e}")))?;
-                format_report_response(
-                    as_json,
-                    json!({
-                        "git_ref": report.git_ref,
-                        "total_files": report.total_files,
-                        "total_hunks": report.total_hunks,
-                        "files": report.files,
-                        "freshness": fresh_snap,
-                    }),
-                    max_tokens,
-                    banner_tokens,
-                    |b| fcg_core::diff_slice::format_diff_hunks(&report, b),
-                )
+                if as_json {
+                    (
+                        format_list_json_budgeted(
+                            "files",
+                            &report.files,
+                            json!({
+                                "git_ref": report.git_ref,
+                                "summary": summary_mode,
+                                "total_files": report.total_files,
+                                "total_hunks": report.total_hunks,
+                            }),
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    let formatted = if summary_mode {
+                        fcg_core::diff_slice::format_diff_summary(&report, body_budget)
+                    } else {
+                        fcg_core::diff_slice::format_diff_hunks(&report, body_budget)
+                    };
+                    (formatted, Some(max_tokens))
+                }
             } else {
                 let slices = engine
                     .slice(&spans, context_lines)
@@ -1139,6 +1271,118 @@ fn handle_tool_call(
                     )
                 }
             }
+        }
+        "fcg_edit_symbol" => {
+            if !allow_edits {
+                return Err((
+                    -32602,
+                    "fcg_edit_symbol requires `fcg mcp --allow-edits`".to_owned(),
+                ));
+            }
+            let target = args
+                .get("target")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: target".to_owned()))?;
+            let op_str = args
+                .get("op")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: op".to_owned()))?;
+            let op = match op_str {
+                "replace" => fcg_core::edit::SymbolEditOp::Replace,
+                "insert_before" => fcg_core::edit::SymbolEditOp::InsertBefore,
+                "insert_after" => fcg_core::edit::SymbolEditOp::InsertAfter,
+                "delete" => fcg_core::edit::SymbolEditOp::Delete,
+                other => {
+                    return Err((
+                        -32602,
+                        format!(
+                        "Invalid op `{other}` (expected replace|insert_before|insert_after|delete)"
+                    ),
+                    ))
+                }
+            };
+            let body = args.get("body").and_then(Value::as_str);
+            let expected_hash = args.get("expectedHash").and_then(Value::as_str);
+            let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+            let res = engine
+                .edit_symbol(fcg_core::edit::SymbolEditRequest {
+                    target,
+                    op,
+                    body,
+                    expected_hash,
+                    apply,
+                })
+                .map_err(|e| (-32000, format!("edit error: {e}")))?;
+            if res.applied {
+                seen_slices.remove(&res.path);
+            }
+            let out = if as_json {
+                serde_json::to_string_pretty(&res).unwrap_or_default()
+            } else {
+                let mode = if res.applied { "applied" } else { "preview" };
+                format!(
+                    "edit {} ({mode}): {}#{} (L{}-L{}, {} -> {})\n{}",
+                    res.op,
+                    res.path,
+                    res.symbol,
+                    res.line_start,
+                    res.line_end,
+                    &res.old_hash[..12.min(res.old_hash.len())],
+                    &res.new_hash[..12.min(res.new_hash.len())],
+                    res.diff
+                )
+            };
+            (out, None)
+        }
+        "fcg_lsp_rename" => {
+            if !allow_edits {
+                return Err((
+                    -32602,
+                    "fcg_lsp_rename requires `fcg mcp --allow-edits`".to_owned(),
+                ));
+            }
+            let file = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: path".to_owned()))?;
+            let line = args
+                .get("line")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or((-32602, "Missing required integer field: line".to_owned()))?;
+            let col = args
+                .get("col")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(1);
+            let new_name = args
+                .get("newName")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: newName".to_owned()))?;
+            let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
+            let broker = fcg_lsp::LspBroker::default();
+            let res = broker
+                .rename(
+                    &engine.paths().repo_root,
+                    Path::new(file),
+                    line,
+                    col,
+                    new_name,
+                    apply,
+                )
+                .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
+            if res.applied {
+                for f in &res.files {
+                    seen_slices.remove(&f.path);
+                }
+                let _ = engine.sync();
+            }
+            let out = if as_json {
+                serde_json::to_string_pretty(&res).unwrap_or_default()
+            } else {
+                fcg_lsp::format_rename(&res)
+            };
+            (out, None)
         }
         _ => return Err((-32602, format!("Unknown tool: {name}"))),
     };
@@ -1158,22 +1402,6 @@ fn handle_tool_call(
     }))
 }
 
-fn format_report_response(
-    as_json: bool,
-    json_payload: Value,
-    max_tokens: usize,
-    banner_tokens: usize,
-    format_text: impl FnOnce(usize) -> String,
-) -> (String, Option<usize>) {
-    if as_json {
-        let s = serde_json::to_string_pretty(&json_payload).unwrap_or_default();
-        (fcg_core::budget::enforce_token_budget(&s, max_tokens), None)
-    } else {
-        let body_budget = max_tokens.saturating_sub(banner_tokens);
-        (format_text(body_budget), Some(max_tokens))
-    }
-}
-
 fn read_only_annotations() -> Value {
     json!({
         "readOnlyHint": true,
@@ -1183,7 +1411,56 @@ fn read_only_annotations() -> Value {
     })
 }
 
-fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
+fn edit_annotations() -> Value {
+    json!({
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+    })
+}
+
+fn opt_in_edit_tool_definitions() -> [Value; 2] {
+    let ann = edit_annotations();
+    [
+        json!({
+            "name": "fcg_edit_symbol",
+            "description": "AST-bounded symbolic edit (replace, insert_before, insert_after, delete) for `path#Symbol` or unique `Symbol` with tree-sitter syntax gate and blake3 stale-hash guard. Defaults to read-only diff preview (`apply: false`).",
+            "annotations": ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "description": "Target symbol (`path#Symbol` or unique `Symbol`)." },
+                    "op": { "type": "string", "enum": ["replace", "insert_before", "insert_after", "delete"] },
+                    "body": { "type": "string", "description": "Replacement or inserted source text (required except for delete)." },
+                    "expectedHash": { "type": "string", "description": "Optional blake3 file hash guard." },
+                    "apply": { "type": "boolean", "default": false, "description": "Write atomically to disk when true; preview diff only when false." },
+                    "json": { "type": "boolean", "default": false }
+                },
+                "required": ["target", "op"]
+            }
+        }),
+        json!({
+            "name": "fcg_lsp_rename",
+            "description": "Semantic cross-file LSP rename at 1-indexed (line, col) with all-or-nothing in-memory preflight and canonical root jail. Defaults to read-only diff preview (`apply: false`).",
+            "annotations": ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path." },
+                    "line": { "type": "integer", "minimum": 1 },
+                    "col": { "type": "integer", "minimum": 1, "default": 1 },
+                    "newName": { "type": "string", "description": "New identifier name." },
+                    "apply": { "type": "boolean", "default": false, "description": "Commit all preflighted file edits atomically when true; preview only when false." },
+                    "json": { "type": "boolean", "default": false }
+                },
+                "required": ["path", "line", "newName"]
+            }
+        }),
+    ]
+}
+
+fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value {
     let ann = read_only_annotations();
     let mcp = &engine.config().mcp;
     let explore_tool = json!({
@@ -1205,11 +1482,15 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
         }
     });
 
-    if explore_only {
-        return json!([explore_tool]);
+    if opts.explore_only {
+        let mut tools = vec![explore_tool];
+        if opts.allow_edits {
+            tools.extend(opt_in_edit_tool_definitions());
+        }
+        return Value::Array(tools);
     }
 
-    json!([
+    let mut tools = json!([
         explore_tool,
         {
             "name": "fcg_find",
@@ -1247,12 +1528,12 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
         },
         {
             "name": "fcg_impact",
-            "description": "Ranked blast radius (callers/callees/importers) for a symbol, file, or git diff ref. Pass bundle=true to include the target definition body in one call.",
+            "description": "Ranked blast radius (callers/callees/importers) for a symbol, file, git diff ref, or sibling worktree overlap (`overlap:all`, `overlap:<id>`, `worktree:<id>`). Pass bundle=true to include the target definition body in one call.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "Symbol name, repo-relative path, or git:<ref>." },
+                    "target": { "type": "string", "description": "Symbol name, repo-relative path, git:<ref>, or overlap:all / overlap:<worktree_id>." },
                     "direction": { "type": "string", "enum": ["callers", "callees", "both"], "default": "callers" },
                     "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 4 },
                     "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
@@ -1265,7 +1546,7 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
         },
         {
             "name": "fcg_slice",
-            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, bare SymbolName, conflicts:<path>, or diff[:<ref>]:<path>) for 1-8 locations instead of full files.",
+            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, bare SymbolName, conflicts:<path>, diff[:<ref>]:<path>, or diff:summary[:<ref>]) for 1-8 locations instead of full files.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
@@ -1289,7 +1570,13 @@ fn tool_definitions(engine: &Engine, explore_only: bool) -> Value {
                 }
             }
         }
-    ])
+    ]);
+    if opts.allow_edits {
+        if let Some(arr) = tools.as_array_mut() {
+            arr.extend(opt_in_edit_tool_definitions());
+        }
+    }
+    tools
 }
 
 fn parse_numbered_slice_lines(content: &str, fallback_start: u32) -> Vec<(u32, u64, &str)> {
@@ -2241,6 +2528,174 @@ mod tests {
             "standby watcher should promote once leader drops"
         );
         drop(promoted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allow_edits_is_opt_in_and_defaults_to_preview() {
+        let dir = make_temp_repo("allow_edits");
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        let mut cache = SliceSessionCache::new();
+
+        // Default mode: strictly 6 read-only tools and rejects fcg_edit_symbol
+        let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let default_list =
+            handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("list");
+        let default_tools = default_list["result"]["tools"].as_array().expect("tools");
+        assert_eq!(default_tools.len(), 6);
+
+        let edit_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_edit_symbol",
+                "arguments": {
+                    "target": "src/lib.rs#target_fn",
+                    "op": "replace",
+                    "body": "pub fn target_fn() -> i32 {\n    99\n}"
+                }
+            }
+        });
+        let blocked =
+            handle_request(&engine, &freshness, false, &mut cache, &edit_req).expect("blocked");
+        assert!(blocked.get("error").is_some(), "expected error: {blocked}");
+
+        // Opt-in mode: 8 tools, preview does not modify disk, apply=true commits atomically
+        let opts = McpServeOptions {
+            explore_only: false,
+            allow_edits: true,
+        };
+        let opt_list =
+            handle_request_with_options(&engine, &freshness, opts, &mut cache, &list_req)
+                .expect("opt list");
+        let opt_tools = opt_list["result"]["tools"].as_array().expect("opt tools");
+        assert_eq!(opt_tools.len(), 8);
+
+        let preview = handle_request_with_options(&engine, &freshness, opts, &mut cache, &edit_req)
+            .expect("preview");
+        let preview_txt = preview["result"]["content"][0]["text"]
+            .as_str()
+            .expect("preview text");
+        assert!(preview_txt.contains("(preview)"), "preview={preview_txt}");
+        assert!(std::fs::read_to_string(dir.join("src/lib.rs"))
+            .unwrap()
+            .contains("42"));
+
+        let apply_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_edit_symbol",
+                "arguments": {
+                    "target": "src/lib.rs#target_fn",
+                    "op": "replace",
+                    "body": "pub fn target_fn() -> i32 {\n    99\n}",
+                    "apply": true
+                }
+            }
+        });
+        let applied =
+            handle_request_with_options(&engine, &freshness, opts, &mut cache, &apply_req)
+                .expect("applied");
+        let applied_txt = applied["result"]["content"][0]["text"]
+            .as_str()
+            .expect("applied text");
+        assert!(applied_txt.contains("(applied)"), "applied={applied_txt}");
+        assert!(std::fs::read_to_string(dir.join("src/lib.rs"))
+            .unwrap()
+            .contains("99"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_overlap_and_diff_summary_preserve_6_tool_schema_and_budgeted_json() {
+        let dir = make_temp_repo("overlap_diff_mcp");
+        let git_cmd = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .expect("git");
+            assert!(st.success(), "git {args:?} failed");
+        };
+        git_cmd(&["init", "-b", "main"]);
+        git_cmd(&["config", "user.email", "test@fcg.local"]);
+        git_cmd(&["config", "user.name", "FCG Test"]);
+        git_cmd(&["add", "."]);
+        git_cmd(&["commit", "-m", "init"]);
+
+        // Edit src/lib.rs so diff:summary has a modified symbol.
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn target_fn() -> i32 {\n    100\n}\n\npub fn caller_fn() -> i32 {\n    target_fn()\n}\n",
+        )
+        .expect("edit lib.rs");
+
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        let mut cache = SliceSessionCache::new();
+
+        // 1. Default schema stays strictly 6 tools.
+        let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let list_resp =
+            handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("list");
+        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 6);
+
+        // 2. fcg_impact target="overlap:all" works in both text and budgeted JSON modes.
+        for as_json in [false, true] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "fcg_impact",
+                    "arguments": { "target": "overlap:all", "maxTokens": 256, "json": as_json }
+                }
+            });
+            let resp = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp");
+            let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+            assert!(estimate_tokens(text) <= 256, "exceeded budget: {text}");
+            if as_json {
+                let v: Value = serde_json::from_str(text).expect("valid overlap JSON");
+                assert_eq!(v["peers_checked"], 0);
+                assert!(v.get("freshness").is_some());
+            } else {
+                assert!(text.contains("# fcg_overlap"), "text={text}");
+            }
+        }
+
+        // 3. fcg_slice spans=["diff:summary:HEAD"] returns compact symbol summary + valid JSON.
+        for as_json in [false, true] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "fcg_slice",
+                    "arguments": { "spans": ["diff:summary:HEAD"], "maxTokens": 256, "json": as_json }
+                }
+            });
+            let resp = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp");
+            let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+            assert!(estimate_tokens(text) <= 256, "exceeded budget: {text}");
+            if as_json {
+                let v: Value = serde_json::from_str(text).expect("valid diff summary JSON");
+                assert_eq!(v["summary"], Value::Bool(true));
+                assert_eq!(v["total_files"], 1);
+            } else {
+                assert!(text.contains("# fcg_diff_summary"), "text={text}");
+                assert!(text.contains("target_fn"), "text={text}");
+            }
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -40,6 +40,9 @@ pub enum LspError {
     #[error("language server closed its connection unexpectedly")]
     ServerClosed,
 
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
     #[error("internal lock poisoned")]
     LockPoisoned,
 }
@@ -60,6 +63,7 @@ impl LspError {
             Self::Timeout { .. } => "LSP_TIMEOUT",
             Self::RpcError { .. } => "LSP_RPC_ERROR",
             Self::ServerClosed => "LSP_SERVER_CLOSED",
+            Self::InvalidInput(_) => "LSP_INVALID_INPUT",
             Self::LockPoisoned => "LSP_LOCK_POISONED",
         }
     }

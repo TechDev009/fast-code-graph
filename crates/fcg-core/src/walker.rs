@@ -16,6 +16,7 @@ const BINARY_SNIFF_BYTES: usize = 8192;
 /// `force_include` passes ever crawl them.
 const PRUNED_DIRS: &[&str] = &[
     ".git",
+    ".jj",
     "node_modules",
     ".next",
     ".nuxt",

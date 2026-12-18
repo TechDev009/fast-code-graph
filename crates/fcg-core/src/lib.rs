@@ -4,12 +4,14 @@ pub mod cas;
 pub mod config;
 pub mod conflicts;
 pub mod diff_slice;
+pub mod edit;
 pub mod extract;
 pub mod git_worktree;
 pub mod graph;
 pub mod health;
 pub mod ids;
 pub mod ir;
+pub mod overlap;
 pub mod refs;
 pub mod resolve;
 pub mod review;
@@ -684,6 +686,12 @@ impl Engine {
         if manifest_dirty {
             self.manifest.save_atomic(&manifest_data)?;
         }
+        if manifest_dirty || !self.paths.worktree_dir.join("meta.json").is_file() {
+            let _ = crate::git_worktree::write_worktree_meta(
+                &self.paths,
+                manifest_data.git_head.clone(),
+            );
+        }
         let _ = fs::remove_file(self.pending_marker());
 
         if let Ok(mut guard) = self.last_verified.write() {
@@ -1189,6 +1197,21 @@ impl Engine {
         context_lines: u32,
     ) -> Result<crate::conflicts::ConflictsReport, FcgError> {
         crate::conflicts::find_conflicts(self, paths, context_lines)
+    }
+
+    /// Compare the current worktree against sibling worktrees sharing the same CAS to detect
+    /// direct signature drift and cross-worktree semantic caller collisions.
+    pub fn overlap(
+        &self,
+        target_worktree_id: Option<&str>,
+        include_tests: bool,
+    ) -> Result<crate::overlap::OverlapReport, FcgError> {
+        crate::overlap::detect_overlap(self, target_worktree_id, include_tests)
+    }
+
+    /// Removes orphaned `worktrees/<id>/` index directories whose checkout no longer exists on disk.
+    pub fn prune_stale_worktrees(&self) -> Result<usize, FcgError> {
+        crate::git_worktree::prune_stale_worktrees(&self.paths.common_dir, &self.paths.worktree_id)
     }
 
     /// Returns skeleton signatures + line spans for 1..=10 repo-relative paths.
@@ -2244,12 +2267,15 @@ impl Engine {
     pub fn clean(&self, include_cas: bool) -> Result<CleanStats, FcgError> {
         let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut removed_files = 0usize;
+        let meta_path = self.paths.worktree_dir.join("meta.json");
+        let pending_path = self.pending_marker();
         for path in [
             &self.paths.manifest_path,
             &self.paths.graph_csr_path,
             &self.paths.trigram_idx_path,
             &self.paths.bm25_idx_path,
-            &self.pending_marker(),
+            &meta_path,
+            &pending_path,
         ] {
             if path.is_file() && fs::remove_file(path).is_ok() {
                 removed_files += 1;

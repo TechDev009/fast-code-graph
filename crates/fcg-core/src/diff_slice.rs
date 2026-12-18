@@ -148,18 +148,22 @@ pub fn extract_diff_hunks(
     })
 }
 
-/// Format diff hunks compactly with a hard token budget.
-pub fn format_diff_hunks(report: &DiffHunksReport, max_tokens: usize) -> String {
+fn diff_writer(label: &str, report: &DiffHunksReport, max_tokens: usize) -> BudgetedWriter {
     let ref_tag = report
         .git_ref
         .as_deref()
         .map(|r| format!(" ref={r}"))
         .unwrap_or_default();
     let header = format!(
-        "# fcg_diff{ref_tag} files={} hunks={}",
+        "# {label}{ref_tag} files={} hunks={}",
         report.total_files, report.total_hunks
     );
-    let mut w = BudgetedWriter::new(&header, max_tokens);
+    BudgetedWriter::new(&header, max_tokens)
+}
+
+/// Format diff hunks compactly with a hard token budget.
+pub fn format_diff_hunks(report: &DiffHunksReport, max_tokens: usize) -> String {
+    let mut w = diff_writer("fcg_diff", report, max_tokens);
     if report.files.is_empty() {
         let _ = w.push_line("(no diff hunks)");
         return w.finish(None);
@@ -189,6 +193,61 @@ pub fn format_diff_hunks(report: &DiffHunksReport, max_tokens: usize) -> String 
                 if !w.push_line(line) {
                     return w.finish(Some("narrow with explicit paths or higher --max-tokens"));
                 }
+            }
+        }
+    }
+    w.finish(None)
+}
+
+/// Format a compact 1-line-per-symbol diff summary (`+added/-removed` counts without hunk bodies)
+/// so agents can triage multi-file branches in a few hundred tokens before slicing specific symbols.
+pub fn format_diff_summary(report: &DiffHunksReport, max_tokens: usize) -> String {
+    let mut w = diff_writer("fcg_diff_summary", report, max_tokens);
+    if report.files.is_empty() {
+        let _ = w.push_line("(no diff hunks)");
+        return w.finish(None);
+    }
+
+    for file in &report.files {
+        let mut by_sym: Vec<(Option<&str>, usize, usize, u32, u32)> = Vec::new();
+        for hunk in &file.hunks {
+            let added = hunk
+                .lines
+                .iter()
+                .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+                .count();
+            let removed = hunk
+                .lines
+                .iter()
+                .filter(|l| l.starts_with('-') && !l.starts_with("---"))
+                .count();
+            let end_line = hunk
+                .new_start
+                .saturating_add(hunk.new_count.saturating_sub(1))
+                .max(hunk.new_start);
+            let sym = hunk.enclosing.as_deref();
+            if let Some(entry) = by_sym.iter_mut().find(|e| e.0 == sym) {
+                entry.1 += added;
+                entry.2 += removed;
+                entry.3 = entry.3.min(hunk.new_start);
+                entry.4 = entry.4.max(end_line);
+            } else {
+                by_sym.push((sym, added, removed, hunk.new_start, end_line));
+            }
+        }
+        for (sym, added, removed, start, end) in by_sym {
+            let line = match sym {
+                Some(name) => format!(
+                    "MOD {}#{} (L{}-L{}, +{}/-{})",
+                    file.path, name, start, end, added, removed
+                ),
+                None => format!(
+                    "MOD {}:{}..{} (+{}/-{})",
+                    file.path, start, end, added, removed
+                ),
+            };
+            if !w.push_line(&line) {
+                return w.finish(Some("narrow with explicit paths or higher --max-tokens"));
             }
         }
     }

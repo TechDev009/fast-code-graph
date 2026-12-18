@@ -10,6 +10,7 @@ use crate::error::LspError;
 use crate::registry::{
     builtin_spec, detect_project_root, resolve_server_binary, LspLanguage, ServerSpec,
 };
+use crate::rename::{plan_and_optionally_apply_workspace_edit, validate_new_name, LspRenameResult};
 use crate::security::{canonicalize_root, resolve_contained_file};
 use crate::translate::{
     parse_call_hierarchy, parse_diagnostics, parse_document_symbols, parse_hover, parse_locations,
@@ -368,6 +369,34 @@ impl LspBroker {
             direction,
             limit,
         ))
+    }
+
+    /// Computes (and optionally atomically applies) a cross-file `textDocument/rename`
+    /// at 1-indexed `(line, col)`.
+    ///
+    /// Always preflights 100% of affected files in memory (canonical root jail, sensitive-file
+    /// block, non-overlapping UTF-16 ranges, and rejecting create/rename/delete resource ops)
+    /// before writing anything to disk.
+    pub fn rename(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        new_name: &str,
+        apply: bool,
+    ) -> Result<LspRenameResult, LspError> {
+        let validated = validate_new_name(new_name)?;
+        let q = self.prepare_file_query(root, file, true)?;
+        let params = json!({
+            "textDocument": { "uri": q.uri },
+            "position": to_lsp_position(line, col),
+            "newName": validated
+        });
+        let raw = self.run_guarded(&q.key, || {
+            q.client.request("textDocument/rename", params, q.timeout)
+        })?;
+        plan_and_optionally_apply_workspace_edit(&q.canonical_root, validated, &raw, apply)
     }
 
     fn prepare_file_query(

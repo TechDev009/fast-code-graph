@@ -1,9 +1,55 @@
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::LspError;
 
 /// Maximum byte length allowed for a workspace-relative path argument.
 pub const MAX_PATH_LEN: usize = 4096;
+
+/// Maximum document size (4 MiB) read or written by LSP operations.
+pub const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Reads a UTF-8 file up to `max_bytes`, failing closed if the file exceeds the cap
+/// or is not valid UTF-8.
+pub fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String, LspError> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(LspError::InvalidInput(format!(
+            "file exceeds {max_bytes} byte limit: {}",
+            path.display()
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|_| LspError::InvalidInput(format!("file is not valid UTF-8: {}", path.display())))
+}
+
+/// Returns `true` if `rel_unix` points to a sensitive secret, key, or VCS metadata file
+/// that automated edits/renames must never modify.
+pub fn is_sensitive_rel_path(rel_unix: &str) -> bool {
+    let lower = rel_unix.to_ascii_lowercase();
+    for seg in lower.split('/') {
+        if matches!(seg, ".git" | ".ssh" | ".aws" | ".gnupg") {
+            return true;
+        }
+    }
+    let name = lower.rsplit('/').next().unwrap_or("");
+    if name == ".env" || name.starts_with(".env.") {
+        return true;
+    }
+    if matches!(
+        name,
+        "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | ".npmrc" | ".pypirc" | ".netrc"
+    ) {
+        return true;
+    }
+    matches!(
+        Path::new(name).extension().and_then(|e| e.to_str()),
+        Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore")
+    )
+}
 
 /// Canonicalizes a workspace root directory and verifies it exists and is a directory.
 pub fn canonicalize_root(root: &Path) -> Result<PathBuf, LspError> {
