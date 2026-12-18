@@ -153,7 +153,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
     match action {
         LspAction::Serve { path } => fcg_lsp::serve_stdio(&path),
         LspAction::Status { path, json } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let report = broker.status(&path)?;
             if json {
                 println!(
@@ -173,7 +173,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             limit,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let locs = broker.definition(&path, &file, line, col, limit)?;
             print_locations("definition", &file, line, col, &locs, json);
             Ok(())
@@ -187,7 +187,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             limit,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let locs = broker.references(&path, &file, line, col, !no_declaration, limit)?;
             print_locations("references", &file, line, col, &locs, json);
             Ok(())
@@ -199,7 +199,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             path,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let hover = broker.hover(&path, &file, line, col)?;
             if json {
                 println!(
@@ -220,7 +220,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             limit,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let diags = broker.diagnostics(&path, &file, severity.as_deref(), limit)?;
             if json {
                 println!(
@@ -238,7 +238,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             limit,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let syms = broker.symbols(&path, &file, limit)?;
             if json {
                 println!(
@@ -259,7 +259,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             limit,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let dir = CallDirection::parse(&direction);
             let edges = broker.call_hierarchy(&path, &file, line, col, dir, limit)?;
             if json {
@@ -296,7 +296,7 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             path,
             json,
         } => {
-            let broker = LspBroker::default();
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let res = broker.rename(&path, &file, line, col, &new_name, apply)?;
             if res.applied {
                 if let Ok(engine) = Engine::open(&path) {

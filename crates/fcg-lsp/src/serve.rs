@@ -14,7 +14,7 @@ use crate::translate::CallDirection;
 /// Designed for Runrail Desktop (`FcgPool`-style persistent worker) and Runrail Core (TS/Bun).
 pub fn serve_stdio(root: &Path) -> Result<(), LspError> {
     let canonical_root = canonicalize_root(root)?;
-    let broker = LspBroker::new(LspBrokerConfig::default());
+    let broker = LspBroker::with_user_config(LspBrokerConfig::default());
 
     let stdin = io::stdin();
     let stdout = io::stdout();

@@ -159,6 +159,16 @@ impl LspBroker {
         }
     }
 
+    /// Creates a new broker and applies validated overrides from the user-owned
+    /// `~/.config/fcg/lsp.toml` (never from untrusted repository files).
+    pub fn with_user_config(config: LspBrokerConfig) -> Self {
+        let broker = Self::new(config);
+        for spec in crate::user_config::load_user_specs() {
+            let _ = broker.register_spec(spec);
+        }
+        broker
+    }
+
     /// Registers a custom `ServerSpec` override for a language group.
     pub fn register_spec(&self, spec: ServerSpec) -> Result<(), LspError> {
         let mut inner = self.inner.lock().map_err(|_| LspError::LockPoisoned)?;
