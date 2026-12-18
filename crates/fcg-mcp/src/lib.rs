@@ -549,7 +549,7 @@ pub fn watch_repo(repo_root: &Path) -> Result<(), FcgError> {
 pub struct McpServeOptions {
     /// Expose only the unified `fcg_explore` tool.
     pub explore_only: bool,
-    /// Opt-in flag to expose `fcg_edit_symbol` and `fcg_lsp_rename` (both default to preview-only).
+    /// Opt-in flag to expose `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
     pub allow_edits: bool,
 }
 
@@ -1338,32 +1338,14 @@ fn handle_tool_call(
             (out, None)
         }
         "fcg_lsp_rename" => {
-            if !allow_edits {
-                return Err((
-                    -32602,
-                    "fcg_lsp_rename requires `fcg mcp --allow-edits`".to_owned(),
-                ));
-            }
-            let file = args
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or((-32602, "Missing required field: path".to_owned()))?;
-            let line = args
-                .get("line")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .ok_or((-32602, "Missing required integer field: line".to_owned()))?;
-            let col = args
-                .get("col")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .unwrap_or(1);
+            require_allow_edits(allow_edits, "fcg_lsp_rename")?;
+            let (file, line, col) = parse_lsp_position(args)?;
             let new_name = args
                 .get("newName")
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: newName".to_owned()))?;
             let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
-            let broker = fcg_lsp::LspBroker::default();
+            let broker = fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let res = broker
                 .rename(
                     &engine.paths().repo_root,
@@ -1384,6 +1366,50 @@ fn handle_tool_call(
                 serde_json::to_string_pretty(&res).unwrap_or_default()
             } else {
                 fcg_lsp::format_rename(&res)
+            };
+            (out, None)
+        }
+        "fcg_lsp_definition" => {
+            require_allow_edits(allow_edits, "fcg_lsp_definition")?;
+            let (file, line, col) = parse_lsp_position(args)?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(25)
+                .clamp(1, 200);
+            let broker = fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let locs = broker
+                .definition(&engine.paths().repo_root, Path::new(file), line, col, limit)
+                .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
+            let out = if as_json {
+                serde_json::to_string_pretty(&locs).unwrap_or_default()
+            } else {
+                fcg_lsp::format_locations(&format!("definition {file}:{line}:{col}"), &locs)
+            };
+            (out, None)
+        }
+        "fcg_lsp_diagnostics" => {
+            require_allow_edits(allow_edits, "fcg_lsp_diagnostics")?;
+            let file = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: path".to_owned()))?;
+            let severity = args.get("severity").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(100)
+                .clamp(1, 500);
+            let broker = fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let diags = broker
+                .diagnostics(&engine.paths().repo_root, Path::new(file), severity, limit)
+                .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
+            let out = if as_json {
+                serde_json::to_string_pretty(&diags).unwrap_or_default()
+            } else {
+                fcg_lsp::format_diagnostics(file, &diags)
             };
             (out, None)
         }
@@ -1423,13 +1449,40 @@ fn edit_annotations() -> Value {
     })
 }
 
-fn opt_in_edit_tool_definitions() -> [Value; 2] {
-    let ann = edit_annotations();
+fn require_allow_edits(allow_edits: bool, tool: &str) -> Result<(), (i64, String)> {
+    if allow_edits {
+        Ok(())
+    } else {
+        Err((-32602, format!("{tool} requires `fcg mcp --allow-edits`")))
+    }
+}
+
+fn parse_lsp_position(args: &Value) -> Result<(&str, u32, u32), (i64, String)> {
+    let file = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or((-32602, "Missing required field: path".to_owned()))?;
+    let line = args
+        .get("line")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or((-32602, "Missing required integer field: line".to_owned()))?;
+    let col = args
+        .get("col")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(1);
+    Ok((file, line, col))
+}
+
+fn opt_in_edit_tool_definitions() -> [Value; 4] {
+    let edit_ann = edit_annotations();
+    let ro_ann = read_only_annotations();
     [
         json!({
             "name": "fcg_edit_symbol",
             "description": "AST-bounded symbolic edit (replace, insert_before, insert_after, delete) for `path#Symbol` or unique `Symbol` with tree-sitter syntax gate and blake3 stale-hash guard. Defaults to read-only diff preview (`apply: false`).",
-            "annotations": ann,
+            "annotations": edit_ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1447,7 +1500,7 @@ fn opt_in_edit_tool_definitions() -> [Value; 2] {
         json!({
             "name": "fcg_lsp_rename",
             "description": "Semantic cross-file LSP rename at 1-indexed (line, col) with all-or-nothing in-memory preflight and canonical root jail. Defaults to read-only diff preview (`apply: false`).",
-            "annotations": ann,
+            "annotations": edit_ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1459,6 +1512,37 @@ fn opt_in_edit_tool_definitions() -> [Value; 2] {
                     "json": { "type": "boolean", "default": false }
                 },
                 "required": ["path", "line", "newName"]
+            }
+        }),
+        json!({
+            "name": "fcg_lsp_definition",
+            "description": "Semantic LSP go-to-definition at 1-indexed (line, col) using the user-configured language server.",
+            "annotations": ro_ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path." },
+                    "line": { "type": "integer", "minimum": 1 },
+                    "col": { "type": "integer", "minimum": 1, "default": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 25 },
+                    "json": { "type": "boolean", "default": false }
+                },
+                "required": ["path", "line"]
+            }
+        }),
+        json!({
+            "name": "fcg_lsp_diagnostics",
+            "description": "Semantic LSP diagnostics (errors/warnings/info/hints) for a workspace-relative file using the user-configured language server.",
+            "annotations": ro_ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path." },
+                    "severity": { "type": "string", "enum": ["all", "error", "warning", "info", "hint"], "default": "all" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 },
+                    "json": { "type": "boolean", "default": false }
+                },
+                "required": ["path"]
             }
         }),
     ]
@@ -2547,7 +2631,7 @@ mod tests {
         let freshness = FreshnessState::default();
         let mut cache = SliceSessionCache::new();
 
-        // Default mode: strictly 6 read-only tools and rejects fcg_edit_symbol
+        // Default mode: strictly 6 read-only tools and rejects opt-in edit/LSP tools
         let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
         let default_list =
             handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("list");
@@ -2567,11 +2651,33 @@ mod tests {
                 }
             }
         });
-        let blocked =
-            handle_request(&engine, &freshness, false, &mut cache, &edit_req).expect("blocked");
-        assert!(blocked.get("error").is_some(), "expected error: {blocked}");
+        for blocked_req in [
+            edit_req.clone(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "fcg_lsp_definition",
+                    "arguments": { "path": "src/lib.rs", "line": 1 }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "fcg_lsp_diagnostics",
+                    "arguments": { "path": "src/lib.rs" }
+                }
+            }),
+        ] {
+            let blocked = handle_request(&engine, &freshness, false, &mut cache, &blocked_req)
+                .expect("blocked");
+            assert!(blocked.get("error").is_some(), "expected error: {blocked}");
+        }
 
-        // Opt-in mode: 8 tools, preview does not modify disk, apply=true commits atomically
+        // Opt-in mode: 10 tools, preview does not modify disk, apply=true commits atomically
         let opts = McpServeOptions {
             explore_only: false,
             allow_edits: true,
@@ -2580,7 +2686,7 @@ mod tests {
             handle_request_with_options(&engine, &freshness, opts, &mut cache, &list_req)
                 .expect("opt list");
         let opt_tools = opt_list["result"]["tools"].as_array().expect("opt tools");
-        assert_eq!(opt_tools.len(), 8);
+        assert_eq!(opt_tools.len(), 10);
 
         let preview = handle_request_with_options(&engine, &freshness, opts, &mut cache, &edit_req)
             .expect("preview");
