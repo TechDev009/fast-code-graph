@@ -144,14 +144,32 @@ Measured on a real **4,690-file** polyglot TypeScript/Rust/TOML/JSON/Markdown/YA
 | **`CodeGraphContext`** | Timeout (>180 s) | — | 0.04 MB | 522.55 ms | 29 / 3,728 tok | 3.71 ms *(empty)* | 1.87 ms *(empty)* | No slice tool | 0/4 |
 | **`codegraph`** | Failed | — | — | 284.83 ms | 1 / 495 tok | Failed | Failed | Failed | 0/4 |
 
-### 3. Multi-Repo Scale & Live MCP Latency ([`bench/multi_repo.py`](bench/multi_repo.py))
+### 3. Head-to-Head vs. Serena MCP (Rust Repository)
+
+Measured over MCP stdio on this repository (`crates/fcg-core/src/edit.rs#edit_batch`, `fcg` release build vs. Serena v2 backed by `rust-analyzer`); reproduce anytime with [`scripts/bench_vs_serena.py`](scripts/bench_vs_serena.py).
+
+| Metric | **`fcg` MCP** | Serena MCP | Advantage |
+| :--- | ---: | ---: | :--- |
+| **MCP Init Latency** | **4.74 ms** | 797.68 ms | **168× faster** |
+| **Exposed Tool Count** | **6** | 29 | **4.8× fewer** |
+| **Tool Schema Tokens / Turn** | **1,198** | 9,870 | **8.2× smaller** (-8,672 tok/turn) |
+| **File Overview Latency** | **35.91 ms** | 11,822.06 ms | **329× faster** |
+| **File Overview Tokens** | **156** | 172 | **9.3% smaller** (-16 tok) |
+| **Symbol + Body Latency** | **1.78 ms** | 5.42 ms | **3.0× faster** |
+| **Symbol + Body Tokens** | 1,095 | **1,059** | Tie (+36 tok for line-number prefixes) |
+| **Callers / Refs Latency** | **0.10 ms** | 5,650.22 ms | **56,502× faster** |
+| **Callers / Refs Tokens** | **124** | 258 | **2.1× smaller** (-134 tok) |
+
+Across the full 4-step workflow (1 init + 3 calls): **`42.53 ms` vs. `18,275.38 ms` (430× faster)** and **`2,573` vs. `11,359` tokens (77.3% fewer tokens)**.
+
+### 4. Multi-Repo Scale & Live MCP Latency ([`bench/multi_repo.py`](bench/multi_repo.py))
 
 | Repository | Files | Symbols | Edges | Cold Index | Warm Sync | 1-File Edit | Disk | MCP Init | Find p50/p95 | Impact p50/p95 | Slice p50 | Avg Token Savings |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `fast-code-graph` | 62 | 891 | 1,666 | 73.5 ms | 7.6 ms | 6.8 ms | 1.62 MB | 5.64 ms | **0.05** / 1.48 ms | **0.05** / 0.07 ms | **0.11 ms** | **97.5%** |
 | `nifra` | 4,690 | 50,068 | 233,871 | 2,485.0 ms | 218.9 ms | 171.5 ms | 60.64 MB | 5.59 ms | **0.08** / 74.42 ms | **0.18** / 0.47 ms | **0.68 ms** | **76.9%** |
 
-### 4. 12-Task Retrieval & Token-Savings Evaluation ([`bench/agent_eval.py`](bench/agent_eval.py))
+### 5. 12-Task Retrieval & Token-Savings Evaluation ([`bench/agent_eval.py`](bench/agent_eval.py))
 
 Comparing baseline `git grep` + full-file reads (up to 8 files) against `fcg` (`find` / `impact` / `slice`) on 12 ground-truth engineering tasks ([`bench/tasks_fcg.json`](bench/tasks_fcg.json)):
 
