@@ -54,12 +54,31 @@ impl Engine {
             return;
         }
         let path = self.paths.worktree_dir.join(STATS_FILE_NAME);
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let lock_path = parent.join("stats.lock");
+        let Ok(lock_file) = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+        else {
+            return;
+        };
+        // Best-effort: skip recording if another process holds the stats lock.
+        if lock_file.try_lock().is_err() {
+            return;
+        }
         let mut stats = load_stats_from(&path).unwrap_or_default();
         if !stats.per_op.contains_key(trimmed) && stats.per_op.len() >= MAX_OP_KEYS {
             return;
         }
         let emitted = emitted_tokens as u64;
-        let baseline = baseline_tokens.max(emitted_tokens) as u64;
+        let baseline = baseline_tokens as u64;
         stats.total_calls = stats.total_calls.saturating_add(1);
         stats.emitted_tokens = stats.emitted_tokens.saturating_add(emitted);
         stats.baseline_tokens = stats.baseline_tokens.saturating_add(baseline);
@@ -68,6 +87,7 @@ impl Engine {
         entry.emitted_tokens = entry.emitted_tokens.saturating_add(emitted);
         entry.baseline_tokens = entry.baseline_tokens.saturating_add(baseline);
         let _ = save_stats_atomic(&path, &stats);
+        drop(lock_file);
     }
 
     /// Loads cumulative local token-savings telemetry for this worktree.

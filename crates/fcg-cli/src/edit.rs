@@ -293,21 +293,18 @@ fn exec_edit(
     } else {
         None
     };
-    let emitted = fcg_core::budget::estimate_tokens(&format_edit_result(&res));
     let baseline = crate::baseline_tokens_for_paths(&engine, std::iter::once(res.path.as_str()));
-    engine.record_stat("edit", emitted, baseline);
-    if as_json {
-        if let Ok(val) = serde_json::to_value(&res) {
-            print_with_optional_diagnostics(val, diagnostics.as_ref());
-        }
-    } else {
-        print!("{}", format_edit_result(&res));
-        if let Some(diags) = &diagnostics {
-            print!("{}", format_check_diagnostics(diags));
-        } else if check && !apply {
-            println!("lsp check: skipped (pass --apply to run diagnostics on disk)");
-        }
-    }
+    emit_edit_output(
+        &engine,
+        "edit",
+        serde_json::to_value(&res).ok(),
+        format_edit_result(&res),
+        baseline,
+        apply,
+        check,
+        diagnostics.as_ref(),
+        as_json,
+    );
     Ok(())
 }
 
@@ -343,23 +340,53 @@ fn exec_batch(
     } else {
         None
     };
-    let emitted = fcg_core::budget::estimate_tokens(&format_batch_result(&res));
     let baseline =
         crate::baseline_tokens_for_paths(&engine, res.files.iter().map(|f| f.path.as_str()));
-    engine.record_stat("edit_batch", emitted, baseline);
+    emit_edit_output(
+        &engine,
+        "edit_batch",
+        serde_json::to_value(&res).ok(),
+        format_batch_result(&res),
+        baseline,
+        apply,
+        check,
+        diagnostics.as_ref(),
+        as_json,
+    );
+    Ok(())
+}
+
+// Shared single-file and batch edit output emitter.
+#[allow(clippy::too_many_arguments)]
+fn emit_edit_output(
+    engine: &Engine,
+    op: &str,
+    json_val: Option<serde_json::Value>,
+    rendered: String,
+    baseline: usize,
+    apply: bool,
+    check: bool,
+    diagnostics: Option<&CheckReport>,
+    as_json: bool,
+) {
     if as_json {
-        if let Ok(val) = serde_json::to_value(&res) {
-            print_with_optional_diagnostics(val, diagnostics.as_ref());
+        let emitted = json_val
+            .as_ref()
+            .and_then(|v| serde_json::to_string_pretty(v).ok())
+            .map_or(0, |s| fcg_core::budget::estimate_tokens(&s));
+        engine.record_stat(op, emitted, baseline);
+        if let Some(val) = json_val {
+            print_with_optional_diagnostics(val, diagnostics);
         }
     } else {
-        print!("{}", format_batch_result(&res));
-        if let Some(diags) = &diagnostics {
+        engine.record_stat(op, fcg_core::budget::estimate_tokens(&rendered), baseline);
+        print!("{rendered}");
+        if let Some(diags) = diagnostics {
             print!("{}", format_check_diagnostics(diags));
         } else if check && !apply {
             println!("lsp check: skipped (pass --apply to run diagnostics on disk)");
         }
     }
-    Ok(())
 }
 
 struct CheckReport {
