@@ -76,6 +76,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show local token-savings telemetry recorded for this worktree (never leaves the machine).
+    Stats {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Reset (delete) recorded local stats for this worktree.
+        #[arg(long)]
+        reset: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove cached index files for this worktree (and optionally the shared CAS store or orphaned worktrees).
     Clean {
         #[arg(default_value = ".")]
@@ -575,6 +585,7 @@ fn run_cli() -> ExitCode {
             no_index,
         } => run_init(&path, force, no_index),
         Command::Status { path, json } => run_status(&path, json),
+        Command::Stats { path, reset, json } => run_stats(&path, reset, json),
         Command::Clean {
             path,
             all_cas,
@@ -1059,6 +1070,53 @@ fn run_status(path: &Path, as_json: bool) -> Result<(), FcgError> {
     Ok(())
 }
 
+pub(crate) fn baseline_tokens_for_paths<'a>(
+    engine: &Engine,
+    rel_paths: impl IntoIterator<Item = &'a str>,
+) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    let mut bytes = 0u64;
+    for rel in rel_paths {
+        if seen.insert(rel) {
+            if let Ok(meta) = fs::metadata(engine.paths().repo_root.join(rel)) {
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (bytes / 4) as usize
+}
+
+fn run_stats(path: &Path, reset: bool, as_json: bool) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?;
+    if reset {
+        engine.reset_stats()?;
+        if as_json {
+            println!("{}", serde_json::json!({ "reset": true }));
+        } else {
+            println!("fcg stats: reset local telemetry");
+        }
+        return Ok(());
+    }
+    let stats = engine.read_stats()?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "total_calls": stats.total_calls,
+                "emitted_tokens": stats.emitted_tokens,
+                "baseline_tokens": stats.baseline_tokens,
+                "saved_tokens": stats.saved_tokens(),
+                "savings_pct": stats.savings_pct(),
+                "per_op": stats.per_op,
+            }))
+            .unwrap_or_default()
+        );
+    } else {
+        print!("{}", fcg_core::stats::format_usage_stats(&stats));
+    }
+    Ok(())
+}
+
 // 1:1 mapping from CLI explore subcommand flags.
 #[allow(clippy::too_many_arguments)]
 fn run_explore(
@@ -1074,13 +1132,24 @@ fn run_explore(
 ) -> Result<(), FcgError> {
     let engine = Engine::open(path)?.with_no_sync(no_sync);
     let result = engine.explore(query, path_prefix, max_entries, hops, include_tests)?;
-    if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&result).unwrap_or_default()
-        );
+    let rendered = if as_json {
+        serde_json::to_string_pretty(&result).unwrap_or_default()
     } else {
-        print!("{}", engine.format_explore(&result, max_tokens));
+        engine.format_explore(&result, max_tokens)
+    };
+    let baseline = baseline_tokens_for_paths(
+        &engine,
+        result
+            .entries
+            .iter()
+            .map(|e| e.path.as_str())
+            .chain(result.related.iter().map(|r| r.file_path.as_str())),
+    );
+    engine.record_stat("explore", estimate_tokens(&rendered), baseline);
+    if as_json {
+        println!("{rendered}");
+    } else {
+        print!("{rendered}");
     }
     Ok(())
 }
@@ -1254,13 +1323,17 @@ fn run_outline(
 ) -> Result<(), FcgError> {
     let engine = Engine::open(repo)?.with_no_sync(no_sync);
     let entries = engine.outline(paths, depth)?;
-    if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&entries).unwrap_or_default()
-        );
+    let rendered = if as_json {
+        serde_json::to_string_pretty(&entries).unwrap_or_default()
     } else {
-        print!("{}", engine.format_outline(&entries, max_tokens));
+        engine.format_outline(&entries, max_tokens)
+    };
+    let baseline = baseline_tokens_for_paths(&engine, entries.iter().map(|e| e.path.as_str()));
+    engine.record_stat("outline", estimate_tokens(&rendered), baseline);
+    if as_json {
+        println!("{rendered}");
+    } else {
+        print!("{rendered}");
     }
     Ok(())
 }
@@ -1345,13 +1418,17 @@ fn run_slice(
 ) -> Result<(), FcgError> {
     let engine = Engine::open(repo)?.with_no_sync(no_sync);
     let slices = engine.slice(spans, context)?;
-    if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&slices).unwrap_or_default()
-        );
+    let rendered = if as_json {
+        serde_json::to_string_pretty(&slices).unwrap_or_default()
     } else {
-        print!("{}", engine.format_slice(&slices, max_tokens));
+        engine.format_slice(&slices, max_tokens)
+    };
+    let baseline = baseline_tokens_for_paths(&engine, slices.iter().map(|s| s.path.as_str()));
+    engine.record_stat("slice", estimate_tokens(&rendered), baseline);
+    if as_json {
+        println!("{rendered}");
+    } else {
+        print!("{rendered}");
     }
     Ok(())
 }

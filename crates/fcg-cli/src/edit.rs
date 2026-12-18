@@ -293,6 +293,9 @@ fn exec_edit(
     } else {
         None
     };
+    let emitted = fcg_core::budget::estimate_tokens(&format_edit_result(&res));
+    let baseline = crate::baseline_tokens_for_paths(&engine, std::iter::once(res.path.as_str()));
+    engine.record_stat("edit", emitted, baseline);
     if as_json {
         if let Ok(val) = serde_json::to_value(&res) {
             print_with_optional_diagnostics(val, diagnostics.as_ref());
@@ -340,6 +343,10 @@ fn exec_batch(
     } else {
         None
     };
+    let emitted = fcg_core::budget::estimate_tokens(&format_batch_result(&res));
+    let baseline =
+        crate::baseline_tokens_for_paths(&engine, res.files.iter().map(|f| f.path.as_str()));
+    engine.record_stat("edit_batch", emitted, baseline);
     if as_json {
         if let Ok(val) = serde_json::to_value(&res) {
             print_with_optional_diagnostics(val, diagnostics.as_ref());

@@ -15,6 +15,7 @@ pub mod overlap;
 pub mod refs;
 pub mod resolve;
 pub mod review;
+pub mod stats;
 pub mod trigram;
 pub mod walker;
 pub mod workspace;
