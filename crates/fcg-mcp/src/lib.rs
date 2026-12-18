@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,9 +33,46 @@ const WATCHER_PENDING_FILE: &str = "watcher.pending";
 const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
 const FAST_SYNC_MAX_PENDING: usize = 4;
 
-/// Per-file cache of already-shown line numbers -> FNV-1a hash of the raw line text.
-/// Enables exact, strict-subset, and partial-overlap session deduplication.
-type SliceSessionCache = HashMap<String, HashMap<u32, u64>>;
+/// Per-file cache of already-shown line numbers -> FNV-1a hash of the raw line text,
+/// with an O(1) running count of cached lines for bounded eviction.
+#[derive(Default)]
+struct SliceSessionCache {
+    files: HashMap<String, HashMap<u32, u64>>,
+    total_lines: usize,
+}
+
+impl SliceSessionCache {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self, path: &str) -> Option<&HashMap<u32, u64>> {
+        self.files.get(path)
+    }
+
+    fn remove(&mut self, path: &str) {
+        if let Some(removed) = self.files.remove(path) {
+            self.total_lines = self.total_lines.saturating_sub(removed.len());
+        }
+    }
+
+    fn clear(&mut self) {
+        self.files.clear();
+        self.total_lines = 0;
+    }
+
+    fn insert_lines(&mut self, path: &str, lines: &[(u32, u64, &str)]) {
+        if self.total_lines.saturating_add(lines.len()) > MAX_SLICE_SESSION_CACHE {
+            self.clear();
+        }
+        let entry = self.files.entry(path.to_owned()).or_default();
+        for &(line_no, hash, _) in lines {
+            if entry.insert(line_no, hash).is_none() {
+                self.total_lines = self.total_lines.saturating_add(1);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Serialize)]
 struct FreshnessSnapshot {
@@ -604,6 +641,7 @@ pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Resul
     let mut reader = stdin.lock();
     let mut out = stdout.lock();
     let mut seen_slices = SliceSessionCache::new();
+    let lsp_broker: OnceLock<fcg_lsp::LspBroker> = OnceLock::new();
     let mut line_buf: Vec<u8> = Vec::with_capacity(1024);
 
     loop {
@@ -623,9 +661,14 @@ pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Resul
         let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if let Some(resp) =
-            handle_request_with_options(&engine, &freshness, opts, &mut seen_slices, &req)
-        {
+        if let Some(resp) = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut seen_slices,
+            &lsp_broker,
+            &req,
+        ) {
             let serialized = serde_json::to_string(&resp).unwrap_or_default();
             writeln!(out, "{serialized}")?;
             out.flush()?;
@@ -701,6 +744,7 @@ fn handle_request(
     seen_slices: &mut SliceSessionCache,
     req: &Value,
 ) -> Option<Value> {
+    let lsp_broker = OnceLock::new();
     handle_request_with_options(
         engine,
         freshness,
@@ -709,6 +753,7 @@ fn handle_request(
             allow_edits: false,
         },
         seen_slices,
+        &lsp_broker,
         req,
     )
 }
@@ -718,6 +763,7 @@ fn handle_request_with_options(
     freshness: &FreshnessState,
     opts: McpServeOptions,
     seen_slices: &mut SliceSessionCache,
+    lsp_broker: &OnceLock<fcg_lsp::LspBroker>,
     req: &Value,
 ) -> Option<Value> {
     let method = req.get("method")?.as_str()?;
@@ -739,6 +785,7 @@ fn handle_request_with_options(
             freshness,
             opts.allow_edits,
             seen_slices,
+            lsp_broker,
             req.get("params"),
         ),
         _ => Err((-32601, format!("Method not found: {method}"))),
@@ -790,6 +837,7 @@ fn handle_tool_call(
     freshness: &FreshnessState,
     allow_edits: bool,
     seen_slices: &mut SliceSessionCache,
+    lsp_broker: &OnceLock<fcg_lsp::LspBroker>,
     params: Option<&Value>,
 ) -> Result<Value, (i64, String)> {
     let params = params.ok_or((-32602, "Missing params".to_owned()))?;
@@ -1345,7 +1393,9 @@ fn handle_tool_call(
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: newName".to_owned()))?;
             let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
-            let broker = fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let broker = lsp_broker.get_or_init(|| {
+                fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default())
+            });
             let res = broker
                 .rename(
                     &engine.paths().repo_root,
@@ -1378,7 +1428,9 @@ fn handle_tool_call(
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(25)
                 .clamp(1, 200);
-            let broker = fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let broker = lsp_broker.get_or_init(|| {
+                fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default())
+            });
             let locs = broker
                 .definition(&engine.paths().repo_root, Path::new(file), line, col, limit)
                 .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
@@ -1402,7 +1454,9 @@ fn handle_tool_call(
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(100)
                 .clamp(1, 500);
-            let broker = fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let broker = lsp_broker.get_or_init(|| {
+                fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default())
+            });
             let diags = broker
                 .diagnostics(&engine.paths().repo_root, Path::new(file), severity, limit)
                 .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
@@ -1683,14 +1737,7 @@ fn parse_numbered_slice_lines(content: &str, fallback_start: u32) -> Vec<(u32, u
 }
 
 fn cache_slice_lines(seen_slices: &mut SliceSessionCache, path: &str, lines: &[(u32, u64, &str)]) {
-    let total_cached: usize = seen_slices.values().map(HashMap::len).sum();
-    if total_cached.saturating_add(lines.len()) > MAX_SLICE_SESSION_CACHE {
-        seen_slices.clear();
-    }
-    let entry = seen_slices.entry(path.to_owned()).or_default();
-    for &(line_no, hash, _) in lines {
-        entry.insert(line_no, hash);
-    }
+    seen_slices.insert_lines(path, lines);
 }
 
 fn build_delta_slice_body(
@@ -2682,14 +2729,28 @@ mod tests {
             explore_only: false,
             allow_edits: true,
         };
-        let opt_list =
-            handle_request_with_options(&engine, &freshness, opts, &mut cache, &list_req)
-                .expect("opt list");
+        let lsp_broker = OnceLock::new();
+        let opt_list = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut cache,
+            &lsp_broker,
+            &list_req,
+        )
+        .expect("opt list");
         let opt_tools = opt_list["result"]["tools"].as_array().expect("opt tools");
         assert_eq!(opt_tools.len(), 10);
 
-        let preview = handle_request_with_options(&engine, &freshness, opts, &mut cache, &edit_req)
-            .expect("preview");
+        let preview = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut cache,
+            &lsp_broker,
+            &edit_req,
+        )
+        .expect("preview");
         let preview_txt = preview["result"]["content"][0]["text"]
             .as_str()
             .expect("preview text");
@@ -2712,9 +2773,15 @@ mod tests {
                 }
             }
         });
-        let applied =
-            handle_request_with_options(&engine, &freshness, opts, &mut cache, &apply_req)
-                .expect("applied");
+        let applied = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut cache,
+            &lsp_broker,
+            &apply_req,
+        )
+        .expect("applied");
         let applied_txt = applied["result"]["content"][0]["text"]
             .as_str()
             .expect("applied text");

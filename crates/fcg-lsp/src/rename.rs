@@ -47,6 +47,8 @@ pub struct LspFileRenamePlan {
     #[serde(skip)]
     pub(crate) canonical_path: PathBuf,
     #[serde(skip)]
+    pub(crate) orig_bytes: Vec<u8>,
+    #[serde(skip)]
     pub(crate) patched_bytes: Vec<u8>,
 }
 
@@ -139,6 +141,7 @@ pub fn plan_and_optionally_apply_workspace_edit(
             edit_count: edits.len(),
             diff,
             canonical_path: canonical_file,
+            orig_bytes: orig_text.into_bytes(),
             patched_bytes,
         });
     }
@@ -146,8 +149,18 @@ pub fn plan_and_optionally_apply_workspace_edit(
     file_plans.sort_by(|a, b| a.path.cmp(&b.path));
 
     if apply {
-        for plan in &file_plans {
-            write_atomic_preserving_mode(&plan.canonical_path, &plan.patched_bytes)?;
+        let mut written: Vec<usize> = Vec::with_capacity(file_plans.len());
+        for (idx, plan) in file_plans.iter().enumerate() {
+            if let Err(err) =
+                write_atomic_preserving_mode(&plan.canonical_path, &plan.patched_bytes)
+            {
+                for prev_idx in written.into_iter().rev() {
+                    let prev = &file_plans[prev_idx];
+                    let _ = write_atomic_preserving_mode(&prev.canonical_path, &prev.orig_bytes);
+                }
+                return Err(err);
+            }
+            written.push(idx);
         }
     }
 
@@ -346,25 +359,40 @@ fn utf16_pos_to_byte(
 fn build_line_diff(rel_path: &str, old_text: &str, new_text: &str) -> String {
     let old_lines: Vec<&str> = old_text.lines().collect();
     let new_lines: Vec<&str> = new_text.lines().collect();
-    let mut out = format!("--- a/{rel_path}\n+++ b/{rel_path}\n");
-    let max_len = old_lines.len().max(new_lines.len());
-    for i in 0..max_len {
-        let old_l = old_lines.get(i).copied();
-        let new_l = new_lines.get(i).copied();
-        if old_l == new_l {
-            continue;
-        }
-        out.push_str(&format!("@@ -{},1 +{},1 @@\n", i + 1, i + 1));
-        if let Some(ol) = old_l {
-            out.push('-');
-            out.push_str(ol);
-            out.push('\n');
-        }
-        if let Some(nl) = new_l {
-            out.push('+');
-            out.push_str(nl);
-            out.push('\n');
-        }
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut old_end = old_lines.len();
+    let mut new_end = new_lines.len();
+    while old_end > prefix && new_end > prefix && old_lines[old_end - 1] == new_lines[new_end - 1] {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    if prefix == old_end && prefix == new_end {
+        return String::new();
+    }
+    let old_count = old_end - prefix;
+    let new_count = new_end - prefix;
+    let mut out = format!(
+        "--- a/{rel_path}\n+++ b/{rel_path}\n@@ -{},{} +{},{} @@\n",
+        prefix + 1,
+        old_count,
+        prefix + 1,
+        new_count
+    );
+    for ol in &old_lines[prefix..old_end] {
+        out.push('-');
+        out.push_str(ol);
+        out.push('\n');
+    }
+    for nl in &new_lines[prefix..new_end] {
+        out.push('+');
+        out.push_str(nl);
+        out.push('\n');
     }
     out
 }
@@ -388,6 +416,7 @@ fn write_atomic_preserving_mode(target: &Path, bytes: &[u8]) -> Result<(), LspEr
     let write_res = opts.open(&tmp).and_then(|mut f| {
         f.write_all(bytes)?;
         f.flush()?;
+        f.sync_all()?;
         if let Some(p) = perms {
             f.set_permissions(p)?;
         }

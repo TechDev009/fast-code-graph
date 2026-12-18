@@ -506,22 +506,56 @@ fn apply_batch_file_edits(
     orig_text: &str,
     ops: &[(ResolvedTarget, &BatchEditOp, &str)],
 ) -> Result<(String, String), FcgError> {
-    let mut current = orig_text.to_owned();
-    let mut hunks: Vec<String> = Vec::with_capacity(ops.len());
-    for (target, item, body_text) in ops.iter().rev() {
-        let (next, diff) = apply_line_span_edit(
-            rel_path,
-            &current,
-            target.line_start,
-            target.line_end,
-            item.op,
-            body_text,
-        )?;
-        current = next;
-        hunks.push(diff);
+    let specs: Vec<(u32, u32, SymbolEditOp, &str)> = ops
+        .iter()
+        .map(|(t, item, body)| (t.line_start, t.line_end, item.op, *body))
+        .collect();
+    patch_file_ops(rel_path, orig_text, &specs)
+}
+
+fn patch_file_ops(
+    rel_path: &str,
+    orig_text: &str,
+    ops: &[(u32, u32, SymbolEditOp, &str)],
+) -> Result<(String, String), FcgError> {
+    let line_ending = if orig_text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let trailing_newline = orig_text.ends_with('\n');
+    let orig_lines: Vec<&str> = orig_text.lines().collect();
+    let total = orig_lines.len();
+    if total == 0 {
+        return Err(FcgError::InvalidInput(format!(
+            "cannot edit empty file `{rel_path}`"
+        )));
     }
-    hunks.reverse();
-    Ok((current, hunks.concat()))
+
+    let mut new_lines: Vec<&str> = Vec::with_capacity(total);
+    let mut hunks: Vec<String> = Vec::with_capacity(ops.len());
+    let mut cursor = 0usize;
+    for &(line_start, line_end, op, body_text) in ops {
+        let (replace_start, replace_end, inserted) =
+            resolve_op_span(rel_path, total, line_start, line_end, op, body_text)?;
+        new_lines.extend_from_slice(&orig_lines[cursor..replace_start]);
+        new_lines.extend_from_slice(&inserted);
+        hunks.push(format_unified_hunk(
+            rel_path,
+            &orig_lines,
+            replace_start,
+            replace_end,
+            &inserted,
+        ));
+        cursor = replace_end;
+    }
+    new_lines.extend_from_slice(&orig_lines[cursor..]);
+
+    let mut patched = new_lines.join(line_ending);
+    if trailing_newline && !patched.is_empty() {
+        patched.push_str(line_ending);
+    }
+    Ok((patched, hunks.concat()))
 }
 
 fn is_sensitive_edit_path(rel_path: &str) -> bool {
@@ -562,28 +596,14 @@ fn is_sensitive_edit_path(rel_path: &str) -> bool {
     )
 }
 
-fn apply_line_span_edit(
+fn resolve_op_span<'a>(
     rel_path: &str,
-    orig_text: &str,
+    total: usize,
     line_start: u32,
     line_end: u32,
     op: SymbolEditOp,
-    body: &str,
-) -> Result<(String, String), FcgError> {
-    let line_ending = if orig_text.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let trailing_newline = orig_text.ends_with('\n');
-    let orig_lines: Vec<&str> = orig_text.lines().collect();
-    let total = orig_lines.len();
-    if total == 0 {
-        return Err(FcgError::InvalidInput(format!(
-            "cannot edit empty file `{rel_path}`"
-        )));
-    }
-
+    body: &'a str,
+) -> Result<(usize, usize, Vec<&'a str>), FcgError> {
     let start_idx = usize::try_from(line_start.saturating_sub(1)).unwrap_or(0);
     let end_idx = usize::try_from(line_end).unwrap_or(total).min(total);
     if start_idx >= total || end_idx <= start_idx {
@@ -601,26 +621,24 @@ fn apply_line_span_edit(
             .collect()
     };
 
-    let (replace_start, replace_end, inserted): (usize, usize, Vec<&str>) = match op {
+    let (replace_start, replace_end, inserted) = match op {
         SymbolEditOp::Replace => (start_idx, end_idx, normalized_body),
         SymbolEditOp::InsertBefore => (start_idx, start_idx, normalized_body),
         SymbolEditOp::InsertAfter => (end_idx, end_idx, normalized_body),
         SymbolEditOp::Delete => (start_idx, end_idx, Vec::new()),
     };
+    Ok((replace_start, replace_end, inserted))
+}
 
-    let mut new_lines: Vec<&str> =
-        Vec::with_capacity(total.saturating_sub(replace_end - replace_start) + inserted.len());
-    new_lines.extend_from_slice(&orig_lines[..replace_start]);
-    new_lines.extend_from_slice(&inserted);
-    new_lines.extend_from_slice(&orig_lines[replace_end..]);
-
-    let mut patched = new_lines.join(line_ending);
-    if trailing_newline && !patched.is_empty() {
-        patched.push_str(line_ending);
-    }
-
-    let diff = format_unified_hunk(rel_path, &orig_lines, replace_start, replace_end, &inserted);
-    Ok((patched, diff))
+fn apply_line_span_edit(
+    rel_path: &str,
+    orig_text: &str,
+    line_start: u32,
+    line_end: u32,
+    op: SymbolEditOp,
+    body: &str,
+) -> Result<(String, String), FcgError> {
+    patch_file_ops(rel_path, orig_text, &[(line_start, line_end, op, body)])
 }
 
 fn format_unified_hunk(
@@ -745,6 +763,7 @@ fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), FcgError> {
     let write_res = opts.open(&tmp).and_then(|mut f| {
         f.write_all(bytes)?;
         f.flush()?;
+        f.sync_all()?;
         if let Some(perms) = existing_perms {
             f.set_permissions(perms)?;
         }

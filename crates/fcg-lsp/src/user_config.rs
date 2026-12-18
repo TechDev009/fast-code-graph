@@ -21,6 +21,15 @@ const FORBIDDEN_ENV_KEYS: &[&str] = &[
     "DYLD_INSERT_LIBRARIES",
     "DYLD_LIBRARY_PATH",
     "DYLD_FRAMEWORK_PATH",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "NODE_OPTIONS",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "RUBYOPT",
+    "PERL5OPT",
+    "BASH_ENV",
+    "ENV",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +105,25 @@ pub fn load_user_specs_from_path(path: &Path) -> Result<Vec<ServerSpec>, String>
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` takes no pointers and cannot trigger UB.
+        let euid = unsafe { libc::geteuid() };
+        if let Some(parent) = path.parent() {
+            let pmeta = fs::symlink_metadata(parent)
+                .map_err(|e| format!("stat parent {}: {e}", parent.display()))?;
+            let pmode = pmeta.mode();
+            if pmeta.file_type().is_symlink() || !pmeta.is_dir() {
+                return Err(format!(
+                    "refusing user LSP config in symlink/non-directory parent: {}",
+                    parent.display()
+                ));
+            }
+            if pmode & 0o022 != 0 || pmeta.uid() != euid {
+                return Err(format!(
+                    "refusing user LSP config in insecure parent directory ({pmode:o}): {}",
+                    parent.display()
+                ));
+            }
+        }
         let mode = meta.mode();
         if mode & 0o022 != 0 {
             return Err(format!(
@@ -103,8 +131,6 @@ pub fn load_user_specs_from_path(path: &Path) -> Result<Vec<ServerSpec>, String>
                 path.display()
             ));
         }
-        // SAFETY: `geteuid` takes no pointers and cannot trigger UB.
-        let euid = unsafe { libc::geteuid() };
         if meta.uid() != euid {
             return Err(format!(
                 "refusing user LSP config not owned by current user: {}",

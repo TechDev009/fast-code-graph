@@ -96,9 +96,21 @@ impl Engine {
         load_stats_from(&path)
     }
 
-    /// Resets (deletes) the local telemetry file for this worktree.
+    /// Resets (deletes) the local telemetry file for this worktree under `stats.lock`.
     pub fn reset_stats(&self) -> Result<(), FcgError> {
         let path = self.paths.worktree_dir.join(STATS_FILE_NAME);
+        let lock_path = self.paths.worktree_dir.join("stats.lock");
+        let _lock = fs::create_dir_all(&self.paths.worktree_dir)
+            .ok()
+            .and_then(|()| {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(&lock_path)
+                    .ok()
+                    .filter(|f| f.lock().is_ok())
+            });
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

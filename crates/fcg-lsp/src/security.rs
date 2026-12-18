@@ -27,27 +27,39 @@ pub fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String, LspErr
 }
 
 /// Returns `true` if `rel_unix` points to a sensitive secret, key, or VCS metadata file
-/// that automated edits/renames must never modify.
+/// that automated edits/renames and LSP reads must never expose or modify.
 pub fn is_sensitive_rel_path(rel_unix: &str) -> bool {
     let lower = rel_unix.to_ascii_lowercase();
     for seg in lower.split('/') {
-        if matches!(seg, ".git" | ".ssh" | ".aws" | ".gnupg") {
+        if matches!(seg, ".git" | ".jj" | ".ssh" | ".aws" | ".gnupg") {
             return true;
         }
     }
     let name = lower.rsplit('/').next().unwrap_or("");
-    if name == ".env" || name.starts_with(".env.") {
+    if (name == ".env" || name.starts_with(".env."))
+        && !matches!(
+            name,
+            ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
+        )
+    {
         return true;
     }
     if matches!(
         name,
-        "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | ".npmrc" | ".pypirc" | ".netrc"
+        "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | "vault.json"
     ) {
         return true;
     }
     matches!(
         Path::new(name).extension().and_then(|e| e.to_str()),
-        Some("pem" | "key" | "p12" | "pfx" | "jks" | "keystore")
+        Some("pem" | "key" | "p8" | "p12" | "pfx" | "jwk" | "kdbx" | "jks" | "keystore")
     )
 }
 

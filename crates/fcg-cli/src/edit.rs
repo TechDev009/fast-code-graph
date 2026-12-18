@@ -227,9 +227,18 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
 fn read_bounded_utf8(path: Option<&Path>, max_bytes: u64, label: &str) -> Result<String, FcgError> {
     let mut buf = Vec::new();
     match path {
-        Some(p) => fs::File::open(p)?
-            .take(max_bytes + 1)
-            .read_to_end(&mut buf)?,
+        Some(p) => {
+            let meta = fs::metadata(p)?;
+            if !meta.is_file() {
+                return Err(FcgError::InvalidInput(format!(
+                    "{label} is not a regular file: {}",
+                    p.display()
+                )));
+            }
+            fs::File::open(p)?
+                .take(max_bytes + 1)
+                .read_to_end(&mut buf)?
+        }
         None => io::stdin()
             .lock()
             .take(max_bytes + 1)
@@ -429,6 +438,8 @@ fn collect_diff_filtered_diagnostics(
     }
 }
 
+/// Parses hunk new-line ranges from `fcg edit` / `fcg edit --batch` per-op unified hunks
+/// (where each hunk header uses pre-edit coordinates, so cumulative line deltas are applied).
 fn parse_hunk_new_ranges(diff: &str) -> Vec<(u32, u32)> {
     let mut ranges = Vec::new();
     let mut cumulative_delta: i64 = 0;
