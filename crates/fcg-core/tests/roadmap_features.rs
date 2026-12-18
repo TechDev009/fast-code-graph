@@ -384,3 +384,181 @@ path = "orders-api"
     .unwrap();
     assert!(WorkspaceEngine::open_from_file(&bad_ws).is_err());
 }
+
+#[test]
+fn feature5_refs_field_read_write_decl_and_ignore_safety() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    fs::write(dir.path().join(".fcgignore"), "ignored.ts\n").expect("gitignore");
+    fs::create_dir_all(dir.path().join("src")).expect("src");
+    fs::write(
+        dir.path().join("src/serve.ts"),
+        r#"export class Source {
+  readonly asyncScope?: string;
+}
+// source.asyncScope = "comment";
+const note = "source.asyncScope = string";
+export function handleRequest(source: Source) {
+  source.asyncScope = "active";
+  if (source?.asyncScope === "active") {
+    return source.asyncScope;
+  }
+  delete source.asyncScope;
+}
+"#,
+    )
+    .expect("serve.ts");
+    fs::write(
+        dir.path().join("ignored.ts"),
+        "source.asyncScope = 'secret_ignored';\n",
+    )
+    .expect("ignored.ts");
+
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    let all = engine
+        .references(
+            "source.asyncScope",
+            None,
+            fcg_core::refs::RefAccessFilter::All,
+            50,
+        )
+        .expect("refs all");
+    assert_eq!(all.writes, 2, "expected 2 writes, got: {:?}", all.hits);
+    assert_eq!(all.reads, 2, "expected 2 reads, got: {:?}", all.hits);
+    assert!(
+        all.hits.iter().all(|h| h.path == "src/serve.ts"),
+        "ignored.ts must never leak into refs"
+    );
+    assert!(
+        all.hits
+            .iter()
+            .any(|h| h.enclosing.as_deref() == Some("handleRequest")),
+        "expected enclosing symbol handleRequest, got: {:?}",
+        all.hits
+    );
+
+    let writes_only = engine
+        .references(
+            "source.asyncScope",
+            None,
+            fcg_core::refs::RefAccessFilter::Write,
+            1,
+        )
+        .expect("refs write");
+    assert_eq!(writes_only.hits.len(), 1);
+    assert_eq!(
+        writes_only.hits[0].access,
+        fcg_core::refs::RefAccessKind::Write
+    );
+
+    let formatted = fcg_core::refs::format_references(&all, 800);
+    assert!(formatted.contains("write | src/serve.ts:"));
+    assert!(formatted.contains("read | src/serve.ts:"));
+}
+
+#[test]
+fn feature6_compact_find_limit_and_exact() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("src");
+    fs::write(
+        dir.path().join("src/auth.ts"),
+        r#"export function verifyToken() { return true; }
+export function verifyTokenStrict() { return true; }
+export function verifyTokenLegacy() { return false; }
+"#,
+    )
+    .expect("auth.ts");
+
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    // Exact match skips prefix/substring siblings and BM25/synonyms
+    let exact_hits = engine
+        .find_with_options(
+            "verifyToken",
+            FindKind::Symbol,
+            None,
+            fcg_core::FindOptions {
+                exact: true,
+                limit: None,
+            },
+        )
+        .expect("exact find");
+    assert_eq!(
+        exact_hits.len(),
+        1,
+        "expected only exact match: {exact_hits:?}"
+    );
+    assert!(exact_hits[0].label.contains("verifyToken("));
+
+    // Limit caps fuzzy hits
+    let limited = engine
+        .find_with_options(
+            "verify",
+            FindKind::Symbol,
+            None,
+            fcg_core::FindOptions {
+                exact: false,
+                limit: Some(2),
+            },
+        )
+        .expect("limited find");
+    assert_eq!(limited.len(), 2, "expected limit=2, got: {limited:?}");
+
+    // Compact format drops float score column
+    let compact = engine.format_find_with_options("verify", &limited, 600, true);
+    assert!(compact.contains("# fmt: kind | path:line | match"));
+    assert!(!compact.contains("0.98 |"));
+    assert!(!compact.contains("1.00 |"));
+}
+
+#[test]
+fn feature7_conflicts_ours_base_theirs_and_path_confinement() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    fs::create_dir_all(dir.path().join("src")).expect("src");
+    fs::write(
+        dir.path().join("src/serve.ts"),
+        r#"export function startServer() {
+  const host = "127.0.0.1";
+<<<<<<< HEAD
+  const port = 3000;
+=======
+  const port = 8080;
+>>>>>>> origin/main
+  const ok = true;
+<<<<<<< HEAD
+  const mode = "fast";
+||||||| base
+  const mode = "default";
+=======
+  const mode = "safe";
+>>>>>>> origin/main
+  return { host, port, ok, mode };
+}
+"#,
+    )
+    .expect("serve.ts");
+
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    let report = engine
+        .conflicts(&["src/serve.ts".to_owned(), "../outside.ts".to_owned()], 1)
+        .expect("conflicts");
+    assert_eq!(report.total_files, 1);
+    assert_eq!(report.total_hunks, 2);
+    let hunks = &report.files[0].hunks;
+    assert_eq!(hunks[0].ours, vec!["  const port = 3000;"]);
+    assert_eq!(hunks[0].theirs, vec!["  const port = 8080;"]);
+    assert_eq!(
+        hunks[1].base,
+        Some(vec!["  const mode = \"default\";".to_owned()])
+    );
+    assert_eq!(hunks[1].theirs, vec!["  const mode = \"safe\";"]);
+
+    let formatted = fcg_core::conflicts::format_conflicts(&report, 1000);
+    assert!(formatted.contains("<<<<<<< OURS (HEAD)"));
+    assert!(formatted.contains("||||||| BASE (base)"));
+    assert!(formatted.contains("======= THEIRS (origin/main)"));
+}

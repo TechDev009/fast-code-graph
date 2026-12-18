@@ -117,7 +117,50 @@ enum Command {
         kind: String,
         #[arg(long)]
         path_prefix: Option<String>,
+        /// Hard cap on returned hits.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Require exact symbol name or exact literal match (disable fuzzy/BM25/synonyms).
+        #[arg(long)]
+        exact: bool,
+        /// Drop the float score column for compact token-saving output.
+        #[arg(long)]
+        compact: bool,
         #[arg(long, default_value_t = 600)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find syntax-aware read/write/declaration references for a field, property, or member expression.
+    Refs {
+        /// Field, property, or member expression (e.g. `source.asyncScope`, `asyncScope`).
+        target: String,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Optional repo-relative path prefix filter.
+        #[arg(long, alias = "path-prefix")]
+        prefix: Option<String>,
+        /// Filter by access kind (`all`, `write`, `read`, `decl`).
+        #[arg(long, default_value = "all")]
+        access: String,
+        /// Maximum number of references to return.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long, default_value_t = 1000)]
+        max_tokens: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List merge conflict hunks (`ours`, optional `base`, `theirs`) for files or all unmerged git paths.
+    Conflicts {
+        /// Optional repo-relative file paths (auto-discovers unmerged git files when omitted).
+        paths: Vec<String>,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Number of surrounding context lines before/after each conflict hunk.
+        #[arg(long, default_value_t = 2)]
+        context: u32,
+        #[arg(long, default_value_t = 1600)]
         max_tokens: usize,
         #[arg(long)]
         json: bool,
@@ -511,17 +554,48 @@ fn run_cli() -> ExitCode {
             path,
             kind,
             path_prefix,
+            limit,
+            exact,
+            compact,
             max_tokens,
             json,
-        } => run_find(
-            &path,
-            cli.no_sync,
-            &query,
-            &kind,
-            path_prefix.as_deref(),
+        } => run_find(FindCliOpts {
+            path: &path,
+            no_sync: cli.no_sync,
+            query: &query,
+            kind_str: &kind,
+            path_prefix: path_prefix.as_deref(),
+            limit,
+            exact,
+            compact,
+            max_tokens,
+            as_json: json,
+        }),
+        Command::Refs {
+            target,
+            path,
+            prefix,
+            access,
+            limit,
             max_tokens,
             json,
-        ),
+        } => run_refs(RefsCliOpts {
+            path: &path,
+            no_sync: cli.no_sync,
+            target: &target,
+            prefix: prefix.as_deref(),
+            access_str: &access,
+            limit,
+            max_tokens,
+            as_json: json,
+        }),
+        Command::Conflicts {
+            paths,
+            path,
+            context,
+            max_tokens,
+            json,
+        } => run_conflicts(&path, cli.no_sync, &paths, context, max_tokens, json),
         Command::Outline {
             paths,
             repo,
@@ -871,30 +945,107 @@ fn run_explore(
     Ok(())
 }
 
-fn run_find(
-    path: &Path,
+struct FindCliOpts<'a> {
+    path: &'a Path,
     no_sync: bool,
-    query: &str,
-    kind_str: &str,
-    path_prefix: Option<&str>,
+    query: &'a str,
+    kind_str: &'a str,
+    path_prefix: Option<&'a str>,
+    limit: Option<usize>,
+    exact: bool,
+    compact: bool,
     max_tokens: usize,
     as_json: bool,
-) -> Result<(), FcgError> {
-    let engine = Engine::open(path)?.with_no_sync(no_sync);
-    let kind = match kind_str {
+}
+
+fn run_find(opts: FindCliOpts<'_>) -> Result<(), FcgError> {
+    if opts.kind_str.eq_ignore_ascii_case("refs") {
+        return run_refs(RefsCliOpts {
+            path: opts.path,
+            no_sync: opts.no_sync,
+            target: opts.query,
+            prefix: opts.path_prefix,
+            access_str: "all",
+            limit: opts.limit.unwrap_or(50),
+            max_tokens: opts.max_tokens,
+            as_json: opts.as_json,
+        });
+    }
+    let engine = Engine::open(opts.path)?.with_no_sync(opts.no_sync);
+    let kind = match opts.kind_str {
         "symbol" => FindKind::Symbol,
         "file" => FindKind::File,
         "text" => FindKind::Text,
         _ => FindKind::All,
     };
-    let hits = engine.find(query, kind, path_prefix)?;
-    if as_json {
+    let find_opts = fcg_core::FindOptions {
+        exact: opts.exact,
+        limit: opts.limit,
+    };
+    let hits = engine.find_with_options(opts.query, kind, opts.path_prefix, find_opts)?;
+    if opts.as_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&hits).unwrap_or_default()
         );
     } else {
-        print!("{}", engine.format_find(query, &hits, max_tokens));
+        print!(
+            "{}",
+            engine.format_find_with_options(opts.query, &hits, opts.max_tokens, opts.compact)
+        );
+    }
+    Ok(())
+}
+
+struct RefsCliOpts<'a> {
+    path: &'a Path,
+    no_sync: bool,
+    target: &'a str,
+    prefix: Option<&'a str>,
+    access_str: &'a str,
+    limit: usize,
+    max_tokens: usize,
+    as_json: bool,
+}
+
+fn run_refs(opts: RefsCliOpts<'_>) -> Result<(), FcgError> {
+    let engine = Engine::open(opts.path)?.with_no_sync(opts.no_sync);
+    let access = fcg_core::refs::RefAccessFilter::parse(opts.access_str);
+    let report = engine.references(opts.target, opts.prefix, access, opts.limit)?;
+    if opts.as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        print!(
+            "{}",
+            fcg_core::refs::format_references(&report, opts.max_tokens)
+        );
+    }
+    Ok(())
+}
+
+fn run_conflicts(
+    path: &Path,
+    no_sync: bool,
+    paths: &[String],
+    context_lines: u32,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let report = engine.conflicts(paths, context_lines)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        print!(
+            "{}",
+            fcg_core::conflicts::format_conflicts(&report, max_tokens)
+        );
     }
     Ok(())
 }

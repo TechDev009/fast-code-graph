@@ -2,12 +2,14 @@ pub mod bm25;
 pub mod budget;
 pub mod cas;
 pub mod config;
+pub mod conflicts;
 pub mod extract;
 pub mod git_worktree;
 pub mod graph;
 pub mod health;
 pub mod ids;
 pub mod ir;
+pub mod refs;
 pub mod resolve;
 pub mod review;
 pub mod trigram;
@@ -117,6 +119,14 @@ pub enum FindKind {
     Symbol,
     File,
     Text,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FindOptions {
+    /// Disable fuzzy/substring/BM25/synonym expansion and require exact matches.
+    pub exact: bool,
+    /// Optional hard cap on returned hits (clamped to 1..=500).
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,7 +757,7 @@ impl Engine {
         )
     }
 
-    fn load_trigrams(&self) -> Result<Arc<TrigramIndex>, FcgError> {
+    pub(crate) fn load_trigrams(&self) -> Result<Arc<TrigramIndex>, FcgError> {
         self.load_with_corrupt_recovery(|| self.load_trigrams_no_fresh_check())
     }
 
@@ -788,6 +798,16 @@ impl Engine {
         kind: FindKind,
         path_prefix: Option<&str>,
     ) -> Result<Vec<FindHit>, FcgError> {
+        self.find_with_options(query, kind, path_prefix, FindOptions::default())
+    }
+
+    pub fn find_with_options(
+        &self,
+        query: &str,
+        kind: FindKind,
+        path_prefix: Option<&str>,
+        opts: FindOptions,
+    ) -> Result<Vec<FindHit>, FcgError> {
         let graph = self.load_graph()?;
         let q_lower = query.to_ascii_lowercase();
         let q_bytes = q_lower.as_bytes();
@@ -823,22 +843,22 @@ impl Engine {
                         continue;
                     }
                 }
+                if opts.exact && sym.name != query {
+                    continue;
+                }
                 let score = if sym.name == query { 1.0 } else { 0.98 };
                 push_sym(&mut seen, &mut hits, score, &sym, path);
             }
-            if !hits.is_empty() && (is_identifier_like(query) || query.starts_with('/')) {
-                hits.sort_by(|a, b| {
-                    b.score
-                        .total_cmp(&a.score)
-                        .then_with(|| a.path.cmp(&b.path))
-                        .then_with(|| a.line.cmp(&b.line))
-                });
+            if !hits.is_empty()
+                && (opts.exact || is_identifier_like(query) || query.starts_with('/'))
+            {
+                sort_and_limit_find_hits(&mut hits, opts.limit);
                 return Ok(hits);
             }
         }
 
         // 1. Symbol prefix/substring matches (fallback when O(log N) exact lookup had no hits)
-        if matches!(kind, FindKind::All | FindKind::Symbol) {
+        if !opts.exact && matches!(kind, FindKind::All | FindKind::Symbol) {
             for sym in graph.symbols_iter() {
                 if sym.kind == SymbolKind::File {
                     continue;
@@ -874,7 +894,16 @@ impl Engine {
                         continue;
                     }
                 }
-                if contains_ascii_ignore_case(path.as_bytes(), q_bytes) {
+                let file_matched = if opts.exact {
+                    path == query
+                        || Path::new(path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n == query)
+                } else {
+                    contains_ascii_ignore_case(path.as_bytes(), q_bytes)
+                };
+                if file_matched {
                     let score = if path.len() >= query.len()
                         && path.as_bytes()[path.len() - query.len()..].eq_ignore_ascii_case(q_bytes)
                     {
@@ -931,7 +960,12 @@ impl Engine {
                 };
                 bytes_scanned += content.len();
                 for (idx, line) in content.lines().enumerate() {
-                    if contains_ascii_ignore_case(line.as_bytes(), q_bytes) {
+                    let line_matched = if opts.exact {
+                        line.contains(query)
+                    } else {
+                        contains_ascii_ignore_case(line.as_bytes(), q_bytes)
+                    };
+                    if line_matched {
                         let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
                         let snippet = crate::ir::compact_signature(line, 110);
                         if seen.insert((path.to_owned(), line_no)) {
@@ -953,7 +987,8 @@ impl Engine {
         }
 
         // 4. Identifier-split BM25 conceptual + synonym matches
-        if kind == FindKind::All
+        if !opts.exact
+            && kind == FindKind::All
             && (query.contains(char::is_whitespace)
                 || (hits.len() < 5
                     && crate::bm25::has_synonym_expansion(
@@ -995,12 +1030,7 @@ impl Engine {
             }
         }
 
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.path.cmp(&b.path))
-                .then_with(|| a.line.cmp(&b.line))
-        });
+        sort_and_limit_find_hits(&mut hits, opts.limit);
         if text_incomplete {
             hits.push(FindHit {
                 score: 0.0,
@@ -1058,27 +1088,67 @@ impl Engine {
     }
 
     pub fn format_find(&self, query: &str, hits: &[FindHit], max_tokens: usize) -> String {
+        self.format_find_with_options(query, hits, max_tokens, false)
+    }
+
+    pub fn format_find_with_options(
+        &self,
+        query: &str,
+        hits: &[FindHit],
+        max_tokens: usize,
+        compact: bool,
+    ) -> String {
+        let fmt_line = if compact {
+            "kind | path:line | match"
+        } else {
+            "score | kind | path:line | match"
+        };
         let header = format!(
-            "# fcg_find query={query} total={}\n# fmt: score | kind | path:line | match",
+            "# fcg_find query={query} total={}\n# fmt: {fmt_line}",
             hits.iter()
                 .filter(|h| h.kind != FIND_TRUNCATED_KIND)
                 .count()
         );
         let mut w = BudgetedWriter::new(&header, max_tokens);
         for h in hits.iter().filter(|h| h.kind != FIND_TRUNCATED_KIND) {
-            let row = format!(
-                "{:.2} | {} | {}:{} | {}",
-                h.score, h.kind, h.path, h.line, h.label
-            );
+            let row = if compact {
+                format!("{} | {}:{} | {}", h.kind, h.path, h.line, h.label)
+            } else {
+                format!(
+                    "{:.2} | {} | {}:{} | {}",
+                    h.score, h.kind, h.path, h.line, h.label
+                )
+            };
             if !w.push_line(&row) {
                 break;
             }
         }
         let truncated = hits.iter().find(|h| h.kind == FIND_TRUNCATED_KIND);
         let extra = truncated.map(|h| h.label.as_str()).or_else(|| {
-            (w.omitted() > 0).then_some("narrow with pathPrefix or kind=symbol|file|text")
+            (w.omitted() > 0)
+                .then_some("narrow with pathPrefix, limit, exact, or kind=symbol|file|text|refs")
         });
         w.finish(extra)
+    }
+
+    /// Find syntax-aware read/write/declaration references for a field, property, or member expression.
+    pub fn references(
+        &self,
+        target: &str,
+        path_prefix: Option<&str>,
+        access: crate::refs::RefAccessFilter,
+        limit: usize,
+    ) -> Result<crate::refs::RefReport, FcgError> {
+        crate::refs::find_references(self, target, path_prefix, access, limit)
+    }
+
+    /// Extract merge conflict hunks (`ours`, optional `base`, `theirs`) from explicit or unmerged paths.
+    pub fn conflicts(
+        &self,
+        paths: &[String],
+        context_lines: u32,
+    ) -> Result<crate::conflicts::ConflictsReport, FcgError> {
+        crate::conflicts::find_conflicts(self, paths, context_lines)
     }
 
     /// Returns skeleton signatures + line spans for 1..=10 repo-relative paths.
@@ -2283,6 +2353,18 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
         return None;
     }
     Some(buf)
+}
+
+fn sort_and_limit_find_hits(hits: &mut Vec<FindHit>, limit: Option<usize>) {
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    if let Some(lim) = limit {
+        hits.truncate(lim.clamp(1, 500));
+    }
 }
 
 /// Reads a UTF-8 text file strictly confined inside `repo_root` with symlink-escape protection
