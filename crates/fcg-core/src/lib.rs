@@ -2355,8 +2355,6 @@ fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// Reads a UTF-8 text file strictly confined inside `repo_root` with symlink-escape protection
-/// and a hard byte cap (`max_bytes`) so oversized files or FIFOs can never OOM the server.
 fn sort_and_limit_find_hits(hits: &mut Vec<FindHit>, limit: Option<usize>) {
     hits.sort_by(|a, b| {
         b.score
@@ -2369,6 +2367,8 @@ fn sort_and_limit_find_hits(hits: &mut Vec<FindHit>, limit: Option<usize>) {
     }
 }
 
+/// Reads a UTF-8 text file strictly confined inside `repo_root` with symlink-escape protection
+/// and a hard byte cap (`max_bytes`) so oversized files or FIFOs can never OOM the server.
 fn read_confined_text(
     readable: &HashSet<String>,
     repo_root: &Path,
