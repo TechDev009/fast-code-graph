@@ -15,6 +15,7 @@ pub mod overlap;
 pub mod refs;
 pub mod resolve;
 pub mod review;
+pub mod stats;
 pub mod trigram;
 pub mod walker;
 pub mod workspace;
@@ -146,6 +147,8 @@ pub struct FindHit {
 pub struct OutlineEntry {
     pub path: String,
     pub kind: String,
+    #[serde(default)]
+    pub name: String,
     pub line_start: u32,
     pub line_end: u32,
     pub signature: String,
@@ -1236,6 +1239,7 @@ impl Engine {
                 entries.push(OutlineEntry {
                     path: path.to_owned(),
                     kind: sym.kind.as_str().to_owned(),
+                    name: sym.name.to_owned(),
                     line_start: sym.line_start,
                     line_end: sym.line_end,
                     signature: sym.signature.to_owned(),
@@ -1251,22 +1255,71 @@ impl Engine {
     }
 
     pub fn format_outline(&self, entries: &[OutlineEntry], max_tokens: usize) -> String {
+        self.format_outline_with_options(entries, max_tokens, false)
+    }
+
+    pub fn format_outline_with_options(
+        &self,
+        entries: &[OutlineEntry],
+        max_tokens: usize,
+        compact: bool,
+    ) -> String {
         let header = format!("# fcg_outline symbols={}", entries.len());
         let mut w = BudgetedWriter::new(&header, max_tokens);
-        let mut current_path: Option<&str> = None;
-        for e in entries {
-            if current_path != Some(e.path.as_str()) {
-                if !w.push_line(&format!("## {}", e.path)) {
+        if compact {
+            type KindGroup<'a> = (&'a str, Vec<&'a str>);
+            let mut by_file: Vec<(&str, Vec<KindGroup<'_>>)> = Vec::new();
+            for e in entries {
+                let label = if e.name.is_empty() {
+                    e.signature.as_str()
+                } else {
+                    e.name.as_str()
+                };
+                let file_groups = if let Some((_, groups)) =
+                    by_file.iter_mut().find(|(p, _)| *p == e.path.as_str())
+                {
+                    groups
+                } else {
+                    by_file.push((e.path.as_str(), Vec::new()));
+                    match by_file.last_mut() {
+                        Some((_, groups)) => groups,
+                        None => continue,
+                    }
+                };
+                if let Some((_, names)) =
+                    file_groups.iter_mut().find(|(k, _)| *k == e.kind.as_str())
+                {
+                    names.push(label);
+                } else {
+                    file_groups.push((e.kind.as_str(), vec![label]));
+                }
+            }
+            'outer: for (path, groups) in by_file {
+                if !w.push_line(&format!("## {path}")) {
                     break;
                 }
-                current_path = Some(e.path.as_str());
+                for (kind, names) in groups {
+                    if !w.push_line(&format!("  {kind}: {}", names.join(", "))) {
+                        break 'outer;
+                    }
+                }
             }
-            let row = format!(
-                "  :{}-{} {} {}",
-                e.line_start, e.line_end, e.kind, e.signature
-            );
-            if !w.push_line(&row) {
-                break;
+        } else {
+            let mut current_path: Option<&str> = None;
+            for e in entries {
+                if current_path != Some(e.path.as_str()) {
+                    if !w.push_line(&format!("## {}", e.path)) {
+                        break;
+                    }
+                    current_path = Some(e.path.as_str());
+                }
+                let row = format!(
+                    "  :{}-{} {} {}",
+                    e.line_start, e.line_end, e.kind, e.signature
+                );
+                if !w.push_line(&row) {
+                    break;
+                }
             }
         }
         let extra = (w.omitted() > 0).then_some("pass fewer paths or depth=1");

@@ -11,7 +11,7 @@ use crate::registry::{
     builtin_spec, detect_project_root, resolve_server_binary, LspLanguage, ServerSpec,
 };
 use crate::rename::{plan_and_optionally_apply_workspace_edit, validate_new_name, LspRenameResult};
-use crate::security::{canonicalize_root, resolve_contained_file};
+use crate::security::{canonicalize_root, is_sensitive_rel_path, resolve_contained_file};
 use crate::translate::{
     parse_call_hierarchy, parse_diagnostics, parse_document_symbols, parse_hover, parse_locations,
     CallDirection, LspCallEdge, LspDiagnostic, LspHover, LspLocation, LspServerStatus,
@@ -157,6 +157,16 @@ impl LspBroker {
                 },
             }),
         }
+    }
+
+    /// Creates a new broker and applies validated overrides from the user-owned
+    /// `~/.config/fcg/lsp.toml` (never from untrusted repository files).
+    pub fn with_user_config(config: LspBrokerConfig) -> Self {
+        let broker = Self::new(config);
+        for spec in crate::user_config::load_user_specs() {
+            let _ = broker.register_spec(spec);
+        }
+        broker
     }
 
     /// Registers a custom `ServerSpec` override for a language group.
@@ -559,6 +569,9 @@ fn resolve_query_target(
 ) -> Result<(PathBuf, PathBuf, String, LspLanguage), LspError> {
     let canonical_root = canonicalize_root(root)?;
     let (canonical_file, rel) = resolve_contained_file(&canonical_root, file)?;
+    if is_sensitive_rel_path(&rel) {
+        return Err(LspError::PathEscape(PathBuf::from(rel)));
+    }
     let lang = LspLanguage::from_path(&canonical_file)
         .ok_or_else(|| LspError::UnsupportedLanguage(rel.clone()))?;
     Ok((canonical_root, canonical_file, rel, lang))

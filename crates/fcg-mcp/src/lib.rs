@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,9 +33,46 @@ const WATCHER_PENDING_FILE: &str = "watcher.pending";
 const MAX_PENDING_FILE_BYTES: u64 = 256 * 1024;
 const FAST_SYNC_MAX_PENDING: usize = 4;
 
-/// Per-file cache of already-shown line numbers -> FNV-1a hash of the raw line text.
-/// Enables exact, strict-subset, and partial-overlap session deduplication.
-type SliceSessionCache = HashMap<String, HashMap<u32, u64>>;
+/// Per-file cache of already-shown line numbers -> FNV-1a hash of the raw line text,
+/// with an O(1) running count of cached lines for bounded eviction.
+#[derive(Default)]
+struct SliceSessionCache {
+    files: HashMap<String, HashMap<u32, u64>>,
+    total_lines: usize,
+}
+
+impl SliceSessionCache {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&self, path: &str) -> Option<&HashMap<u32, u64>> {
+        self.files.get(path)
+    }
+
+    fn remove(&mut self, path: &str) {
+        if let Some(removed) = self.files.remove(path) {
+            self.total_lines = self.total_lines.saturating_sub(removed.len());
+        }
+    }
+
+    fn clear(&mut self) {
+        self.files.clear();
+        self.total_lines = 0;
+    }
+
+    fn insert_lines(&mut self, path: &str, lines: &[(u32, u64, &str)]) {
+        if self.total_lines.saturating_add(lines.len()) > MAX_SLICE_SESSION_CACHE {
+            self.clear();
+        }
+        let entry = self.files.entry(path.to_owned()).or_default();
+        for &(line_no, hash, _) in lines {
+            if entry.insert(line_no, hash).is_none() {
+                self.total_lines = self.total_lines.saturating_add(1);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Serialize)]
 struct FreshnessSnapshot {
@@ -549,7 +586,7 @@ pub fn watch_repo(repo_root: &Path) -> Result<(), FcgError> {
 pub struct McpServeOptions {
     /// Expose only the unified `fcg_explore` tool.
     pub explore_only: bool,
-    /// Opt-in flag to expose `fcg_edit_symbol` and `fcg_lsp_rename` (both default to preview-only).
+    /// Opt-in flag to expose `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
     pub allow_edits: bool,
 }
 
@@ -604,6 +641,7 @@ pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Resul
     let mut reader = stdin.lock();
     let mut out = stdout.lock();
     let mut seen_slices = SliceSessionCache::new();
+    let lsp_broker: OnceLock<fcg_lsp::LspBroker> = OnceLock::new();
     let mut line_buf: Vec<u8> = Vec::with_capacity(1024);
 
     loop {
@@ -623,9 +661,14 @@ pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Resul
         let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        if let Some(resp) =
-            handle_request_with_options(&engine, &freshness, opts, &mut seen_slices, &req)
-        {
+        if let Some(resp) = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut seen_slices,
+            &lsp_broker,
+            &req,
+        ) {
             let serialized = serde_json::to_string(&resp).unwrap_or_default();
             writeln!(out, "{serialized}")?;
             out.flush()?;
@@ -701,6 +744,7 @@ fn handle_request(
     seen_slices: &mut SliceSessionCache,
     req: &Value,
 ) -> Option<Value> {
+    let lsp_broker = OnceLock::new();
     handle_request_with_options(
         engine,
         freshness,
@@ -709,6 +753,7 @@ fn handle_request(
             allow_edits: false,
         },
         seen_slices,
+        &lsp_broker,
         req,
     )
 }
@@ -718,6 +763,7 @@ fn handle_request_with_options(
     freshness: &FreshnessState,
     opts: McpServeOptions,
     seen_slices: &mut SliceSessionCache,
+    lsp_broker: &OnceLock<fcg_lsp::LspBroker>,
     req: &Value,
 ) -> Option<Value> {
     let method = req.get("method")?.as_str()?;
@@ -739,6 +785,7 @@ fn handle_request_with_options(
             freshness,
             opts.allow_edits,
             seen_slices,
+            lsp_broker,
             req.get("params"),
         ),
         _ => Err((-32601, format!("Method not found: {method}"))),
@@ -790,6 +837,7 @@ fn handle_tool_call(
     freshness: &FreshnessState,
     allow_edits: bool,
     seen_slices: &mut SliceSessionCache,
+    lsp_broker: &OnceLock<fcg_lsp::LspBroker>,
     params: Option<&Value>,
 ) -> Result<Value, (i64, String)> {
     let params = params.ok_or((-32602, "Missing params".to_owned()))?;
@@ -977,6 +1025,7 @@ fn handle_tool_call(
                 .collect();
             let depth =
                 u8::try_from(args.get("depth").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
+            let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_outline_tokens);
             let entries = engine
                 .outline(&paths, depth)
@@ -995,7 +1044,7 @@ fn handle_tool_call(
             } else {
                 let body_budget = max_tokens.saturating_sub(banner_tokens);
                 (
-                    engine.format_outline(&entries, body_budget),
+                    engine.format_outline_with_options(&entries, body_budget, compact),
                     Some(max_tokens),
                 )
             }
@@ -1303,6 +1352,7 @@ fn handle_tool_call(
             };
             let body = args.get("body").and_then(Value::as_str);
             let expected_hash = args.get("expectedHash").and_then(Value::as_str);
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
             let res = engine
                 .edit_symbol(fcg_core::edit::SymbolEditRequest {
@@ -1310,6 +1360,7 @@ fn handle_tool_call(
                     op,
                     body,
                     expected_hash,
+                    force,
                     apply,
                 })
                 .map_err(|e| (-32000, format!("edit error: {e}")))?;
@@ -1335,32 +1386,16 @@ fn handle_tool_call(
             (out, None)
         }
         "fcg_lsp_rename" => {
-            if !allow_edits {
-                return Err((
-                    -32602,
-                    "fcg_lsp_rename requires `fcg mcp --allow-edits`".to_owned(),
-                ));
-            }
-            let file = args
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or((-32602, "Missing required field: path".to_owned()))?;
-            let line = args
-                .get("line")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .ok_or((-32602, "Missing required integer field: line".to_owned()))?;
-            let col = args
-                .get("col")
-                .and_then(Value::as_u64)
-                .and_then(|v| u32::try_from(v).ok())
-                .unwrap_or(1);
+            require_allow_edits(allow_edits, "fcg_lsp_rename")?;
+            let (file, line, col) = parse_lsp_position(args)?;
             let new_name = args
                 .get("newName")
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: newName".to_owned()))?;
             let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
-            let broker = fcg_lsp::LspBroker::default();
+            let broker = lsp_broker.get_or_init(|| {
+                fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default())
+            });
             let res = broker
                 .rename(
                     &engine.paths().repo_root,
@@ -1381,6 +1416,54 @@ fn handle_tool_call(
                 serde_json::to_string_pretty(&res).unwrap_or_default()
             } else {
                 fcg_lsp::format_rename(&res)
+            };
+            (out, None)
+        }
+        "fcg_lsp_definition" => {
+            require_allow_edits(allow_edits, "fcg_lsp_definition")?;
+            let (file, line, col) = parse_lsp_position(args)?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(25)
+                .clamp(1, 200);
+            let broker = lsp_broker.get_or_init(|| {
+                fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default())
+            });
+            let locs = broker
+                .definition(&engine.paths().repo_root, Path::new(file), line, col, limit)
+                .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
+            let out = if as_json {
+                serde_json::to_string_pretty(&locs).unwrap_or_default()
+            } else {
+                fcg_lsp::format_locations(&format!("definition {file}:{line}:{col}"), &locs)
+            };
+            (out, None)
+        }
+        "fcg_lsp_diagnostics" => {
+            require_allow_edits(allow_edits, "fcg_lsp_diagnostics")?;
+            let file = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or((-32602, "Missing required field: path".to_owned()))?;
+            let severity = args.get("severity").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(100)
+                .clamp(1, 500);
+            let broker = lsp_broker.get_or_init(|| {
+                fcg_lsp::LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default())
+            });
+            let diags = broker
+                .diagnostics(&engine.paths().repo_root, Path::new(file), severity, limit)
+                .map_err(|e| (-32000, format!("[{}] {e}", e.code())))?;
+            let out = if as_json {
+                serde_json::to_string_pretty(&diags).unwrap_or_default()
+            } else {
+                fcg_lsp::format_diagnostics(file, &diags)
             };
             (out, None)
         }
@@ -1420,13 +1503,40 @@ fn edit_annotations() -> Value {
     })
 }
 
-fn opt_in_edit_tool_definitions() -> [Value; 2] {
-    let ann = edit_annotations();
+fn require_allow_edits(allow_edits: bool, tool: &str) -> Result<(), (i64, String)> {
+    if allow_edits {
+        Ok(())
+    } else {
+        Err((-32602, format!("{tool} requires `fcg mcp --allow-edits`")))
+    }
+}
+
+fn parse_lsp_position(args: &Value) -> Result<(&str, u32, u32), (i64, String)> {
+    let file = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or((-32602, "Missing required field: path".to_owned()))?;
+    let line = args
+        .get("line")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or((-32602, "Missing required integer field: line".to_owned()))?;
+    let col = args
+        .get("col")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(1);
+    Ok((file, line, col))
+}
+
+fn opt_in_edit_tool_definitions() -> [Value; 4] {
+    let edit_ann = edit_annotations();
+    let ro_ann = read_only_annotations();
     [
         json!({
             "name": "fcg_edit_symbol",
             "description": "AST-bounded symbolic edit (replace, insert_before, insert_after, delete) for `path#Symbol` or unique `Symbol` with tree-sitter syntax gate and blake3 stale-hash guard. Defaults to read-only diff preview (`apply: false`).",
-            "annotations": ann,
+            "annotations": edit_ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1434,6 +1544,7 @@ fn opt_in_edit_tool_definitions() -> [Value; 2] {
                     "op": { "type": "string", "enum": ["replace", "insert_before", "insert_after", "delete"] },
                     "body": { "type": "string", "description": "Replacement or inserted source text (required except for delete)." },
                     "expectedHash": { "type": "string", "description": "Optional blake3 file hash guard." },
+                    "force": { "type": "boolean", "default": false, "description": "Allow delete even when incoming graph references exist." },
                     "apply": { "type": "boolean", "default": false, "description": "Write atomically to disk when true; preview diff only when false." },
                     "json": { "type": "boolean", "default": false }
                 },
@@ -1443,7 +1554,7 @@ fn opt_in_edit_tool_definitions() -> [Value; 2] {
         json!({
             "name": "fcg_lsp_rename",
             "description": "Semantic cross-file LSP rename at 1-indexed (line, col) with all-or-nothing in-memory preflight and canonical root jail. Defaults to read-only diff preview (`apply: false`).",
-            "annotations": ann,
+            "annotations": edit_ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1455,6 +1566,37 @@ fn opt_in_edit_tool_definitions() -> [Value; 2] {
                     "json": { "type": "boolean", "default": false }
                 },
                 "required": ["path", "line", "newName"]
+            }
+        }),
+        json!({
+            "name": "fcg_lsp_definition",
+            "description": "Semantic LSP go-to-definition at 1-indexed (line, col) using the user-configured language server.",
+            "annotations": ro_ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path." },
+                    "line": { "type": "integer", "minimum": 1 },
+                    "col": { "type": "integer", "minimum": 1, "default": 1 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 25 },
+                    "json": { "type": "boolean", "default": false }
+                },
+                "required": ["path", "line"]
+            }
+        }),
+        json!({
+            "name": "fcg_lsp_diagnostics",
+            "description": "Semantic LSP diagnostics (errors/warnings/info/hints) for a workspace-relative file using the user-configured language server.",
+            "annotations": ro_ann,
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path." },
+                    "severity": { "type": "string", "enum": ["all", "error", "warning", "info", "hint"], "default": "all" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 },
+                    "json": { "type": "boolean", "default": false }
+                },
+                "required": ["path"]
             }
         }),
     ]
@@ -1520,6 +1662,7 @@ fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value {
                 "properties": {
                     "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 10 },
                     "depth": { "type": "integer", "enum": [1, 2], "default": 1 },
+                    "compact": { "type": "boolean", "default": true },
                     "maxTokens": { "type": "integer", "default": mcp.default_outline_tokens },
                     "json": { "type": "boolean", "default": false }
                 },
@@ -1594,14 +1737,7 @@ fn parse_numbered_slice_lines(content: &str, fallback_start: u32) -> Vec<(u32, u
 }
 
 fn cache_slice_lines(seen_slices: &mut SliceSessionCache, path: &str, lines: &[(u32, u64, &str)]) {
-    let total_cached: usize = seen_slices.values().map(HashMap::len).sum();
-    if total_cached.saturating_add(lines.len()) > MAX_SLICE_SESSION_CACHE {
-        seen_slices.clear();
-    }
-    let entry = seen_slices.entry(path.to_owned()).or_default();
-    for &(line_no, hash, _) in lines {
-        entry.insert(line_no, hash);
-    }
+    seen_slices.insert_lines(path, lines);
 }
 
 fn build_delta_slice_body(
@@ -2542,7 +2678,7 @@ mod tests {
         let freshness = FreshnessState::default();
         let mut cache = SliceSessionCache::new();
 
-        // Default mode: strictly 6 read-only tools and rejects fcg_edit_symbol
+        // Default mode: strictly 6 read-only tools and rejects opt-in edit/LSP tools
         let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
         let default_list =
             handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("list");
@@ -2562,23 +2698,59 @@ mod tests {
                 }
             }
         });
-        let blocked =
-            handle_request(&engine, &freshness, false, &mut cache, &edit_req).expect("blocked");
-        assert!(blocked.get("error").is_some(), "expected error: {blocked}");
+        for blocked_req in [
+            edit_req.clone(),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": {
+                    "name": "fcg_lsp_definition",
+                    "arguments": { "path": "src/lib.rs", "line": 1 }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": {
+                    "name": "fcg_lsp_diagnostics",
+                    "arguments": { "path": "src/lib.rs" }
+                }
+            }),
+        ] {
+            let blocked = handle_request(&engine, &freshness, false, &mut cache, &blocked_req)
+                .expect("blocked");
+            assert!(blocked.get("error").is_some(), "expected error: {blocked}");
+        }
 
-        // Opt-in mode: 8 tools, preview does not modify disk, apply=true commits atomically
+        // Opt-in mode: 10 tools, preview does not modify disk, apply=true commits atomically
         let opts = McpServeOptions {
             explore_only: false,
             allow_edits: true,
         };
-        let opt_list =
-            handle_request_with_options(&engine, &freshness, opts, &mut cache, &list_req)
-                .expect("opt list");
+        let lsp_broker = OnceLock::new();
+        let opt_list = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut cache,
+            &lsp_broker,
+            &list_req,
+        )
+        .expect("opt list");
         let opt_tools = opt_list["result"]["tools"].as_array().expect("opt tools");
-        assert_eq!(opt_tools.len(), 8);
+        assert_eq!(opt_tools.len(), 10);
 
-        let preview = handle_request_with_options(&engine, &freshness, opts, &mut cache, &edit_req)
-            .expect("preview");
+        let preview = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut cache,
+            &lsp_broker,
+            &edit_req,
+        )
+        .expect("preview");
         let preview_txt = preview["result"]["content"][0]["text"]
             .as_str()
             .expect("preview text");
@@ -2601,9 +2773,15 @@ mod tests {
                 }
             }
         });
-        let applied =
-            handle_request_with_options(&engine, &freshness, opts, &mut cache, &apply_req)
-                .expect("applied");
+        let applied = handle_request_with_options(
+            &engine,
+            &freshness,
+            opts,
+            &mut cache,
+            &lsp_broker,
+            &apply_req,
+        )
+        .expect("applied");
         let applied_txt = applied["result"]["content"][0]["text"]
             .as_str()
             .expect("applied text");
@@ -2697,6 +2875,64 @@ mod tests {
                 assert!(text.contains("target_fn"), "text={text}");
             }
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_defaults_to_compact_and_saves_tokens() {
+        let dir = make_temp_repo("outline_compact");
+        let engine = Engine::open(&dir).expect("open engine");
+        engine.sync().expect("sync repo");
+
+        let freshness = FreshnessState::default();
+        let mut cache = SliceSessionCache::new();
+
+        let compact_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_outline",
+                "arguments": { "paths": ["src/lib.rs"] }
+            }
+        });
+        let full_req = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_outline",
+                "arguments": { "paths": ["src/lib.rs"], "compact": false }
+            }
+        });
+        let compact_resp =
+            handle_request(&engine, &freshness, false, &mut cache, &compact_req).expect("compact");
+        let full_resp =
+            handle_request(&engine, &freshness, false, &mut cache, &full_req).expect("full");
+
+        let compact_txt = compact_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("compact text");
+        let full_txt = full_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("full text");
+
+        assert!(
+            compact_txt.contains("fn: target_fn, caller_fn"),
+            "compact={compact_txt}"
+        );
+        assert!(!compact_txt.contains("-> i32"), "compact={compact_txt}");
+        assert!(
+            full_txt.contains("pub fn target_fn() -> i32"),
+            "full={full_txt}"
+        );
+        assert!(
+            estimate_tokens(compact_txt) < estimate_tokens(full_txt),
+            "expected compact ({}) < full ({})",
+            estimate_tokens(compact_txt),
+            estimate_tokens(full_txt)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
