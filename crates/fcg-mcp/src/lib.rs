@@ -2508,27 +2508,21 @@ mod tests {
 
     #[test]
     fn only_one_watcher_lock_holder_per_worktree() {
-        let dir = std::env::temp_dir().join(format!(
-            "fcg_watcher_lock_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        let first = try_acquire_watcher_lock(&dir);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = try_acquire_watcher_lock(dir.path());
         assert!(first.is_some(), "first watcher should acquire lock");
-        let second = try_acquire_watcher_lock(&dir);
+        let second = try_acquire_watcher_lock(dir.path());
         assert!(
             second.is_none(),
             "second watcher on same worktree must stay on standby"
         );
         drop(first);
-        let promoted = try_acquire_watcher_lock(&dir);
+        let promoted = try_acquire_watcher_lock(dir.path());
         assert!(
             promoted.is_some(),
             "standby watcher should promote once leader drops"
         );
         drop(promoted);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
