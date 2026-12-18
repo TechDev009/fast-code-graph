@@ -1,0 +1,534 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::registry::LspLanguage;
+use crate::security::{file_uri_to_path, path_to_unix_string, sanitize_text};
+
+/// Compact, token-efficient 1-indexed code location returned by LSP definition/references.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspLocation {
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+    /// `true` when the location resolves outside the workspace root (e.g. stdlib or `node_modules`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Compact hover response with resolved type signature / documentation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspHover {
+    pub contents: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+}
+
+/// Compact diagnostic entry (1-indexed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspDiagnostic {
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+    pub severity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub message: String,
+}
+
+/// Compact document symbol entry (1-indexed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSymbol {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: u32,
+    pub end_line: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Direction for LSP call hierarchy queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallDirection {
+    Incoming,
+    Outgoing,
+}
+
+impl CallDirection {
+    pub fn parse(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("outgoing") {
+            Self::Outgoing
+        } else {
+            Self::Incoming
+        }
+    }
+}
+
+/// Compact call hierarchy edge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspCallEdge {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    pub call_sites: Vec<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external: bool,
+}
+
+/// Status of a single language server in the broker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LspServerStatus {
+    pub language: LspLanguage,
+    pub server_name: String,
+    pub available: bool,
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binary_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_hint: Option<String>,
+    pub unhealthy: bool,
+}
+
+/// Full broker status report for a workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LspStatusReport {
+    pub workspace_root: String,
+    pub active_servers: usize,
+    pub max_servers: usize,
+    pub servers: Vec<LspServerStatus>,
+}
+
+/// Normalizes an LSP `file://` URI into `(display_path, is_external)`.
+pub fn normalize_uri_path(canonical_root: &Path, uri: &str) -> Option<(String, bool)> {
+    let raw_path = file_uri_to_path(uri)?;
+    let resolved = std::fs::canonicalize(&raw_path).unwrap_or(raw_path);
+    if let Ok(rel) = resolved.strip_prefix(canonical_root) {
+        Some((path_to_unix_string(rel), false))
+    } else {
+        Some((sanitize_text(&resolved.to_string_lossy()), true))
+    }
+}
+
+/// Translates an LSP `Location | Location[] | LocationLink[] | null` response into deduplicated,
+/// capped 1-indexed `LspLocation` entries.
+pub fn parse_locations(canonical_root: &Path, value: &Value, limit: usize) -> Vec<LspLocation> {
+    let cap = limit.max(1);
+    let items: Vec<&Value> = match value {
+        Value::Null => return Vec::new(),
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(_) => vec![value],
+        _ => return Vec::new(),
+    };
+
+    let mut seen: HashSet<(String, u32, u32)> = HashSet::new();
+    let mut out = Vec::new();
+
+    for item in items {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(loc) = parse_single_location(canonical_root, item) else {
+            continue;
+        };
+        let key = (loc.path.clone(), loc.line, loc.col);
+        if seen.insert(key) {
+            out.push(loc);
+        }
+    }
+
+    out
+}
+
+fn parse_single_location(canonical_root: &Path, item: &Value) -> Option<LspLocation> {
+    // Support both Location (`uri` + `range`) and LocationLink (`targetUri` + `targetSelectionRange`/`targetRange`).
+    let (uri, range) = if let Some(u) = item.get("uri").and_then(Value::as_str) {
+        (u, item.get("range")?)
+    } else {
+        let u = item.get("targetUri").and_then(Value::as_str)?;
+        let r = item
+            .get("targetSelectionRange")
+            .or_else(|| item.get("targetRange"))?;
+        (u, r)
+    };
+
+    let (path, external) = normalize_uri_path(canonical_root, uri)?;
+    let (line, col, end_line, end_col) = parse_range_1indexed(range)?;
+    Some(LspLocation {
+        path,
+        line,
+        col,
+        end_line,
+        end_col,
+        external,
+    })
+}
+
+fn parse_range_1indexed(range: &Value) -> Option<(u32, u32, u32, u32)> {
+    let start = range.get("start")?;
+    let end = range.get("end")?;
+    let s_line = start.get("line")?.as_u64()? as u32;
+    let s_col = start.get("character")?.as_u64()? as u32;
+    let e_line = end.get("line")?.as_u64()? as u32;
+    let e_col = end.get("character")?.as_u64()? as u32;
+    Some((
+        s_line.saturating_add(1),
+        s_col.saturating_add(1),
+        e_line.saturating_add(1),
+        e_col.saturating_add(1),
+    ))
+}
+
+/// Translates an LSP `Hover | null` response into a sanitized `LspHover`.
+pub fn parse_hover(value: &Value) -> Option<LspHover> {
+    if value.is_null() {
+        return None;
+    }
+    let contents_val = value.get("contents")?;
+    let text = extract_hover_contents(contents_val);
+    let cleaned = sanitize_text(text.trim());
+    if cleaned.is_empty() {
+        return None;
+    }
+    let (line, end_line) = value
+        .get("range")
+        .and_then(parse_range_1indexed)
+        .map(|(sl, _, el, _)| (Some(sl), Some(el)))
+        .unwrap_or((None, None));
+    Some(LspHover {
+        contents: cleaned,
+        line,
+        end_line,
+    })
+}
+
+fn extract_hover_contents(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        Value::Object(map) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        Value::Array(arr) => arr
+            .iter()
+            .map(extract_hover_contents)
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => String::new(),
+    }
+}
+
+/// Translates an array of raw LSP `Diagnostic` JSON values into compact `LspDiagnostic` entries.
+pub fn parse_diagnostics(
+    display_path: &str,
+    items: &[Value],
+    severity_filter: Option<&str>,
+    limit: usize,
+) -> Vec<LspDiagnostic> {
+    let cap = limit.max(1);
+    let filter_norm = severity_filter.map(|s| s.trim().to_ascii_lowercase());
+    let mut out = Vec::new();
+
+    for item in items {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(range) = item.get("range") else {
+            continue;
+        };
+        let Some((line, col, end_line, end_col)) = parse_range_1indexed(range) else {
+            continue;
+        };
+        let sev_num = item.get("severity").and_then(Value::as_u64).unwrap_or(1);
+        let severity = match sev_num {
+            1 => "error",
+            2 => "warning",
+            3 => "info",
+            4 => "hint",
+            _ => "error",
+        };
+        if let Some(ref f) = filter_norm {
+            if f != "all" && f != severity {
+                continue;
+            }
+        }
+        let message = item
+            .get("message")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .unwrap_or_default();
+        let code = item.get("code").and_then(|c| match c {
+            Value::String(s) => Some(sanitize_text(s)),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+        let source = item
+            .get("source")
+            .and_then(Value::as_str)
+            .map(sanitize_text);
+
+        out.push(LspDiagnostic {
+            path: display_path.to_owned(),
+            line,
+            col,
+            end_line,
+            end_col,
+            severity: severity.to_owned(),
+            code,
+            source,
+            message,
+        });
+    }
+
+    out
+}
+
+/// Translates `DocumentSymbol[]` or `SymbolInformation[]` into flat compact `LspSymbol` entries.
+pub fn parse_document_symbols(display_path: &str, value: &Value, limit: usize) -> Vec<LspSymbol> {
+    let cap = limit.max(1);
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_symbols(display_path, arr, None, cap, &mut out);
+    out
+}
+
+fn collect_symbols(
+    display_path: &str,
+    arr: &[Value],
+    parent: Option<&str>,
+    cap: usize,
+    out: &mut Vec<LspSymbol>,
+) {
+    for item in arr {
+        if out.len() >= cap {
+            return;
+        }
+        let Some(raw_name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let clean_name = sanitize_text(raw_name);
+        let full_name = match parent {
+            Some(p) => format!("{p}.{clean_name}"),
+            None => clean_name,
+        };
+        let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(0);
+        let kind = symbol_kind_name(kind_num).to_owned();
+        let range = item
+            .get("range")
+            .or_else(|| item.get("location").and_then(|l| l.get("range")));
+        let (line, end_line) = range
+            .and_then(parse_range_1indexed)
+            .map(|(sl, _, el, _)| (sl, el))
+            .unwrap_or((1, 1));
+        let detail = item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.trim().is_empty());
+
+        out.push(LspSymbol {
+            name: full_name.clone(),
+            kind,
+            path: display_path.to_owned(),
+            line,
+            end_line,
+            detail,
+        });
+
+        if let Some(children) = item.get("children").and_then(Value::as_array) {
+            collect_symbols(display_path, children, Some(&full_name), cap, out);
+        }
+    }
+}
+
+/// Translates `CallHierarchyIncomingCall[]` or `CallHierarchyOutgoingCall[]`.
+pub fn parse_call_hierarchy(
+    canonical_root: &Path,
+    value: &Value,
+    direction: CallDirection,
+    limit: usize,
+) -> Vec<LspCallEdge> {
+    let cap = limit.max(1);
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let field = match direction {
+        CallDirection::Incoming => "from",
+        CallDirection::Outgoing => "to",
+    };
+
+    let mut out = Vec::new();
+    for entry in arr {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(item) = entry.get(field) else {
+            continue;
+        };
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(uri) = item.get("uri").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((path, external)) = normalize_uri_path(canonical_root, uri) else {
+            continue;
+        };
+        let range = item.get("selectionRange").or_else(|| item.get("range"));
+        let (line, col) = range
+            .and_then(parse_range_1indexed)
+            .map(|(sl, sc, _, _)| (sl, sc))
+            .unwrap_or((1, 1));
+        let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(0);
+        let call_sites: Vec<u32> = entry
+            .get("fromRanges")
+            .and_then(Value::as_array)
+            .map(|ranges| {
+                ranges
+                    .iter()
+                    .filter_map(parse_range_1indexed)
+                    .map(|(sl, _, _, _)| sl)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        out.push(LspCallEdge {
+            name: sanitize_text(name),
+            kind: symbol_kind_name(kind_num).to_owned(),
+            path,
+            line,
+            col,
+            call_sites,
+            external,
+        });
+    }
+
+    out
+}
+
+fn symbol_kind_name(kind: u64) -> &'static str {
+    match kind {
+        1 => "file",
+        2 => "module",
+        3 => "namespace",
+        4 => "package",
+        5 => "class",
+        6 => "method",
+        7 => "property",
+        8 => "field",
+        9 => "constructor",
+        10 => "enum",
+        11 => "interface",
+        12 => "fn",
+        13 => "var",
+        14 => "const",
+        22 => "enum_member",
+        23 => "struct",
+        24 => "event",
+        25 => "operator",
+        26 => "type_param",
+        _ => "symbol",
+    }
+}
+
+/// Formats locations as compact, token-efficient lines.
+pub fn format_locations(header: &str, locs: &[LspLocation]) -> String {
+    if locs.is_empty() {
+        return format!("{header}: 0 results\n");
+    }
+    let mut out = format!("{header} ({}):\n", locs.len());
+    for loc in locs {
+        let ext = if loc.external { " [external]" } else { "" };
+        out.push_str(&format!("  {}:{}:{}{ext}\n", loc.path, loc.line, loc.col));
+    }
+    out
+}
+
+/// Formats diagnostics as compact lines.
+pub fn format_diagnostics(path: &str, diags: &[LspDiagnostic]) -> String {
+    if diags.is_empty() {
+        return format!("diagnostics {path}: clean (0)\n");
+    }
+    let mut out = format!("diagnostics {path} ({}):\n", diags.len());
+    for d in diags {
+        let code = d
+            .code
+            .as_deref()
+            .map(|c| format!(" [{c}]"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  {}:{}:{} {}{code}: {}\n",
+            d.path, d.line, d.col, d.severity, d.message
+        ));
+    }
+    out
+}
+
+/// Formats symbols as compact lines.
+pub fn format_symbols(path: &str, syms: &[LspSymbol]) -> String {
+    if syms.is_empty() {
+        return format!("symbols {path}: 0\n");
+    }
+    let mut out = format!("symbols {path} ({}):\n", syms.len());
+    for s in syms {
+        out.push_str(&format!(
+            "  L{}-{} {} {}\n",
+            s.line, s.end_line, s.kind, s.name
+        ));
+    }
+    out
+}
+
+/// Formats broker status as compact text.
+pub fn format_status(report: &LspStatusReport) -> String {
+    let mut out = format!(
+        "fcg lsp status: root={} active={}/{}\n",
+        report.workspace_root, report.active_servers, report.max_servers
+    );
+    for s in &report.servers {
+        let state = if s.unhealthy {
+            "unhealthy"
+        } else if s.running {
+            "running"
+        } else if s.available {
+            "available"
+        } else {
+            "missing"
+        };
+        let extra = s
+            .binary_path
+            .as_deref()
+            .or(s.install_hint.as_deref())
+            .unwrap_or("");
+        out.push_str(&format!(
+            "  {:<10} {:<26} {:<10} {extra}\n",
+            s.language.as_str(),
+            s.server_name,
+            state
+        ));
+    }
+    out
+}

@@ -1,0 +1,196 @@
+use std::io::{self, BufReader};
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::broker::{LspBroker, LspBrokerConfig};
+use crate::error::LspError;
+use crate::framing::{read_jsonl_frame, write_jsonl_frame, MAX_FRAME_BYTES};
+use crate::security::canonicalize_root;
+use crate::translate::CallDirection;
+
+/// Runs a newline-delimited JSON-RPC 2.0 stdio server backed by `LspBroker`.
+///
+/// Designed for Runrail Desktop (`FcgPool`-style persistent worker) and Runrail Core (TS/Bun).
+pub fn serve_stdio(root: &Path) -> Result<(), LspError> {
+    let canonical_root = canonicalize_root(root)?;
+    let broker = LspBroker::new(LspBrokerConfig::default());
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+
+    while let Some(req) = read_jsonl_frame(&mut reader, MAX_FRAME_BYTES)? {
+        let id = req.get("id").cloned();
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or(Value::Null);
+
+        if method == "exit" {
+            break;
+        }
+
+        let response = match handle_rpc(&broker, &canonical_root, method, &params) {
+            Ok(result) => {
+                if method == "shutdown" {
+                    if let Some(req_id) = id {
+                        write_jsonl_frame(
+                            &mut writer,
+                            &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
+                        )?;
+                    }
+                    break;
+                }
+                id.map(|req_id| json!({ "jsonrpc": "2.0", "id": req_id, "result": result }))
+            }
+            Err(err) => id.map(|req_id| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32000,
+                        "message": err.to_string(),
+                        "data": { "code": err.code() }
+                    }
+                })
+            }),
+        };
+
+        if let Some(payload) = response {
+            write_jsonl_frame(&mut writer, &payload)?;
+        }
+    }
+
+    broker.shutdown_all();
+    Ok(())
+}
+
+fn handle_rpc(
+    broker: &LspBroker,
+    canonical_root: &Path,
+    method: &str,
+    params: &Value,
+) -> Result<Value, LspError> {
+    match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": "1.0",
+            "serverInfo": {
+                "name": "fcg-lsp",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "capabilities": {
+                "readOnly": true,
+                "methods": [
+                    "lsp/status",
+                    "lsp/definition",
+                    "lsp/references",
+                    "lsp/hover",
+                    "lsp/diagnostics",
+                    "lsp/symbols",
+                    "lsp/call_hierarchy"
+                ]
+            }
+        })),
+        "shutdown" => {
+            broker.shutdown_all();
+            Ok(Value::Null)
+        }
+        "lsp/status" => {
+            let status = broker.status(canonical_root)?;
+            Ok(serde_json::to_value(status)?)
+        }
+        "lsp/definition" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let limit = opt_usize(params, "limit", 25).min(200);
+            let locs = broker.definition(canonical_root, Path::new(file), line, col, limit)?;
+            Ok(serde_json::to_value(locs)?)
+        }
+        "lsp/references" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let include_decl = params
+                .get("includeDeclaration")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let limit = opt_usize(params, "limit", 50).min(500);
+            let locs = broker.references(
+                canonical_root,
+                Path::new(file),
+                line,
+                col,
+                include_decl,
+                limit,
+            )?;
+            Ok(serde_json::to_value(locs)?)
+        }
+        "lsp/hover" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let hover = broker.hover(canonical_root, Path::new(file), line, col)?;
+            Ok(serde_json::to_value(hover)?)
+        }
+        "lsp/diagnostics" => {
+            let file = req_str(params, "path")?;
+            let severity = params.get("severity").and_then(Value::as_str);
+            let limit = opt_usize(params, "limit", 100).min(500);
+            let diags = broker.diagnostics(canonical_root, Path::new(file), severity, limit)?;
+            Ok(serde_json::to_value(diags)?)
+        }
+        "lsp/symbols" => {
+            let file = req_str(params, "path")?;
+            let limit = opt_usize(params, "limit", 100).min(500);
+            let syms = broker.symbols(canonical_root, Path::new(file), limit)?;
+            Ok(serde_json::to_value(syms)?)
+        }
+        "lsp/call_hierarchy" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let direction = params
+                .get("direction")
+                .and_then(Value::as_str)
+                .map(CallDirection::parse)
+                .unwrap_or(CallDirection::Incoming);
+            let limit = opt_usize(params, "limit", 50).min(200);
+            let edges = broker.call_hierarchy(
+                canonical_root,
+                Path::new(file),
+                line,
+                col,
+                direction,
+                limit,
+            )?;
+            Ok(serde_json::to_value(edges)?)
+        }
+        other => Err(LspError::Protocol(format!("unknown method: {other}"))),
+    }
+}
+
+fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, LspError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| LspError::InvalidPath(format!("missing required string parameter `{key}`")))
+}
+
+fn req_u32(params: &Value, key: &str) -> Result<u32, LspError> {
+    let v = params
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| LspError::Protocol(format!("missing required integer parameter `{key}`")))?;
+    u32::try_from(v).map_err(|_| LspError::Protocol(format!("parameter `{key}` out of u32 range")))
+}
+
+fn opt_usize(params: &Value, key: &str, default: usize) -> usize {
+    params
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(default)
+        .max(1)
+}

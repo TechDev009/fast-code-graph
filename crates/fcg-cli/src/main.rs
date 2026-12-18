@@ -1,4 +1,5 @@
 mod install;
+mod lsp;
 mod ui;
 mod update;
 
@@ -273,6 +274,11 @@ enum Command {
         /// Expose only the unified `fcg_explore` tool (for minimal-tool A/B benchmarking).
         #[arg(long)]
         explore_only: bool,
+    },
+    /// Read-only LSP client and persistent JSON-RPC stdio broker (`status`, `definition`, `references`, `hover`, `diagnostics`, `symbols`, `calls`, `serve`).
+    Lsp {
+        #[command(subcommand)]
+        action: lsp::LspAction,
     },
     /// Watch a repository with native OS file events and keep the index continuously fresh.
     Watch {
@@ -733,6 +739,7 @@ fn run_cli() -> ExitCode {
                 fcg_mcp::serve_stdio(&path)
             }
         }
+        Command::Lsp { action } => lsp::run_lsp(action),
         Command::Watch { path } => fcg_mcp::watch_repo(&path),
         Command::Ui {
             path,

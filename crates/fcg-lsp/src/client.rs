@@ -1,0 +1,505 @@
+use std::collections::HashMap;
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::ChildStdin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::error::LspError;
+use crate::framing::{read_lsp_frame, write_lsp_frame, MAX_FRAME_BYTES};
+use crate::process::LspProcess;
+use crate::registry::ServerSpec;
+use crate::security::{file_uri_to_path, path_to_file_uri, sanitize_text};
+
+/// Maximum source file size synchronized to an LSP server (4 MiB).
+const MAX_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum number of distinct files tracked in the published-diagnostics cache per server.
+const MAX_DIAGNOSTIC_FILES: usize = 512;
+
+/// Maximum diagnostics retained per file.
+const MAX_DIAGNOSTICS_PER_FILE: usize = 200;
+
+type PendingMap = HashMap<u64, mpsc::SyncSender<Result<Value, LspError>>>;
+
+#[derive(Debug, Clone)]
+struct OpenDocState {
+    version: i32,
+    hash: [u8; 32],
+}
+
+/// Bounded in-memory cache of `textDocument/publishDiagnostics` notifications.
+#[derive(Default)]
+struct DiagnosticsStore {
+    by_path: HashMap<PathBuf, Vec<Value>>,
+}
+
+impl DiagnosticsStore {
+    fn update(&mut self, path: PathBuf, mut items: Vec<Value>) {
+        if items.len() > MAX_DIAGNOSTICS_PER_FILE {
+            items.truncate(MAX_DIAGNOSTICS_PER_FILE);
+        }
+        if !self.by_path.contains_key(&path) && self.by_path.len() >= MAX_DIAGNOSTIC_FILES {
+            if let Some(evict_key) = self.by_path.keys().next().cloned() {
+                self.by_path.remove(&evict_key);
+            }
+        }
+        self.by_path.insert(path, items);
+    }
+
+    fn get(&self, path: &Path) -> Vec<Value> {
+        self.by_path.get(path).cloned().unwrap_or_default()
+    }
+}
+
+/// Stateful JSON-RPC 2.0 client for a single supervised language server process.
+pub struct LspClient {
+    process: Mutex<LspProcess>,
+    stdin: Arc<Mutex<ChildStdin>>,
+    pending: Arc<Mutex<PendingMap>>,
+    diagnostics: Arc<Mutex<DiagnosticsStore>>,
+    open_docs: Mutex<HashMap<PathBuf, OpenDocState>>,
+    next_id: AtomicU64,
+    closed: Arc<AtomicBool>,
+    server_version: Option<String>,
+    supports_pull_diagnostics: bool,
+    last_used: Mutex<Instant>,
+    _reader_thread: Option<JoinHandle<()>>,
+}
+
+impl LspClient {
+    /// Spawns and initializes a language server for `project_root`.
+    pub fn start(
+        bin: &Path,
+        spec: &ServerSpec,
+        project_root: &Path,
+        init_timeout: Duration,
+    ) -> Result<Self, LspError> {
+        let (process, stdin, stdout) = LspProcess::spawn(bin, spec, project_root)?;
+        let stdin = Arc::new(Mutex::new(stdin));
+        let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
+        let diagnostics: Arc<Mutex<DiagnosticsStore>> =
+            Arc::new(Mutex::new(DiagnosticsStore::default()));
+        let closed = Arc::new(AtomicBool::new(false));
+
+        let reader_stdin = Arc::clone(&stdin);
+        let reader_pending = Arc::clone(&pending);
+        let reader_diags = Arc::clone(&diagnostics);
+        let reader_closed = Arc::clone(&closed);
+        let thread_name = format!("fcg-lsp-read-{}", spec.server_name);
+
+        let reader_thread = std::thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    match read_lsp_frame(&mut reader, MAX_FRAME_BYTES) {
+                        Ok(Some(msg)) => {
+                            dispatch_incoming(&msg, &reader_stdin, &reader_pending, &reader_diags);
+                        }
+                        Ok(None) | Err(_) => {
+                            reader_closed.store(true, Ordering::SeqCst);
+                            fail_all_pending(&reader_pending);
+                            break;
+                        }
+                    }
+                }
+            })?;
+
+        let mut client = Self {
+            process: Mutex::new(process),
+            stdin,
+            pending,
+            diagnostics,
+            open_docs: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            closed,
+            server_version: None,
+            supports_pull_diagnostics: false,
+            last_used: Mutex::new(Instant::now()),
+            _reader_thread: Some(reader_thread),
+        };
+
+        client.initialize(project_root, init_timeout)?;
+        Ok(client)
+    }
+
+    fn initialize(&mut self, project_root: &Path, timeout: Duration) -> Result<(), LspError> {
+        let root_uri = path_to_file_uri(project_root)?;
+        let root_name = project_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "workspace".to_owned());
+
+        let params = json!({
+            "processId": std::process::id(),
+            "clientInfo": {
+                "name": "fcg-lsp",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "rootUri": root_uri,
+            "workspaceFolders": [{
+                "uri": root_uri,
+                "name": root_name
+            }],
+            "capabilities": {
+                "workspace": {
+                    "applyEdit": false,
+                    "workspaceFolders": true
+                },
+                "textDocument": {
+                    "synchronization": {
+                        "dynamicRegistration": false,
+                        "didSave": false
+                    },
+                    "hover": {
+                        "contentFormat": ["markdown", "plaintext"]
+                    },
+                    "definition": {
+                        "linkSupport": true
+                    },
+                    "typeDefinition": {
+                        "linkSupport": true
+                    },
+                    "references": {},
+                    "documentSymbol": {
+                        "hierarchicalDocumentSymbolSupport": true
+                    },
+                    "callHierarchy": {},
+                    "publishDiagnostics": {},
+                    "diagnostic": {}
+                }
+            }
+        });
+
+        let result = self.request("initialize", params, timeout)?;
+        self.server_version = result
+            .pointer("/serverInfo/version")
+            .and_then(Value::as_str)
+            .map(sanitize_text);
+        self.supports_pull_diagnostics = result
+            .pointer("/capabilities/diagnosticProvider")
+            .is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
+
+        self.notify("initialized", json!({}))?;
+        Ok(())
+    }
+
+    /// Returns the server version reported during `initialize`, if any.
+    pub fn server_version(&self) -> Option<&str> {
+        self.server_version.as_deref()
+    }
+
+    /// Returns `true` if the server advertises LSP 3.17 pull diagnostics (`textDocument/diagnostic`).
+    pub fn supports_pull_diagnostics(&self) -> bool {
+        self.supports_pull_diagnostics
+    }
+
+    /// Returns `true` if the reader is still active and the OS process is running.
+    pub fn is_alive(&self) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.process
+            .lock()
+            .map(|mut p| p.is_alive())
+            .unwrap_or(false)
+    }
+
+    /// Returns the timestamp of the last completed request.
+    pub fn last_used(&self) -> Instant {
+        self.last_used
+            .lock()
+            .map(|t| *t)
+            .unwrap_or_else(|_| Instant::now())
+    }
+
+    fn touch(&self) {
+        if let Ok(mut guard) = self.last_used.lock() {
+            *guard = Instant::now();
+        }
+    }
+
+    /// Sends a JSON-RPC request and waits up to `timeout` for the matching response.
+    pub fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, LspError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(LspError::ServerClosed);
+        }
+
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::sync_channel::<Result<Value, LspError>>(1);
+        {
+            let mut map = self.pending.lock().map_err(|_| LspError::LockPoisoned)?;
+            map.insert(id, tx);
+        }
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        });
+
+        let write_res = {
+            let mut stdin = self.stdin.lock().map_err(|_| LspError::LockPoisoned)?;
+            write_lsp_frame(&mut *stdin, &payload)
+        };
+        if let Err(err) = write_res {
+            if let Ok(mut map) = self.pending.lock() {
+                map.remove(&id);
+            }
+            return Err(err);
+        }
+
+        match rx.recv_timeout(timeout) {
+            Ok(res) => {
+                self.touch();
+                res
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(mut map) = self.pending.lock() {
+                    map.remove(&id);
+                }
+                let _ = self.notify("$/cancelRequest", json!({ "id": id }));
+                Err(LspError::Timeout {
+                    method: method.to_owned(),
+                    timeout_ms: timeout.as_millis() as u64,
+                })
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(LspError::ServerClosed),
+        }
+    }
+
+    /// Sends a JSON-RPC notification (no response expected).
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), LspError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(LspError::ServerClosed);
+        }
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params
+        });
+        let mut stdin = self.stdin.lock().map_err(|_| LspError::LockPoisoned)?;
+        write_lsp_frame(&mut *stdin, &payload)?;
+        self.touch();
+        Ok(())
+    }
+
+    /// Ensures `canonical_path` is opened and up-to-date on the language server using
+    /// content hashing (`blake3`) so on-disk edits are reflected before querying.
+    pub fn ensure_document_synced(
+        &self,
+        canonical_path: &Path,
+        language_id: &str,
+    ) -> Result<String, LspError> {
+        let uri = path_to_file_uri(canonical_path)?;
+        let file = std::fs::File::open(canonical_path)?;
+        let mut buf = Vec::new();
+        file.take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err(LspError::FrameTooLarge {
+                limit: MAX_DOCUMENT_BYTES as usize,
+            });
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|_| LspError::InvalidPath("file is not valid UTF-8".into()))?;
+        let hash = *blake3::hash(text.as_bytes()).as_bytes();
+
+        let action = {
+            let mut docs = self.open_docs.lock().map_err(|_| LspError::LockPoisoned)?;
+            match docs.get_mut(canonical_path) {
+                None => {
+                    docs.insert(
+                        canonical_path.to_path_buf(),
+                        OpenDocState { version: 1, hash },
+                    );
+                    Some((true, 1))
+                }
+                Some(state) if state.hash != hash => {
+                    state.version = state.version.saturating_add(1);
+                    state.hash = hash;
+                    Some((false, state.version))
+                }
+                Some(_) => None,
+            }
+        };
+
+        if let Some((is_open, version)) = action {
+            if is_open {
+                self.notify(
+                    "textDocument/didOpen",
+                    json!({
+                        "textDocument": {
+                            "uri": uri,
+                            "languageId": language_id,
+                            "version": version,
+                            "text": text
+                        }
+                    }),
+                )?;
+            } else {
+                self.notify(
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument": {
+                            "uri": uri,
+                            "version": version
+                        },
+                        "contentChanges": [{ "text": text }]
+                    }),
+                )?;
+            }
+        }
+
+        Ok(uri)
+    }
+
+    /// Returns cached `publishDiagnostics` items for `canonical_path`.
+    pub fn cached_diagnostics(&self, canonical_path: &Path) -> Vec<Value> {
+        self.diagnostics
+            .lock()
+            .map(|store| store.get(canonical_path))
+            .unwrap_or_default()
+    }
+
+    /// Returns a bounded snapshot of recent server stderr for troubleshooting.
+    pub fn stderr_snapshot(&self) -> String {
+        self.process
+            .lock()
+            .map(|p| p.stderr_snapshot())
+            .unwrap_or_default()
+    }
+
+    /// Performs a polite LSP `shutdown` + `exit` handshake, then terminates the process group.
+    pub fn shutdown(&self) {
+        if !self.closed.load(Ordering::SeqCst) {
+            let _ = self.request("shutdown", Value::Null, Duration::from_millis(1200));
+            let _ = self.notify("exit", Value::Null);
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        if let Ok(mut proc_guard) = self.process.lock() {
+            proc_guard.terminate();
+        }
+    }
+}
+
+impl Drop for LspClient {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn dispatch_incoming(
+    msg: &Value,
+    stdin: &Arc<Mutex<ChildStdin>>,
+    pending: &Arc<Mutex<PendingMap>>,
+    diagnostics: &Arc<Mutex<DiagnosticsStore>>,
+) {
+    let has_method = msg.get("method").and_then(Value::as_str);
+    let has_id = msg.get("id").filter(|v| !v.is_null());
+
+    match (has_method, has_id) {
+        (None, Some(id_val)) => {
+            let Some(id) = id_val.as_u64() else {
+                return;
+            };
+            let sender = pending.lock().ok().and_then(|mut map| map.remove(&id));
+            if let Some(tx) = sender {
+                let outcome = if let Some(err) = msg.get("error") {
+                    let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+                    let message = err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(sanitize_text)
+                        .unwrap_or_else(|| "unknown LSP error".to_owned());
+                    Err(LspError::RpcError { code, message })
+                } else {
+                    Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+                };
+                let _ = tx.send(outcome);
+            }
+        }
+        (Some(method), Some(id_val)) => {
+            let reply = handle_server_request(method, id_val, msg.get("params"));
+            if let Ok(mut guard) = stdin.lock() {
+                let _ = write_lsp_frame(&mut *guard, &reply);
+            }
+        }
+        (Some("textDocument/publishDiagnostics"), None) => {
+            if let Some(params) = msg.get("params") {
+                if let Some(uri) = params.get("uri").and_then(Value::as_str) {
+                    if let Some(raw_path) = file_uri_to_path(uri) {
+                        let canonical = std::fs::canonicalize(&raw_path).unwrap_or(raw_path);
+                        let items = params
+                            .get("diagnostics")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Ok(mut store) = diagnostics.lock() {
+                            store.update(canonical, items);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_server_request(method: &str, id: &Value, params: Option<&Value>) -> Value {
+    match method {
+        "workspace/applyEdit" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "applied": false,
+                "failureReason": "fcg-lsp is strictly read-only"
+            }
+        }),
+        "window/workDoneProgress/create"
+        | "client/registerCapability"
+        | "client/unregisterCapability" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": Value::Null
+        }),
+        "workspace/configuration" => {
+            let count = params
+                .and_then(|p| p.get("items"))
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+                .min(256);
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": vec![Value::Null; count]
+            })
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32601,
+                "message": "method not supported by read-only fcg-lsp client"
+            }
+        }),
+    }
+}
+
+fn fail_all_pending(pending: &Arc<Mutex<PendingMap>>) {
+    if let Ok(mut map) = pending.lock() {
+        for (_, tx) in map.drain() {
+            let _ = tx.send(Err(LspError::ServerClosed));
+        }
+    }
+}

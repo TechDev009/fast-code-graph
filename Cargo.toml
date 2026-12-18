@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "crates/fcg-core",
+  "crates/fcg-lsp",
   "crates/fcg-mcp",
   "crates/fcg-cli",
 ]
