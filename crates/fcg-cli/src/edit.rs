@@ -3,7 +3,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use fcg_core::edit::{SymbolEditOp, SymbolEditRequest, SymbolEditResult};
+use fcg_core::edit::{
+    BatchEditRequest, BatchEditResult, SymbolEditOp, SymbolEditRequest, SymbolEditResult,
+    MAX_BATCH_JSON_BYTES,
+};
 use fcg_core::{Engine, FcgError};
 
 #[derive(Debug, Subcommand)]
@@ -73,6 +76,21 @@ pub enum EditAction {
         target: String,
         #[arg(long)]
         expected_hash: Option<String>,
+        /// Override safe-delete check when incoming graph references exist.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply a declarative JSON batch of symbolic edits atomically (`<file>` or `-` for stdin).
+    Batch {
+        /// Path to JSON batch request file, or `-` to read from stdin.
+        file: String,
+        /// Commit all validated edits atomically (defaults to read-only diff preview).
         #[arg(long)]
         apply: bool,
         #[arg(long, alias = "repo", default_value = ".")]
@@ -102,6 +120,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
                 &target,
                 Some(content),
                 expected_hash,
+                false,
                 apply,
                 json,
             )
@@ -124,6 +143,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
                 &target,
                 Some(content),
                 expected_hash,
+                false,
                 apply,
                 json,
             )
@@ -146,6 +166,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
                 &target,
                 Some(content),
                 expected_hash,
+                false,
                 apply,
                 json,
             )
@@ -153,6 +174,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
         EditAction::Delete {
             target,
             expected_hash,
+            force,
             apply,
             path,
             json,
@@ -163,10 +185,37 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
             &target,
             None,
             expected_hash,
+            force,
             apply,
             json,
         ),
+        EditAction::Batch {
+            file,
+            apply,
+            path,
+            json,
+        } => exec_batch(&path, no_sync, &file, apply, json),
     }
+}
+
+fn read_bounded_utf8(path: Option<&Path>, max_bytes: u64, label: &str) -> Result<String, FcgError> {
+    let mut buf = Vec::new();
+    match path {
+        Some(p) => fs::File::open(p)?
+            .take(max_bytes + 1)
+            .read_to_end(&mut buf)?,
+        None => io::stdin()
+            .lock()
+            .take(max_bytes + 1)
+            .read_to_end(&mut buf)?,
+    };
+    if buf.len() as u64 > max_bytes {
+        return Err(FcgError::InvalidInput(format!(
+            "{label} exceeds {max_bytes} bytes"
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|_| FcgError::InvalidInput(format!("{label} is not valid UTF-8")))
 }
 
 fn resolve_body(
@@ -179,31 +228,10 @@ fn resolve_body(
         return Ok(b);
     }
     if let Some(path) = body_file {
-        let mut buf = Vec::new();
-        fs::File::open(path)?
-            .take(MAX_BODY_BYTES + 1)
-            .read_to_end(&mut buf)?;
-        if buf.len() as u64 > MAX_BODY_BYTES {
-            return Err(FcgError::InvalidInput(format!(
-                "body file exceeds {MAX_BODY_BYTES} bytes"
-            )));
-        }
-        return String::from_utf8(buf)
-            .map_err(|_| FcgError::InvalidInput("body file is not valid UTF-8".into()));
+        return read_bounded_utf8(Some(path), MAX_BODY_BYTES, "body file");
     }
     if read_stdin {
-        let mut buf = Vec::new();
-        io::stdin()
-            .lock()
-            .take(MAX_BODY_BYTES + 1)
-            .read_to_end(&mut buf)?;
-        if buf.len() as u64 > MAX_BODY_BYTES {
-            return Err(FcgError::InvalidInput(format!(
-                "stdin body exceeds {MAX_BODY_BYTES} bytes"
-            )));
-        }
-        return String::from_utf8(buf)
-            .map_err(|_| FcgError::InvalidInput("stdin body is not valid UTF-8".into()));
+        return read_bounded_utf8(None, MAX_BODY_BYTES, "stdin body");
     }
     Err(FcgError::InvalidInput(
         "provide replacement text via --body, --body-file, or --stdin".into(),
@@ -219,6 +247,7 @@ fn exec_edit(
     target: &str,
     body: Option<String>,
     expected_hash: Option<String>,
+    force: bool,
     apply: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
@@ -228,12 +257,44 @@ fn exec_edit(
         op,
         body: body.as_deref(),
         expected_hash: expected_hash.as_deref(),
+        force,
         apply,
     })?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
     } else {
         print!("{}", format_edit_result(&res));
+    }
+    Ok(())
+}
+
+fn exec_batch(
+    repo: &Path,
+    no_sync: bool,
+    file: &str,
+    apply: bool,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let raw = if file == "-" {
+        read_bounded_utf8(None, MAX_BATCH_JSON_BYTES as u64, "batch stdin")?
+    } else {
+        read_bounded_utf8(
+            Some(Path::new(file)),
+            MAX_BATCH_JSON_BYTES as u64,
+            "batch file",
+        )?
+    };
+    let mut req: BatchEditRequest = serde_json::from_str(&raw)
+        .map_err(|e| FcgError::InvalidInput(format!("invalid batch JSON: {e}")))?;
+    if apply {
+        req.apply = true;
+    }
+    let engine = Engine::open(repo)?.with_no_sync(no_sync);
+    let res = engine.edit_batch(req)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!("{}", format_batch_result(&res));
     }
     Ok(())
 }
@@ -251,5 +312,25 @@ fn format_edit_result(res: &SymbolEditResult) -> String {
         &res.new_hash[..12.min(res.new_hash.len())]
     );
     out.push_str(&res.diff);
+    out
+}
+
+fn format_batch_result(res: &BatchEditResult) -> String {
+    let mode = if res.applied { "applied" } else { "preview" };
+    let mut out = format!(
+        "edit batch ({mode}): {} op(s) across {} file(s)\n",
+        res.total_ops,
+        res.files.len()
+    );
+    for f in &res.files {
+        out.push_str(&format!(
+            "## {} ({} op(s), {} -> {})\n",
+            f.path,
+            f.ops_count,
+            &f.old_hash[..12.min(f.old_hash.len())],
+            &f.new_hash[..12.min(f.new_hash.len())]
+        ));
+        out.push_str(&f.diff);
+    }
     out
 }

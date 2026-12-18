@@ -1303,6 +1303,7 @@ fn handle_tool_call(
             };
             let body = args.get("body").and_then(Value::as_str);
             let expected_hash = args.get("expectedHash").and_then(Value::as_str);
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
             let res = engine
                 .edit_symbol(fcg_core::edit::SymbolEditRequest {
@@ -1310,6 +1311,7 @@ fn handle_tool_call(
                     op,
                     body,
                     expected_hash,
+                    force,
                     apply,
                 })
                 .map_err(|e| (-32000, format!("edit error: {e}")))?;
@@ -1434,6 +1436,7 @@ fn opt_in_edit_tool_definitions() -> [Value; 2] {
                     "op": { "type": "string", "enum": ["replace", "insert_before", "insert_after", "delete"] },
                     "body": { "type": "string", "description": "Replacement or inserted source text (required except for delete)." },
                     "expectedHash": { "type": "string", "description": "Optional blake3 file hash guard." },
+                    "force": { "type": "boolean", "default": false, "description": "Allow delete even when incoming graph references exist." },
                     "apply": { "type": "boolean", "default": false, "description": "Write atomically to disk when true; preview diff only when false." },
                     "json": { "type": "boolean", "default": false }
                 },
