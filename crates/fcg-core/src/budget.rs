@@ -207,3 +207,32 @@ impl BudgetedWriter {
         enforce_token_budget(&self.buf, self.max_tokens)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforce_token_budget_respects_utf8_boundaries_and_limit() {
+        let text = "αβγδεζηθικλμνξοπρστυφχψω ".repeat(40);
+        let trimmed = enforce_token_budget(&text, 20);
+        assert!(estimate_tokens(&trimmed) <= 20);
+        assert!(trimmed.is_char_boundary(trimmed.len()));
+    }
+
+    #[test]
+    fn budgeted_writer_stops_when_budget_reached() {
+        let mut w = BudgetedWriter::new("# header", 15);
+        assert!(w.push_line("header line"));
+        let mut pushed_all = true;
+        for i in 0..30 {
+            if !w.push_line(&format!("item number {i} with extra words")) {
+                pushed_all = false;
+                break;
+            }
+        }
+        assert!(!pushed_all);
+        let out = w.finish(None);
+        assert!(estimate_tokens(&out) <= 15);
+    }
+}

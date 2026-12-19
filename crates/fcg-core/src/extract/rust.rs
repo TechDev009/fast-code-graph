@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use tree_sitter::{Language, Node, Parser};
 
+use super::shared::{record_param_types, AstCtx};
 use crate::ir::{
     compact_signature, Lang, ParsedFile, RawCall, RawImport, RawReexport, RawTypeRef, SymbolKind,
     SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST, SYM_FLAG_TAURI_CMD,
@@ -39,19 +40,9 @@ struct RustExtractCtx<'a> {
     impl_trait: Option<String>,
 }
 
+super::shared::impl_ast_ctx!(RustExtractCtx, visit_node);
+
 impl<'a> RustExtractCtx<'a> {
-    fn text(&self, node: Node<'_>) -> &'a str {
-        super::node_text(self.src, node)
-    }
-
-    fn line_start(node: Node<'_>) -> u32 {
-        super::node_line_start(node)
-    }
-
-    fn sig_before_body(&self, node: Node<'_>) -> String {
-        super::sig_before_brace(self.src, node)
-    }
-
     fn has_pub_visibility(&self, node: Node<'_>) -> bool {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
@@ -87,7 +78,7 @@ impl<'a> RustExtractCtx<'a> {
         (is_test, is_tauri_cmd, routes)
     }
 
-    fn walk_node(
+    fn visit_node(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -115,7 +106,7 @@ impl<'a> RustExtractCtx<'a> {
                     } else {
                         SymbolKind::Function
                     };
-                    let sym_idx = self.push_symbol(
+                    let sym_idx = self.push_symbol_with_sig(
                         name.clone(),
                         parent_name.map(str::to_owned),
                         kind,
@@ -126,7 +117,7 @@ impl<'a> RustExtractCtx<'a> {
                     for (method, route_path) in attr_routes {
                         let sig =
                             compact_signature(&format!("{method} {route_path} -> {name}"), 150);
-                        let route_idx = self.push_symbol(
+                        let route_idx = self.push_symbol_with_sig(
                             route_path,
                             None,
                             SymbolKind::Route,
@@ -151,7 +142,7 @@ impl<'a> RustExtractCtx<'a> {
                                     &format!("GRPC_HANDLER {grpc_key} -> {name}"),
                                     150,
                                 );
-                                let route_idx = self.push_symbol(
+                                let route_idx = self.push_symbol_with_sig(
                                     grpc_key,
                                     None,
                                     SymbolKind::Route,
@@ -193,7 +184,7 @@ impl<'a> RustExtractCtx<'a> {
                         "type_item" => SymbolKind::TypeAlias,
                         _ => SymbolKind::Const,
                     };
-                    let _ = self.push_symbol(
+                    let _ = self.push_symbol_with_sig(
                         name,
                         parent_name.map(str::to_owned),
                         kind,
@@ -207,7 +198,7 @@ impl<'a> RustExtractCtx<'a> {
             "mod_item" => {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let name = self.text(name_node).to_owned();
-                    let sym_idx = self.push_symbol(
+                    let sym_idx = self.push_symbol_with_sig(
                         name.clone(),
                         parent_name.map(str::to_owned),
                         SymbolKind::Module,
@@ -266,31 +257,6 @@ impl<'a> RustExtractCtx<'a> {
         self.walk_children(node, enclosing_sym, parent_name, flags);
     }
 
-    fn walk_children(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.walk_node(child, enclosing_sym, parent_name, inherited_flags);
-        }
-    }
-
-    fn push_symbol(
-        &mut self,
-        name: String,
-        parent: Option<String>,
-        kind: SymbolKind,
-        node: Node<'_>,
-        signature: String,
-        flags: u8,
-    ) -> u32 {
-        super::push_raw_symbol(self.parsed, name, parent, kind, node, signature, flags)
-    }
-
     fn handle_use(&mut self, node: Node<'_>, is_pub_use: bool) {
         let raw = self.text(node);
         let Some(after_use) = raw.split_once("use ").map(|(_, r)| r) else {
@@ -337,31 +303,15 @@ impl<'a> RustExtractCtx<'a> {
     }
 
     fn record_fn_param_types(&mut self, fn_node: Node<'_>) {
-        let Some(params) = fn_node.child_by_field_name("parameters") else {
-            return;
-        };
-        let mut cursor = params.walk();
-        for child in params.children(&mut cursor) {
-            if child.kind() != "parameter" {
-                continue;
-            }
-            let Some(pat) = child.child_by_field_name("pattern") else {
-                continue;
-            };
-            let Some(ty_node) = child.child_by_field_name("type") else {
-                continue;
-            };
-            let var = self
-                .text(pat)
-                .trim()
-                .trim_start_matches("mut ")
-                .trim()
-                .to_owned();
-            let ty = unwrap_rust_type_name(self.text(ty_node));
-            if !var.is_empty() && !ty.is_empty() {
-                self.var_types.insert(var, ty);
-            }
-        }
+        record_param_types(
+            self.src,
+            fn_node,
+            "parameter",
+            "pattern",
+            |raw| raw.trim().trim_start_matches("mut ").trim().to_owned(),
+            unwrap_rust_type_name,
+            &mut self.var_types,
+        );
     }
 
     fn record_let_type(&mut self, let_node: Node<'_>) {
@@ -544,7 +494,7 @@ impl<'a> RustExtractCtx<'a> {
         };
         let event_sym = format!("tauri:event:{ev}");
         if matches!(method, "listen" | "once") {
-            let _ = self.push_symbol(
+            let _ = self.push_symbol_with_sig(
                 event_sym,
                 None,
                 SymbolKind::Route,
@@ -595,7 +545,7 @@ impl<'a> RustExtractCtx<'a> {
                 .collect();
             compact_signature(&format!("{route_path} ({})", parts.join(", ")), 150)
         };
-        let route_idx = self.push_symbol(
+        let route_idx = self.push_symbol_with_sig(
             route_path,
             None,
             SymbolKind::Route,

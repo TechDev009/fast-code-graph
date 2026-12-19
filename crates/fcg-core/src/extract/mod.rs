@@ -2,6 +2,7 @@ pub mod generic;
 pub mod polyglot;
 pub mod rust;
 pub mod schemas_infra;
+mod shared;
 pub mod structured;
 pub mod ts_js;
 pub mod web_sfc;

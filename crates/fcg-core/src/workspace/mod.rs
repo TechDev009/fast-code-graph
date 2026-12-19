@@ -1,106 +1,37 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
-
 use crate::config::{WorkspaceFile, WorkspaceRepoConfig};
 use crate::graph::ImpactDirection;
 use crate::ids::SymbolId;
 use crate::ir::SymbolKind;
-use crate::{Engine, FcgError, FindHit, FindKind, SyncStats};
+use crate::{Engine, FcgError, FindKind, SyncStats};
+
+use self::bridge::{
+    collect_affected_test_files, collect_touched_route_contracts, normalize_route_contract,
+    split_repo_prefix,
+};
 
 const MAX_WORKSPACE_REPOS: usize = 64;
 const MAX_BRIDGE_HOPS: usize = 64;
 const MAX_TRACE_PATHS: usize = 10;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceRepoStatus {
-    pub name: String,
-    pub path: String,
-    pub files: usize,
-    pub symbols: usize,
-    pub edges: usize,
-}
+mod bridge;
+mod format;
+mod types;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceBridge {
-    pub contract: String,
-    pub repos: Vec<String>,
-}
+pub use format::{
+    format_workspace_affected_text, format_workspace_find_text, format_workspace_impact_text,
+    format_workspace_status_text, format_workspace_trace_text,
+};
+pub use types::{
+    WorkspaceAffectedRepo, WorkspaceAffectedResult, WorkspaceBridge, WorkspaceFindHit,
+    WorkspaceImpactItem, WorkspaceImpactResult, WorkspaceRepoStatus, WorkspaceStatus,
+    WorkspaceSyncEntry, WorkspaceSyncReport, WorkspaceTracePath, WorkspaceTraceResult,
+};
 
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceStatus {
-    pub repos: Vec<WorkspaceRepoStatus>,
-    pub bridges: Vec<WorkspaceBridge>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceSyncEntry {
-    pub name: String,
-    pub files_indexed: usize,
-    pub symbols_indexed: usize,
-    pub edges_indexed: usize,
-    pub elapsed_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceSyncReport {
-    pub repos: Vec<WorkspaceSyncEntry>,
-    pub total_bridges: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceFindHit {
-    pub repo: String,
-    pub hit: FindHit,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceImpactItem {
-    pub repo: String,
-    pub path: String,
-    pub name: String,
-    pub edge_kind: String,
-    pub line_start: u32,
-    pub hop: u8,
-    pub via_bridge: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceImpactResult {
-    pub target: String,
-    pub origin_repos: Vec<String>,
-    pub crossed_bridges: Vec<String>,
-    pub hits: Vec<WorkspaceImpactItem>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceTracePath {
-    pub hops: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceTraceResult {
-    pub from: String,
-    pub to: String,
-    pub paths: Vec<WorkspaceTracePath>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceAffectedRepo {
-    pub repo: String,
-    pub tests: Vec<String>,
-    pub via_bridge: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct WorkspaceAffectedResult {
-    pub target: String,
-    pub repos: Vec<WorkspaceAffectedRepo>,
-}
-
-struct RepoMember {
-    name: String,
+pub(super) struct RepoMember {
+    pub(super) name: String,
     root: PathBuf,
     engine: Engine,
 }
@@ -653,171 +584,4 @@ impl WorkspaceEngine {
             repos: repos_out,
         })
     }
-}
-
-fn split_repo_prefix<'a>(target: &'a str, members: &[RepoMember]) -> (Option<&'a str>, &'a str) {
-    if let Some((prefix, rest)) = target.split_once(':') {
-        if members.iter().any(|m| m.name == prefix) && !rest.is_empty() {
-            return (Some(prefix), rest);
-        }
-    }
-    (None, target)
-}
-
-fn collect_touched_route_contracts(
-    engine: &Engine,
-    hit_paths: &HashSet<String>,
-    route_index: &HashMap<String, Vec<(usize, String)>>,
-    out: &mut HashSet<String>,
-) -> Result<(), FcgError> {
-    let g = engine.load_graph()?;
-    for (fid, rel_path) in g.files_iter() {
-        if !hit_paths.contains(rel_path) {
-            continue;
-        }
-        for sym_id in g.file_symbol_ids(fid) {
-            if let Some(sym) = g.symbol(sym_id) {
-                if sym.kind == SymbolKind::Route {
-                    let norm = normalize_route_contract(sym.name);
-                    if route_index.contains_key(&norm) {
-                        out.insert(norm);
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn collect_affected_test_files(
-    engine: &Engine,
-    targets: &[String],
-    max_hops: u8,
-) -> Result<Vec<String>, FcgError> {
-    let aff = engine.affected(targets, max_hops)?;
-    let mut tests: Vec<String> = aff
-        .direct
-        .into_iter()
-        .chain(aff.transitive)
-        .map(|t| t.file_path)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    tests.sort();
-    Ok(tests)
-}
-
-/// Normalizes route symbol names across repos (e.g. `GET /api/orders` and `/api/orders`
-/// both normalize to `/api/orders`, while `grpc:Orders/Create` normalizes lowercase).
-fn normalize_route_contract(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let trimmed = trimmed.strip_prefix("route:").unwrap_or(trimmed).trim();
-    for prefix in [
-        "GET ", "POST ", "PUT ", "PATCH ", "DELETE ", "HEAD ", "OPTIONS ", "ALL ",
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return rest.trim().trim_end_matches('/').to_ascii_lowercase();
-        }
-    }
-    trimmed.trim_end_matches('/').to_ascii_lowercase()
-}
-
-pub fn format_workspace_status_text(st: &WorkspaceStatus) -> String {
-    let mut out = format!(
-        "WORKSPACE ({} repos, {} cross-repo bridges)\n",
-        st.repos.len(),
-        st.bridges.len()
-    );
-    for r in &st.repos {
-        out.push_str(&format!(
-            "  [{}] {} files, {} symbols, {} edges ({})\n",
-            r.name, r.files, r.symbols, r.edges, r.path
-        ));
-    }
-    if !st.bridges.is_empty() {
-        out.push_str("\nBRIDGES\n");
-        for b in st.bridges.iter().take(20) {
-            out.push_str(&format!("  {} <-> [{}]\n", b.contract, b.repos.join(", ")));
-        }
-    }
-    out
-}
-
-pub fn format_workspace_find_text(query: &str, hits: &[WorkspaceFindHit]) -> String {
-    let mut out = format!("WORKSPACE FIND \"{}\" ({} hits)\n", query, hits.len());
-    for h in hits {
-        out.push_str(&format!(
-            "  [{}] {}:{} {} {} ({:.2})\n",
-            h.repo, h.hit.path, h.hit.line, h.hit.kind, h.hit.label, h.hit.score
-        ));
-    }
-    out
-}
-
-pub fn format_workspace_impact_text(res: &WorkspaceImpactResult) -> String {
-    let mut out = format!(
-        "WORKSPACE IMPACT \"{}\" (origins=[{}], bridges=[{}], {} hits)\n",
-        res.target,
-        res.origin_repos.join(", "),
-        res.crossed_bridges.join(", "),
-        res.hits.len()
-    );
-    for h in res.hits.iter().take(40) {
-        let via = h
-            .via_bridge
-            .as_deref()
-            .map_or(String::new(), |b| format!(" via {b}"));
-        out.push_str(&format!(
-            "  [hop={}][{}] {}:{} {} ({}){}\n",
-            h.hop, h.repo, h.path, h.line_start, h.name, h.edge_kind, via
-        ));
-    }
-    out
-}
-
-pub fn format_workspace_trace_text(res: &WorkspaceTraceResult) -> String {
-    let mut out = format!(
-        "WORKSPACE TRACE \"{}\" -> \"{}\" ({} paths)\n",
-        res.from,
-        res.to,
-        res.paths.len()
-    );
-    if res.paths.is_empty() {
-        out.push_str("  (no path found)\n");
-        return out;
-    }
-    for (idx, p) in res.paths.iter().enumerate() {
-        out.push_str(&format!("  Path {}:\n", idx + 1));
-        for hop in &p.hops {
-            out.push_str(&format!("    {hop}\n"));
-        }
-    }
-    out
-}
-
-pub fn format_workspace_affected_text(res: &WorkspaceAffectedResult) -> String {
-    let mut out = format!("WORKSPACE AFFECTED \"{}\"\n", res.target);
-    if res.repos.is_empty() {
-        out.push_str("  (no affected tests)\n");
-        return out;
-    }
-    for r in &res.repos {
-        let via = r
-            .via_bridge
-            .as_deref()
-            .map_or(String::new(), |b| format!(" via {b}"));
-        out.push_str(&format!(
-            "  [{}]{} ({} tests)\n",
-            r.repo,
-            via,
-            r.tests.len()
-        ));
-        for t in &r.tests {
-            out.push_str(&format!("    {t}\n"));
-        }
-    }
-    out
 }

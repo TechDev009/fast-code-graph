@@ -287,6 +287,21 @@ impl std::ops::Deref for IndexBacking {
     }
 }
 
+pub(crate) fn load_checked_u32_header(
+    path: &Path,
+    header_len: usize,
+    magic: &[u8; 8],
+    label: &str,
+) -> Result<(IndexBacking, u32, u32), FcgError> {
+    let backing = map_readonly(path)?;
+    let bytes = load_checked_header(&backing, header_len, magic, label)?;
+    let field0 = read_u32_le(bytes, 8)
+        .ok_or_else(|| FcgError::CorruptIndex(format!("truncated {label} header")))?;
+    let field1 = read_u32_le(bytes, 12)
+        .ok_or_else(|| FcgError::CorruptIndex(format!("truncated {label} header")))?;
+    Ok((backing, field0, field1))
+}
+
 pub(crate) fn load_checked_header<'a>(
     backing: &'a IndexBacking,
     header_len: usize,
@@ -294,7 +309,7 @@ pub(crate) fn load_checked_header<'a>(
     label: &str,
 ) -> Result<&'a [u8], FcgError> {
     let bytes: &[u8] = backing;
-    if bytes.len() < header_len || &bytes[..8] != magic {
+    if bytes.len() < header_len.max(8) || &bytes[..8] != magic {
         return Err(FcgError::CorruptIndex(format!("invalid {label} magic")));
     }
     Ok(bytes)

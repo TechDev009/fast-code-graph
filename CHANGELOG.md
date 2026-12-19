@@ -4,6 +4,22 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-19
+
+### Added
+- **Safe atomic batch edits**: reference-checked symbol deletion and cross-file `--batch` edits with preview-by-default behavior and explicit `--apply` for writes.
+- **Local usage telemetry and compact outlines**: `fcg stats [--reset]` reports token-savings estimates, and `fcg outline --compact` reduces outline output.
+- **Opt-in MCP LSP tools**: `fcg_lsp_definition` and `fcg_lsp_diagnostics` join `fcg_edit_symbol` and `fcg_lsp_rename` behind `fcg mcp --allow-edits .`.
+- **Serena benchmark**: added a head-to-head MCP benchmark script and documented results.
+
+### Changed
+- **Hardened LSP configuration and edit checks**: support `~/.config/fcg/lsp.toml`; `fcg edit --check` reports only changed diff content.
+- **MCP defaults remain read-only**: the default schema exposes exactly six read-only tools; all four edit/LSP tools require `--allow-edits`.
+- **Installed agent rules**: `FCG_AGENT_RULE` and `FCG_CURSOR_MDC` put `fcg index <repo>` first and document outline, stats, LSP configuration, safe-delete `--force`, diff-filtered `--check`, atomic `--batch`, and the opt-in MCP tools.
+
+### Fixed
+- Hardened LSP and edit safety, pooled the MCP broker, serialized stats updates, preserved diff-hunk ordering, and fixed batch/stats output issues.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
