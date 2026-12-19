@@ -24,6 +24,9 @@ const MAX_DIAGNOSTIC_FILES: usize = 512;
 /// Maximum diagnostics retained per file.
 const MAX_DIAGNOSTICS_PER_FILE: usize = 200;
 
+/// Startup window for the server's first progress notification to reach the reader thread.
+const INITIAL_PROGRESS_GRACE: Duration = Duration::from_millis(100);
+
 type PendingMap = HashMap<u64, mpsc::SyncSender<Result<Value, LspError>>>;
 
 #[derive(Debug, Clone)]
@@ -92,6 +95,7 @@ pub struct LspClient {
     pending: Arc<Mutex<PendingMap>>,
     diagnostics: Arc<Mutex<DiagnosticsStore>>,
     progress: Arc<Mutex<ProgressState>>,
+    initial_progress_check_pending: AtomicBool,
     open_docs: Mutex<HashMap<PathBuf, OpenDocState>>,
     next_id: AtomicU64,
     closed: Arc<AtomicBool>,
@@ -156,6 +160,7 @@ impl LspClient {
             pending,
             diagnostics,
             progress,
+            initial_progress_check_pending: AtomicBool::new(true),
             open_docs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             closed,
@@ -296,12 +301,31 @@ impl LspClient {
     }
 
     /// Waits up to `timeout` for active `$/progress` indexing tokens to finish.
+    /// On the first check, allows the initial progress notification to reach the reader thread.
     /// Returns `true` if the server is idle/ready, `false` if still indexing at deadline.
     pub fn wait_until_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let initial_check = self
+            .initial_progress_check_pending
+            .swap(false, Ordering::SeqCst);
+        if initial_check && !self.is_indexing() {
+            let grace_deadline = deadline.min(Instant::now() + INITIAL_PROGRESS_GRACE);
+            while Instant::now() < grace_deadline {
+                if self.closed.load(Ordering::SeqCst) {
+                    return false;
+                }
+                if self.is_indexing() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         if !self.is_indexing() {
             return true;
         }
-        let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if self.closed.load(Ordering::SeqCst) {
                 return false;

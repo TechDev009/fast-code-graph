@@ -480,6 +480,7 @@ while True:
             "result": {"serverInfo": {"name": "slow-progress-lsp", "version": "0.1.0"}, "capabilities": {"referencesProvider": True}}
         })
     elif method == "initialized":
+        time.sleep(0.02)
         send_msg({
             "jsonrpc": "2.0",
             "method": "$/progress",

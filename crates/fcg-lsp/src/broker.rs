@@ -432,7 +432,7 @@ impl LspBroker {
         };
         let uri = client
             .ensure_document_synced(&canonical_file, lang.lsp_language_id(&canonical_file))?;
-        if client.is_indexing() && !client.wait_until_ready(readiness_timeout) {
+        if !client.wait_until_ready(readiness_timeout) {
             return Err(LspError::ServerStillLoading {
                 server: client.server_name().to_owned(),
             });
