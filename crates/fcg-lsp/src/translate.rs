@@ -735,6 +735,105 @@ pub fn parse_text_edits(value: &Value) -> Vec<LspTextEdit> {
     out
 }
 
+/// Compact code action (Quick Fix / Refactor) returned by `textDocument/codeAction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspCodeAction {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_preferred: bool,
+    pub edits: Vec<LspTextEdit>,
+}
+
+fn uri_matches_canonical_file(uri: &str, canonical_file: &Path) -> bool {
+    let Some(raw_path) = file_uri_to_path(uri) else {
+        return false;
+    };
+    let resolved = std::fs::canonicalize(&raw_path).unwrap_or(raw_path);
+    resolved == canonical_file
+}
+
+fn extract_single_file_edits(edit: &Value, canonical_file: &Path) -> Option<Vec<LspTextEdit>> {
+    let mut edits = Vec::new();
+    if let Some(doc_changes) = edit.get("documentChanges").and_then(Value::as_array) {
+        for change in doc_changes {
+            // Reject file create/rename/delete resource operations.
+            if change.get("kind").is_some() {
+                return None;
+            }
+            let uri = change
+                .pointer("/textDocument/uri")
+                .and_then(Value::as_str)?;
+            if !uri_matches_canonical_file(uri, canonical_file) {
+                return None;
+            }
+            if let Some(raw_edits) = change.get("edits") {
+                edits.extend(parse_text_edits(raw_edits));
+            }
+        }
+        return if edits.is_empty() { None } else { Some(edits) };
+    }
+    if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
+        for (uri, raw_edits) in changes {
+            if !uri_matches_canonical_file(uri, canonical_file) {
+                return None;
+            }
+            edits.extend(parse_text_edits(raw_edits));
+        }
+        return if edits.is_empty() { None } else { Some(edits) };
+    }
+    None
+}
+
+/// Translates an LSP `(Command | CodeAction)[] | null` response into single-file `LspCodeAction` entries.
+pub fn parse_code_actions(
+    canonical_file: &Path,
+    value: &Value,
+    limit: usize,
+) -> Vec<LspCodeAction> {
+    let cap = limit.max(1);
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(raw_title) = item.get("title").and_then(Value::as_str) else {
+            continue;
+        };
+        let title = sanitize_text(raw_title);
+        if title.is_empty() {
+            continue;
+        }
+        let Some(edit_val) = item.get("edit") else {
+            continue;
+        };
+        let Some(edits) = extract_single_file_edits(edit_val, canonical_file) else {
+            continue;
+        };
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty());
+        let is_preferred = item
+            .get("isPreferred")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        out.push(LspCodeAction {
+            title,
+            kind,
+            is_preferred,
+            edits,
+        });
+    }
+    out.sort_by_key(|action| !action.is_preferred);
+    out
+}
+
 /// Formats locations as compact, token-efficient lines.
 pub fn format_locations(header: &str, locs: &[LspLocation]) -> String {
     if locs.is_empty() {

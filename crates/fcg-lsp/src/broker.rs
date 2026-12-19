@@ -13,10 +13,10 @@ use crate::registry::{
 use crate::rename::{plan_and_optionally_apply_workspace_edit, validate_new_name, LspRenameResult};
 use crate::security::{canonicalize_root, is_sensitive_rel_path, resolve_contained_file};
 use crate::translate::{
-    parse_call_hierarchy, parse_completions, parse_diagnostics, parse_document_symbols,
-    parse_hover, parse_locations, parse_signature_help, parse_text_edits, CallDirection,
-    LspCallEdge, LspCompletionItem, LspDiagnostic, LspHover, LspLocation, LspServerStatus,
-    LspSignatureHelp, LspStatusReport, LspSymbol, LspTextEdit,
+    parse_call_hierarchy, parse_code_actions, parse_completions, parse_diagnostics,
+    parse_document_symbols, parse_hover, parse_locations, parse_signature_help, parse_text_edits,
+    CallDirection, LspCallEdge, LspCodeAction, LspCompletionItem, LspDiagnostic, LspHover,
+    LspLocation, LspServerStatus, LspSignatureHelp, LspStatusReport, LspSymbol, LspTextEdit,
 };
 
 /// Configuration knobs for `LspBroker`.
@@ -408,6 +408,58 @@ impl LspBroker {
                 .request("textDocument/formatting", params, q.timeout)
         })?;
         Ok(parse_text_edits(&raw))
+    }
+
+    /// Resolves `textDocument/codeAction` for a 1-indexed range with optional in-memory buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn code_actions(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        end_line: u32,
+        end_col: u32,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspCodeAction>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let req_start_line = line.saturating_sub(1);
+        let req_end_line = end_line.max(line).saturating_sub(1);
+        let overlapping_diags: Vec<Value> = q
+            .client
+            .cached_diagnostics(&q.canonical_file)
+            .into_iter()
+            .filter(|diag| {
+                let d_start = diag
+                    .pointer("/range/start/line")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32);
+                let d_end = diag
+                    .pointer("/range/end/line")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32);
+                match (d_start, d_end) {
+                    (Some(ds), Some(de)) => ds <= req_end_line && de >= req_start_line,
+                    _ => false,
+                }
+            })
+            .collect();
+        let params = json!({
+            "textDocument": { "uri": q.uri },
+            "range": {
+                "start": to_lsp_position(line, col),
+                "end": to_lsp_position(end_line.max(line), end_col)
+            },
+            "context": {
+                "diagnostics": overlapping_diags
+            }
+        });
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/codeAction", params, q.timeout)
+        })?;
+        Ok(parse_code_actions(&q.canonical_file, &raw, limit))
     }
 
     /// Returns document symbols (`textDocument/documentSymbol`) for `file`.

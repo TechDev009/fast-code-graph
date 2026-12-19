@@ -89,6 +89,7 @@ fn handle_rpc(
                     "lsp/completion",
                     "lsp/signature_help",
                     "lsp/formatting",
+                    "lsp/code_actions",
                     "lsp/symbols",
                     "lsp/call_hierarchy",
                     "lsp/renamePreview"
@@ -196,6 +197,34 @@ fn handle_rpc(
                 text_override,
             )?;
             Ok(serde_json::to_value(edits)?)
+        }
+        "lsp/code_actions" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let end_line = params
+                .get("endLine")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(line);
+            let end_col = params
+                .get("endCol")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(col);
+            let limit = opt_usize(params, "limit", 20).min(100);
+            let text_override = params.get("text").and_then(Value::as_str);
+            let actions = broker.code_actions(
+                canonical_root,
+                Path::new(file),
+                line,
+                col,
+                end_line,
+                end_col,
+                limit,
+                text_override,
+            )?;
+            Ok(serde_json::to_value(actions)?)
         }
         "lsp/symbols" => {
             let file = req_str(params, "path")?;

@@ -256,6 +256,20 @@ impl LspClient {
                         }
                     },
                     "formatting": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": {
+                                "valueSet": [
+                                    "quickfix",
+                                    "refactor",
+                                    "source",
+                                    "source.organizeImports",
+                                    "source.fixAll"
+                                ]
+                            }
+                        },
+                        "isPreferredSupport": true
+                    },
                     "publishDiagnostics": {},
                     "diagnostic": {}
                 }
