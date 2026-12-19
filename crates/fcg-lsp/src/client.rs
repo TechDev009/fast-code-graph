@@ -235,11 +235,15 @@ impl LspClient {
                     "typeDefinition": {
                         "linkSupport": true
                     },
+                    "implementation": {
+                        "linkSupport": true
+                    },
                     "references": {},
                     "documentSymbol": {
                         "hierarchicalDocumentSymbolSupport": true
                     },
                     "callHierarchy": {},
+                    "typeHierarchy": {},
                     "completion": {
                         "completionItem": {
                             "snippetSupport": false,

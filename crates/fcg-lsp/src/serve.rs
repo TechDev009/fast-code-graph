@@ -7,7 +7,7 @@ use crate::broker::{LspBroker, LspBrokerConfig};
 use crate::error::LspError;
 use crate::framing::{read_jsonl_frame, write_jsonl_frame, MAX_FRAME_BYTES};
 use crate::security::canonicalize_root;
-use crate::translate::CallDirection;
+use crate::translate::{CallDirection, TypeDirection};
 
 /// Runs a newline-delimited JSON-RPC 2.0 stdio server backed by `LspBroker`.
 ///
@@ -83,6 +83,7 @@ fn handle_rpc(
                 "methods": [
                     "lsp/status",
                     "lsp/definition",
+                    "lsp/implementations",
                     "lsp/references",
                     "lsp/hover",
                     "lsp/diagnostics",
@@ -92,6 +93,7 @@ fn handle_rpc(
                     "lsp/code_actions",
                     "lsp/symbols",
                     "lsp/call_hierarchy",
+                    "lsp/type_hierarchy",
                     "lsp/renamePreview"
                 ]
             }
@@ -110,6 +112,14 @@ fn handle_rpc(
             let col = req_u32(params, "col")?;
             let limit = opt_usize(params, "limit", 25).min(200);
             let locs = broker.definition(canonical_root, Path::new(file), line, col, limit)?;
+            Ok(serde_json::to_value(locs)?)
+        }
+        "lsp/implementations" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let limit = opt_usize(params, "limit", 50).min(500);
+            let locs = broker.implementations(canonical_root, Path::new(file), line, col, limit)?;
             Ok(serde_json::to_value(locs)?)
         }
         "lsp/references" => {
@@ -251,6 +261,26 @@ fn handle_rpc(
                 limit,
             )?;
             Ok(serde_json::to_value(edges)?)
+        }
+        "lsp/type_hierarchy" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let direction = params
+                .get("direction")
+                .and_then(Value::as_str)
+                .map(TypeDirection::parse)
+                .unwrap_or(TypeDirection::Supertypes);
+            let limit = opt_usize(params, "limit", 50).min(200);
+            let items = broker.type_hierarchy(
+                canonical_root,
+                Path::new(file),
+                line,
+                col,
+                direction,
+                limit,
+            )?;
+            Ok(serde_json::to_value(items)?)
         }
         "lsp/renamePreview" => {
             let file = req_str(params, "path")?;

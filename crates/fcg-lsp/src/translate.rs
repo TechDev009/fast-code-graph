@@ -364,6 +364,62 @@ fn collect_symbols(
     }
 }
 
+/// Direction for LSP type hierarchy queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypeDirection {
+    Supertypes,
+    Subtypes,
+}
+
+impl TypeDirection {
+    pub fn parse(s: &str) -> Self {
+        let norm = s.trim();
+        if norm.eq_ignore_ascii_case("subtypes") || norm.eq_ignore_ascii_case("sub") {
+            Self::Subtypes
+        } else {
+            Self::Supertypes
+        }
+    }
+}
+
+/// Compact type hierarchy item (1-indexed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspTypeHierarchyItem {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external: bool,
+}
+
+fn parse_hierarchy_base(
+    canonical_root: &Path,
+    item: &Value,
+) -> Option<(String, String, String, u32, u32, bool)> {
+    let name = sanitize_text(item.get("name").and_then(Value::as_str)?);
+    let uri = item.get("uri").and_then(Value::as_str)?;
+    let (path, external) = normalize_uri_path(canonical_root, uri)?;
+    let range = item.get("selectionRange").or_else(|| item.get("range"));
+    let (line, col) = range
+        .and_then(parse_range_1indexed)
+        .map(|(sl, sc, _, _)| (sl, sc))
+        .unwrap_or((1, 1));
+    let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(0);
+    Some((
+        name,
+        symbol_kind_name(kind_num).to_owned(),
+        path,
+        line,
+        col,
+        external,
+    ))
+}
+
 /// Translates `CallHierarchyIncomingCall[]` or `CallHierarchyOutgoingCall[]`.
 pub fn parse_call_hierarchy(
     canonical_root: &Path,
@@ -388,21 +444,11 @@ pub fn parse_call_hierarchy(
         let Some(item) = entry.get(field) else {
             continue;
         };
-        let Some(name) = item.get("name").and_then(Value::as_str) else {
+        let Some((name, kind, path, line, col, external)) =
+            parse_hierarchy_base(canonical_root, item)
+        else {
             continue;
         };
-        let Some(uri) = item.get("uri").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some((path, external)) = normalize_uri_path(canonical_root, uri) else {
-            continue;
-        };
-        let range = item.get("selectionRange").or_else(|| item.get("range"));
-        let (line, col) = range
-            .and_then(parse_range_1indexed)
-            .map(|(sl, sc, _, _)| (sl, sc))
-            .unwrap_or((1, 1));
-        let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(0);
         let call_sites: Vec<u32> = entry
             .get("fromRanges")
             .and_then(Value::as_array)
@@ -416,8 +462,8 @@ pub fn parse_call_hierarchy(
             .unwrap_or_default();
 
         out.push(LspCallEdge {
-            name: sanitize_text(name),
-            kind: symbol_kind_name(kind_num).to_owned(),
+            name,
+            kind,
             path,
             line,
             col,
@@ -427,6 +473,42 @@ pub fn parse_call_hierarchy(
     }
 
     out
+}
+
+fn collect_capped<T>(
+    value: &Value,
+    limit: usize,
+    mut f: impl FnMut(&Value) -> Option<T>,
+) -> Vec<T> {
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    arr.iter().filter_map(&mut f).take(limit.max(1)).collect()
+}
+
+/// Translates `TypeHierarchyItem[] | null` returned by `typeHierarchy/supertypes` or `subtypes`.
+pub fn parse_type_hierarchy(
+    canonical_root: &Path,
+    value: &Value,
+    limit: usize,
+) -> Vec<LspTypeHierarchyItem> {
+    collect_capped(value, limit, |item| {
+        let (name, kind, path, line, col, external) = parse_hierarchy_base(canonical_root, item)?;
+        let detail = item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.trim().is_empty());
+        Some(LspTypeHierarchyItem {
+            name,
+            kind,
+            path,
+            line,
+            col,
+            detail,
+            external,
+        })
+    })
 }
 
 fn symbol_kind_name(kind: u64) -> &'static str {
@@ -792,28 +874,12 @@ pub fn parse_code_actions(
     value: &Value,
     limit: usize,
 ) -> Vec<LspCodeAction> {
-    let cap = limit.max(1);
-    let Some(arr) = value.as_array() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr {
-        if out.len() >= cap {
-            break;
-        }
-        let Some(raw_title) = item.get("title").and_then(Value::as_str) else {
-            continue;
-        };
-        let title = sanitize_text(raw_title);
+    let mut out = collect_capped(value, limit, |item| {
+        let title = sanitize_text(item.get("title").and_then(Value::as_str)?);
         if title.is_empty() {
-            continue;
+            return None;
         }
-        let Some(edit_val) = item.get("edit") else {
-            continue;
-        };
-        let Some(edits) = extract_single_file_edits(edit_val, canonical_file) else {
-            continue;
-        };
+        let edits = extract_single_file_edits(item.get("edit")?, canonical_file)?;
         let kind = item
             .get("kind")
             .and_then(Value::as_str)
@@ -823,13 +889,13 @@ pub fn parse_code_actions(
             .get("isPreferred")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        out.push(LspCodeAction {
+        Some(LspCodeAction {
             title,
             kind,
             is_preferred,
             edits,
-        });
-    }
+        })
+    });
     out.sort_by_key(|action| !action.is_preferred);
     out
 }

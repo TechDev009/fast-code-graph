@@ -15,8 +15,9 @@ use crate::security::{canonicalize_root, is_sensitive_rel_path, resolve_containe
 use crate::translate::{
     parse_call_hierarchy, parse_code_actions, parse_completions, parse_diagnostics,
     parse_document_symbols, parse_hover, parse_locations, parse_signature_help, parse_text_edits,
-    CallDirection, LspCallEdge, LspCodeAction, LspCompletionItem, LspDiagnostic, LspHover,
-    LspLocation, LspServerStatus, LspSignatureHelp, LspStatusReport, LspSymbol, LspTextEdit,
+    parse_type_hierarchy, CallDirection, LspCallEdge, LspCodeAction, LspCompletionItem,
+    LspDiagnostic, LspHover, LspLocation, LspServerStatus, LspSignatureHelp, LspStatusReport,
+    LspSymbol, LspTextEdit, LspTypeHierarchyItem, TypeDirection,
 };
 
 /// Configuration knobs for `LspBroker`.
@@ -262,6 +263,24 @@ impl LspBroker {
             }
         }
         Ok(locs)
+    }
+
+    /// Resolves `textDocument/implementation` at 1-indexed `(line, col)`.
+    pub fn implementations(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        limit: usize,
+    ) -> Result<Vec<LspLocation>, LspError> {
+        let q = self.prepare_file_query(root, file, true)?;
+        let params = position_params(&q.uri, line, col);
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/implementation", params, q.timeout)
+        })?;
+        Ok(parse_locations(&q.canonical_root, &raw, limit))
     }
 
     /// Resolves `textDocument/references` at 1-indexed `(line, col)`.
@@ -512,6 +531,36 @@ impl LspBroker {
             direction,
             limit,
         ))
+    }
+
+    /// Resolves `prepareTypeHierarchy` + `supertypes` / `subtypes` at 1-indexed `(line, col)`.
+    pub fn type_hierarchy(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        direction: TypeDirection,
+        limit: usize,
+    ) -> Result<Vec<LspTypeHierarchyItem>, LspError> {
+        let q = self.prepare_file_query(root, file, false)?;
+        let params = position_params(&q.uri, line, col);
+        let prepared = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/prepareTypeHierarchy", params, q.timeout)
+        })?;
+        let Some(first_item) = prepared.as_array().and_then(|arr| arr.first()).cloned() else {
+            return Ok(Vec::new());
+        };
+        let method = match direction {
+            TypeDirection::Supertypes => "typeHierarchy/supertypes",
+            TypeDirection::Subtypes => "typeHierarchy/subtypes",
+        };
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request(method, json!({ "item": first_item }), q.timeout)
+        })?;
+        Ok(parse_type_hierarchy(&q.canonical_root, &raw, limit))
     }
 
     /// Computes (and optionally atomically applies) a cross-file `textDocument/rename`
