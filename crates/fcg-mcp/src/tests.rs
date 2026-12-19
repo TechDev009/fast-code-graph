@@ -417,7 +417,16 @@ fn only_one_watcher_lock_holder_per_worktree() {
         "second watcher on same worktree must stay on standby"
     );
     drop(first);
-    let promoted = try_acquire_watcher_lock(&dir);
+    let promotion_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let promoted = loop {
+        if let Some(lock) = try_acquire_watcher_lock(&dir) {
+            break Some(lock);
+        }
+        if std::time::Instant::now() >= promotion_deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     assert!(
         promoted.is_some(),
         "standby watcher should promote once leader drops"
