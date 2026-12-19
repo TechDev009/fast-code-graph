@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="fcg — Fast Code Graph">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#111827" />
+      <stop offset="55%" stop-color="#0b1020" />
+      <stop offset="100%" stop-color="#090a14" />
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="25%" cy="75%" r="55%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowCoral" cx="78%" cy="24%" r="52%">
+      <stop offset="0%" stop-color="#fb923c" stop-opacity="0.36" />
+      <stop offset="100%" stop-color="#fb923c" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="edgeMain" x1="48" y1="196" x2="208" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="50%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#fb923c" />
+    </linearGradient>
+    <linearGradient id="edgeAlt" x1="76" y1="76" x2="180" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+    <linearGradient id="border" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#818cf8" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#fb923c" stop-opacity="0.55" />
+    </linearGradient>
+    <radialGradient id="nCyan" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#cffafe" />
+      <stop offset="45%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </radialGradient>
+    <radialGradient id="nIndigo" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#e0e7ff" />
+      <stop offset="45%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </radialGradient>
+    <radialGradient id="nViolet" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#f3e8ff" />
+      <stop offset="45%" stop-color="#c084fc" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </radialGradient>
+    <radialGradient id="nCoral" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffedd5" />
+      <stop offset="45%" stop-color="#fb923c" />
+      <stop offset="100%" stop-color="#ea580c" />
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)" />
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glowCyan)" />
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#glowCoral)" />
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="none" stroke="url(#border)" stroke-width="3" />
+
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <path d="M62 186 Q96 150 128 128 T194 70" stroke="url(#edgeMain)" stroke-width="8" />
+    <path d="M88 86 Q128 128 166 168" stroke="url(#edgeAlt)" stroke-width="7" />
+    <path d="M88 86 C110 66, 152 60, 194 70" stroke="url(#edgeMain)" stroke-width="4" stroke-opacity="0.7" />
+    <path d="M62 186 C100 198, 138 190, 166 168" stroke="url(#edgeAlt)" stroke-width="4" stroke-opacity="0.65" />
+    <line x1="92" y1="158" x2="62" y2="186" stroke="#22d3ee" stroke-width="5" stroke-opacity="0.85" />
+    <line x1="164" y1="98" x2="194" y2="70" stroke="#fb923c" stroke-width="5" stroke-opacity="0.85" />
+  </g>
+
+  <g filter="url(#glow)">
+    <circle cx="62" cy="186" r="14" fill="url(#nCyan)" />
+    <circle cx="92" cy="158" r="17" fill="url(#nCyan)" />
+    <circle cx="88" cy="86" r="15" fill="url(#nIndigo)" />
+    <circle cx="128" cy="128" r="18" fill="url(#nIndigo)" />
+    <circle cx="166" cy="168" r="15" fill="url(#nViolet)" />
+    <circle cx="164" cy="98" r="17" fill="url(#nCoral)" />
+    <circle cx="194" cy="70" r="14" fill="url(#nCoral)" />
+  </g>
+</svg>

@@ -1,0 +1,85 @@
+{
+  "timestamp_utc": "2026-12-19T21:10:44Z",
+  "repo": "/Users/a2/Desktop/apps/nifra",
+  "git_commit": "e77025995",
+  "target_file": "packages/cli/src/mcp-tool-meta.ts",
+  "target_symbol": "withToolMeta",
+  "fcg_cli": {
+    "cold_index_ms": 4716.09,
+    "warm_sync_ms": 965.71,
+    "status": {
+      "repo_root": "/Users/a2/Desktop/apps/nifra",
+      "worktree_id": "a93cb1446ec3f803",
+      "is_git_repo": true,
+      "cas_db_path": "/Users/a2/Desktop/apps/nifra/.git/fcg/cas",
+      "manifest_db_path": "/Users/a2/Desktop/apps/nifra/.git/fcg/worktrees/a93cb1446ec3f803/manifest.bin",
+      "indexed_files": 5087,
+      "cas_blobs": 10174,
+      "cas_db_bytes": 74688828,
+      "manifest_db_bytes": 429422,
+      "graph_csr_bytes": 10208256,
+      "trigram_idx_bytes": 15964070,
+      "bm25_idx_bytes": 3854052
+    },
+    "git_fcg_disk_mb": 100.27,
+    "cli_ops": {
+      "hotspots": {
+        "median_ms": 87.36,
+        "tokens": 199,
+        "ok": true
+      },
+      "communities": {
+        "median_ms": 49.22,
+        "tokens": 1092,
+        "ok": true
+      },
+      "dead": {
+        "median_ms": 421.43,
+        "tokens": 2015,
+        "ok": true
+      },
+      "cycles": {
+        "median_ms": 42.51,
+        "tokens": 921,
+        "ok": true
+      }
+    }
+  },
+  "fcg_mcp": {
+    "init_ms": 4.88,
+    "tool_count": 6,
+    "schema_tok": 1198,
+    "ops": {
+      "find": {
+        "median_ms": 0.05,
+        "min_ms": 0.04,
+        "tokens": 33
+      },
+      "impact": {
+        "median_ms": 0.11,
+        "min_ms": 0.11,
+        "tokens": 401
+      },
+      "slice": {
+        "median_ms": 3.73,
+        "min_ms": 3.22,
+        "tokens": 24
+      },
+      "outline": {
+        "median_ms": 0.24,
+        "min_ms": 0.2,
+        "tokens": 36
+      },
+      "explore": {
+        "median_ms": 4.93,
+        "min_ms": 4.22,
+        "tokens": 2827
+      }
+    }
+  },
+  "competitors": {},
+  "ai_eval": {
+    "skipped": "pass --ai-eval to run Codex AI benchmark",
+    "command_hint": "python3 scripts/bench_comprehensive.py --ai-eval --model gpt-6-luna --effort medium"
+  }
+}

@@ -7,91 +7,34 @@
   "results": [
     {
       "tool": "fcg",
-      "version": "v0.2.0 (Rust)",
       "installed": true,
-      "index_cold_ms": 2165.82,
-      "index_warm_ms": 127.88,
-      "disk_mb": 59.93,
-      "mcp_init_ms": 3.52,
-      "mcp_tool_count": 5,
-      "mcp_schema_tokens": 685,
-      "find": {
-        "ok": true,
-        "median_ms": 4.52,
-        "tokens": 96,
-        "sample_preview": "# fcg_find query=withToolMeta total=3 # fmt: score | kind | path:line | match 1.00 | fn | packages/cli/src/mcp-tool-meta.ts:261 | function withToolMeta(tool: McpTool): McpTool 0.55"
-      },
-      "impact": {
-        "ok": true,
-        "median_ms": 0.13,
-        "tokens": 401,
-        "sample_preview": "# fcg_impact target=withToolMeta hops=2 hits=10 # fmt: hop | score | edge | path:lines | symbol | sig 1 | 0.86 | IMPORTS | packages/cli/src/mcp-exec.ts:1-1411 | packages/cli/src/mc"
-      },
-      "slice": {
-        "ok": true,
-        "median_ms": 0.61,
-        "tokens": 315,
-        "sample_preview": "--- packages/cli/src/mcp-tool-meta.ts:259-279 ---  259 | /** `tool` with its annotations and field descriptions from {@link PROJECT_TOOL_META}. A tool that  260 |  * sets annotatio"
-      },
-      "non_code": {
-        "toml": {
-          "query": "coverageThreshold",
-          "expected_file": "bunfig.toml",
-          "found_file": true,
-          "ms": 16.58,
-          "tokens": 306
-        },
-        "json": {
-          "query": "nifra-monorepo",
-          "expected_file": "package.json",
-          "found_file": true,
-          "ms": 11.94,
-          "tokens": 48
-        },
-        "md": {
-          "query": "Quick start",
-          "expected_file": "README.md",
-          "found_file": true,
-          "ms": 7.54,
-          "tokens": 119
-        },
-        "yml": {
-          "query": "cli-isolation",
-          "expected_file": ".github/workflows/ci.yml",
-          "found_file": true,
-          "ms": 8.02,
-          "tokens": 297
-        },
-        "passed_count": 4,
-        "total_count": 4
-      },
-      "notes": ""
+      "error": "[Errno 66] Directory not empty: '/Users/a2/Desktop/apps/nifra/.git/fcg/cas'"
     },
     {
       "tool": "leangraph",
       "version": "Rust",
       "installed": true,
-      "index_cold_ms": 1239.25,
-      "index_warm_ms": 346.25,
-      "disk_mb": 49.6,
-      "mcp_init_ms": 6.54,
+      "index_cold_ms": 1306.15,
+      "index_warm_ms": 316.75,
+      "disk_mb": 52.7,
+      "mcp_init_ms": 3.87,
       "mcp_tool_count": 2,
       "mcp_schema_tokens": 285,
       "find": {
         "ok": true,
-        "median_ms": 0.24,
+        "median_ms": 0.18,
         "tokens": 920,
         "sample_preview": "## Context (4 nodes, ~944 tokens)  ### fn `withToolMeta` \u2014 packages/cli/src/mcp-tool-meta.ts@9360 [seed] ``` function withToolMeta(tool: McpTool): McpTool {   const meta = PROJECT_"
       },
       "impact": {
         "ok": true,
-        "median_ms": 0.06,
+        "median_ms": 0.04,
         "tokens": 275,
         "sample_preview": "## fn `withToolMeta` \u2014 packages/cli/src/mcp-tool-meta.ts@9360  ``` function withToolMeta(tool: McpTool): McpTool {   const meta = PROJECT_TOOL_META[tool.name]   if (meta === undefi"
       },
       "slice": {
         "ok": true,
-        "median_ms": 0.06,
+        "median_ms": 0.04,
         "tokens": 275,
         "sample_preview": "## fn `withToolMeta` \u2014 packages/cli/src/mcp-tool-meta.ts@9360  ``` function withToolMeta(tool: McpTool): McpTool {   const meta = PROJECT_TOOL_META[tool.name]   if (meta === undefi"
       },
@@ -114,14 +57,14 @@
           "query": "Quick start",
           "expected_file": "README.md",
           "found_file": false,
-          "ms": 0.03,
+          "ms": 0.04,
           "tokens": 37
         },
         "yml": {
           "query": "cli-isolation",
           "expected_file": ".github/workflows/ci.yml",
           "found_file": false,
-          "ms": 0.03,
+          "ms": 0.02,
           "tokens": 38
         },
         "passed_count": 0,
@@ -131,137 +74,96 @@
     },
     {
       "tool": "canopy",
-      "version": "Go",
       "installed": true,
-      "index_cold_ms": null,
-      "index_warm_ms": null,
-      "disk_mb": 353.45,
-      "mcp_init_ms": 31.92,
-      "mcp_tool_count": 36,
-      "mcp_schema_tokens": 6267,
-      "find": {
-        "ok": false,
-        "error": "MCP tools/call timed out after 30.0s"
-      },
-      "impact": {
-        "ok": false,
-        "error": "MCP tools/call timed out after 30.0s"
-      },
-      "slice": {
-        "ok": false,
-        "error": "MCP tools/call timed out after 30.0s"
-      },
-      "non_code": {
-        "toml": {
-          "query": "coverageThreshold",
-          "expected_file": "bunfig.toml",
-          "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
-        },
-        "json": {
-          "query": "nifra-monorepo",
-          "expected_file": "package.json",
-          "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
-        },
-        "md": {
-          "query": "Quick start",
-          "expected_file": "README.md",
-          "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
-        },
-        "yml": {
-          "query": "cli-isolation",
-          "expected_file": ".github/workflows/ci.yml",
-          "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
-        },
-        "passed_count": 0,
-        "total_count": 4
-      },
-      "notes": "cold rc=-1 TIMEOUT after 180s"
+      "error": "[Errno 2] No such file or directory: '/tmp/fcg-bench-tools/bin/canopy'"
     },
     {
       "tool": "code-review-graph",
       "version": "Python (SQLite)",
       "installed": true,
       "index_cold_ms": null,
-      "index_warm_ms": 3921.96,
-      "disk_mb": 721.9,
-      "mcp_init_ms": 1982.15,
+      "index_warm_ms": 34012.1,
+      "disk_mb": 0.0,
+      "mcp_init_ms": 533.4,
       "mcp_tool_count": 30,
-      "mcp_schema_tokens": 7179,
+      "mcp_schema_tokens": 10833,
       "find": {
         "ok": true,
-        "median_ms": 9.21,
-        "tokens": 207,
-        "sample_preview": "{\"status\":\"ok\",\"query\":\"withToolMeta\",\"search_mode\":\"hybrid\",\"summary\":\"Found 1 node(s) matching 'withToolMeta'\",\"results\":[{\"name\":\"withToolMeta\",\"qualified_name\":\"/Users/a2/Deskt"
+        "median_ms": 29.41,
+        "tokens": 288,
+        "sample_preview": "{\"status\":\"ok\",\"query\":\"withToolMeta\",\"search_mode\":\"fts\",\"summary\":\"Found 1 node(s) matching 'withToolMeta'\",\"results\":[{\"name\":\"withToolMeta\",\"qualified_name\":\"/Users/a2/Desktop/"
       },
       "impact": {
         "ok": true,
-        "median_ms": 7.73,
-        "tokens": 85,
+        "median_ms": 186.06,
+        "tokens": 206,
         "sample_preview": "{\"status\":\"ok\",\"pattern\":\"callers_of\",\"target\":\"/Users/a2/Desktop/apps/nifra/packages/cli/src/mcp-tool-meta.ts::withToolMeta\",\"description\":\"Find all functions that call a given fu"
       },
       "slice": {
-        "ok": false,
-        "error": "MCP tools/call timed out after 30.0s"
+        "ok": true,
+        "median_ms": 254.87,
+        "tokens": 197,
+        "sample_preview": "{\"status\":\"ok\",\"summary\":\"61292 nodes, 601613 edges across 4657 files. Risk: medium (0.50). Degraded: change-frequency risk unavailable (git history too slow); risk excludes churn."
       },
       "non_code": {
         "toml": {
           "query": "coverageThreshold",
           "expected_file": "bunfig.toml",
           "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
+          "ms": 27.22,
+          "tokens": 388
         },
         "json": {
           "query": "nifra-monorepo",
           "expected_file": "package.json",
           "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
+          "ms": 25.39,
+          "tokens": 277
         },
         "md": {
           "query": "Quick start",
           "expected_file": "README.md",
           "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
+          "ms": 31.64,
+          "tokens": 2038
         },
         "yml": {
           "query": "cli-isolation",
           "expected_file": ".github/workflows/ci.yml",
           "found_file": false,
-          "error": "MCP tools/call timed out after 20.0s"
+          "ms": 28.39,
+          "tokens": 280
         },
         "passed_count": 0,
         "total_count": 4
       },
-      "notes": "Pre-existing .code-review-graph/graph.db preserved (cold build skipped to avoid overwriting user DB)"
+      "notes": "Pre-existing .code-review-graph/graph.db preserved"
     },
     {
       "tool": "narsil-mcp",
       "version": "Rust",
       "installed": true,
-      "index_cold_ms": 3250.86,
-      "index_warm_ms": 10.66,
-      "disk_mb": 21.27,
-      "mcp_init_ms": 10.66,
+      "index_cold_ms": 2132.25,
+      "index_warm_ms": 13.88,
+      "disk_mb": 23.12,
+      "mcp_init_ms": 13.88,
       "mcp_tool_count": 65,
       "mcp_schema_tokens": 7282,
       "find": {
         "ok": false,
-        "median_ms": 0.22,
+        "median_ms": 0.1,
         "tokens": 36,
         "sample_preview": "{\"code\": -32000, \"message\": \"Missing required 'repo' parameter. Available repositories: nifra. Use list_repos to see all indexed repositories.\"}"
       },
       "impact": {
         "ok": true,
-        "median_ms": 0.21,
+        "median_ms": 0.1,
         "tokens": 105,
         "sample_preview": "# Impact of `withToolMeta` in   ## Definition  Missing required 'repo' parameter. Available repositories: nifra. Use list_repos to see all indexed repositories.  ## References  Mis"
       },
       "slice": {
         "ok": false,
-        "median_ms": 0.27,
+        "median_ms": 0.1,
         "tokens": 36,
         "sample_preview": "{\"code\": -32000, \"message\": \"Missing required 'repo' parameter. Available repositories: nifra. Use list_repos to see all indexed repositories.\"}"
       },
@@ -270,28 +172,28 @@
           "query": "coverageThreshold",
           "expected_file": "bunfig.toml",
           "found_file": true,
-          "ms": 104.81,
+          "ms": 45.91,
           "tokens": 1009
         },
         "json": {
           "query": "nifra-monorepo",
           "expected_file": "package.json",
           "found_file": false,
-          "ms": 105.86,
+          "ms": 45.01,
           "tokens": 15
         },
         "md": {
           "query": "Quick start",
           "expected_file": "README.md",
           "found_file": false,
-          "ms": 97.81,
+          "ms": 44.41,
           "tokens": 84
         },
         "yml": {
           "query": "cli-isolation",
           "expected_file": ".github/workflows/ci.yml",
           "found_file": false,
-          "ms": 108.3,
+          "ms": 45.24,
           "tokens": 646
         },
         "passed_count": 1,
@@ -300,75 +202,20 @@
       "notes": "Indexes on MCP startup with --persist --call-graph"
     },
     {
-      "tool": "CodeGraphContext (cgc)",
-      "version": "Python (FalkorDBLite)",
+      "tool": "cgc",
       "installed": true,
-      "index_cold_ms": null,
-      "index_warm_ms": null,
-      "disk_mb": 0.04,
-      "mcp_init_ms": 522.55,
-      "mcp_tool_count": 29,
-      "mcp_schema_tokens": 3728,
-      "find": {
-        "ok": true,
-        "median_ms": 3.71,
-        "tokens": 65,
-        "sample_preview": "{   \"success\": true,   \"query\": \"withToolMeta\",   \"results\": {     \"query\": \"withToolMeta\",     \"functions_by_name\": [],     \"classes_by_name\": [],     \"variables_by_name\": [],    "
-      },
-      "impact": {
-        "ok": true,
-        "median_ms": 1.87,
-        "tokens": 102,
-        "sample_preview": "{   \"success\": true,   \"query_type\": \"find_callers\",   \"target\": \"withToolMeta\",   \"context\": null,   \"results\": {     \"query_type\": \"find_callers\",     \"target\": \"withToolMeta\",  "
-      },
-      "slice": {
-        "ok": false,
-        "error": "no dedicated slice tool"
-      },
-      "non_code": {
-        "toml": {
-          "query": "coverageThreshold",
-          "expected_file": "bunfig.toml",
-          "found_file": false,
-          "ms": 3.32,
-          "tokens": 67
-        },
-        "json": {
-          "query": "nifra-monorepo",
-          "expected_file": "package.json",
-          "found_file": false,
-          "ms": 3.09,
-          "tokens": 66
-        },
-        "md": {
-          "query": "Quick start",
-          "expected_file": "README.md",
-          "found_file": false,
-          "ms": 3.12,
-          "tokens": 64
-        },
-        "yml": {
-          "query": "cli-isolation",
-          "expected_file": ".github/workflows/ci.yml",
-          "found_file": false,
-          "ms": 2.8,
-          "tokens": 65
-        },
-        "passed_count": 0,
-        "total_count": 4
-      },
-      "notes": "cold rc=-1 TIMEOUT after 180s"
+      "error": "[Errno 2] No such file or directory: '/tmp/fcg-bench-tools/cgc-venv/bin/cgc'"
     },
     {
       "tool": "codegraph",
-      "version": "TypeScript/Node",
+      "version": "v1.6.7 (Rust kernel + Node v22.14.0)",
       "installed": true,
       "index_cold_ms": null,
       "index_warm_ms": null,
       "disk_mb": 0.0,
-      "mcp_init_ms": 284.83,
+      "mcp_init_ms": null,
       "mcp_tool_count": 1,
-      "mcp_schema_tokens": 495,
+      "mcp_schema_tokens": null,
       "find": {
         "ok": false,
         "error": "index failed rc=1"
@@ -385,7 +232,7 @@
         "passed_count": 0,
         "total_count": 4
       },
-      "notes": "Failed on Node 26.15.0 (rc=1): ------------------------------------------------------------------------\n[CodeGraph] Unsupported Node.js version: 26.15.0\n--------------------------------------"
+      "notes": "Index failed on Node v22.14.0 (rc=1): node:internal/modules/cjs/loader:1228\n  throw err;\n  ^\n\nError: Cannot find module '/tmp/fcg-bench-tools/codegraph/dist/bin/codegraph.js'\n    at Function._resolv"
     }
   ]
 }

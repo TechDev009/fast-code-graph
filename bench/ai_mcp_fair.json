@@ -1,0 +1,60 @@
+{
+  "timestamp_utc": "2026-12-19T20:26:51Z",
+  "repo": "/Users/a2/Desktop/apps/fast code graph",
+  "model": "gpt-6-luna",
+  "effort": "medium",
+  "results": [
+    {
+      "name": "baseline",
+      "exit_code": 0,
+      "elapsed_ms": 40670.15,
+      "thread_id": "01a28ff9-ad4b-7e63-a155-be3f85d02e9d",
+      "input_tokens": 117048,
+      "cached_input_tokens": 82817,
+      "uncached_input_tokens": 34231,
+      "output_tokens": 1817,
+      "reasoning_output_tokens": 29,
+      "mcp_calls": 0,
+      "cmd_calls": 3
+    },
+    {
+      "name": "fcg",
+      "exit_code": 0,
+      "elapsed_ms": 44983.01,
+      "thread_id": "01a28ffa-4c91-7c92-a920-f4eba065fae9",
+      "input_tokens": 202996,
+      "cached_input_tokens": 158575,
+      "uncached_input_tokens": 44421,
+      "output_tokens": 1961,
+      "reasoning_output_tokens": 150,
+      "mcp_calls": 14,
+      "cmd_calls": 1
+    },
+    {
+      "name": "serena",
+      "exit_code": 0,
+      "elapsed_ms": 44898.58,
+      "thread_id": "01a28ffa-fca8-7b43-813d-29576161e578",
+      "input_tokens": 218985,
+      "cached_input_tokens": 168907,
+      "uncached_input_tokens": 50078,
+      "output_tokens": 1906,
+      "reasoning_output_tokens": 350,
+      "mcp_calls": 22,
+      "cmd_calls": 0
+    },
+    {
+      "name": "code-review-graph",
+      "exit_code": 0,
+      "elapsed_ms": 45957.68,
+      "thread_id": "01a28ffb-ac7f-7e90-b8dd-3a6b0f95b6ce",
+      "input_tokens": 353781,
+      "cached_input_tokens": 299654,
+      "uncached_input_tokens": 54127,
+      "output_tokens": 1727,
+      "reasoning_output_tokens": 354,
+      "mcp_calls": 13,
+      "cmd_calls": 1
+    }
+  ]
+}

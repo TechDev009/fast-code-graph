@@ -1,0 +1,168 @@
+{
+  "timestamp_utc": "2026-12-19T19:26:40Z",
+  "repo": "/Users/a2/Desktop/apps/fast code graph",
+  "git_commit": "3ed5700",
+  "target_file": "crates/fcg-core/src/edit/mod.rs",
+  "target_symbol": "edit_batch",
+  "fcg_cli": {
+    "cold_index_ms": 127.19,
+    "warm_sync_ms": 14.01,
+    "status": {
+      "repo_root": "/Users/a2/Desktop/apps/fast code graph",
+      "worktree_id": "0e504d2d21f764ad",
+      "is_git_repo": true,
+      "cas_db_path": "/Users/a2/Desktop/apps/fast code graph/.git/fcg/cas",
+      "manifest_db_path": "/Users/a2/Desktop/apps/fast code graph/.git/fcg/worktrees/0e504d2d21f764ad/manifest.bin",
+      "indexed_files": 201,
+      "cas_blobs": 201,
+      "cas_db_bytes": 2053787,
+      "manifest_db_bytes": 15422,
+      "graph_csr_bytes": 674804,
+      "trigram_idx_bytes": 1560150,
+      "bm25_idx_bytes": 372414
+    },
+    "git_fcg_disk_mb": 6.42,
+    "cli_ops": {
+      "hotspots": {
+        "median_ms": 120.63,
+        "tokens": 165,
+        "ok": true
+      },
+      "communities": {
+        "median_ms": 44.11,
+        "tokens": 221,
+        "ok": true
+      },
+      "dead": {
+        "median_ms": 26.43,
+        "tokens": 157,
+        "ok": true
+      },
+      "cycles": {
+        "median_ms": 10.87,
+        "tokens": 281,
+        "ok": true
+      }
+    }
+  },
+  "fcg_mcp": {
+    "init_ms": 3.76,
+    "tool_count": 6,
+    "schema_tok": 1198,
+    "ops": {
+      "find": {
+        "median_ms": 0.11,
+        "min_ms": 0.07,
+        "tokens": 43
+      },
+      "impact": {
+        "median_ms": 0.05,
+        "min_ms": 0.04,
+        "tokens": 124
+      },
+      "slice": {
+        "median_ms": 1.06,
+        "min_ms": 0.87,
+        "tokens": 24
+      },
+      "outline": {
+        "median_ms": 0.06,
+        "min_ms": 0.05,
+        "tokens": 107
+      },
+      "explore": {
+        "median_ms": 1.22,
+        "min_ms": 1.0,
+        "tokens": 509
+      }
+    }
+  },
+  "competitors": {
+    "serena": {
+      "init_ms": 1963.5,
+      "tool_count": 29,
+      "schema_tok": 9973,
+      "ops": {
+        "outline": {
+          "median_ms": 9049.82,
+          "tokens": 118
+        },
+        "slice": {
+          "median_ms": 4.01,
+          "tokens": 1061
+        },
+        "impact": {
+          "median_ms": 5701.39,
+          "tokens": 250
+        }
+      }
+    },
+    "narsil-mcp": {
+      "init_ms": 78.06,
+      "tool_count": 59,
+      "schema_tok": 6951
+    },
+    "code-review-graph": {
+      "init_ms": 535.91,
+      "tool_count": 30,
+      "schema_tok": 11314
+    }
+  },
+  "ai_eval": {
+    "timestamp_utc": "2026-12-19T20:26:51Z",
+    "model": "gpt-6-luna",
+    "effort": "medium",
+    "isolation": "throwaway CODEX_HOME per contender (auth.json + 1 MCP server with default_tools_approval_mode=approve)",
+    "source": "bench/AI_MCP_FAIR.md",
+    "results": [
+      {
+        "name": "baseline",
+        "exit_code": 0,
+        "elapsed_s": 40.7,
+        "input_tokens": 117048,
+        "cached_input_tokens": 82817,
+        "uncached_input_tokens": 34231,
+        "output_tokens": 1817,
+        "reasoning_output_tokens": 29,
+        "mcp_calls": 0,
+        "shell_calls": 3
+      },
+      {
+        "name": "fcg",
+        "exit_code": 0,
+        "elapsed_s": 45.0,
+        "input_tokens": 202996,
+        "cached_input_tokens": 158575,
+        "uncached_input_tokens": 44421,
+        "output_tokens": 1961,
+        "reasoning_output_tokens": 150,
+        "mcp_calls": 14,
+        "shell_calls": 1
+      },
+      {
+        "name": "serena",
+        "exit_code": 0,
+        "elapsed_s": 44.9,
+        "input_tokens": 218985,
+        "cached_input_tokens": 168907,
+        "uncached_input_tokens": 50078,
+        "output_tokens": 1906,
+        "reasoning_output_tokens": 350,
+        "mcp_calls": 22,
+        "shell_calls": 0
+      },
+      {
+        "name": "code-review-graph",
+        "exit_code": 0,
+        "elapsed_s": 46.0,
+        "input_tokens": 353781,
+        "cached_input_tokens": 299654,
+        "uncached_input_tokens": 54127,
+        "output_tokens": 1727,
+        "reasoning_output_tokens": 354,
+        "mcp_calls": 13,
+        "shell_calls": 1
+      }
+    ]
+  }
+}

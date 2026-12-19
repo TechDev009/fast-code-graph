@@ -1,0 +1,41 @@
+Repo: /Users/a2/Desktop/apps/fast code graph
+Target: crates/fcg-core/src/edit/mod.rs#edit_batch
+
+Running fcg MCP benchmark...
+fcg: {
+  "init_ms": 3.76,
+  "tool_count": 6,
+  "schema_tok": 1198,
+  "overview_ms": 40.21,
+  "overview_tok": 158,
+  "symbol_ms": 1.76,
+  "symbol_tok": 1134,
+  "refs_ms": 0.11,
+  "refs_tok": 174
+}
+
+Running Serena MCP benchmark (first Rust LSP startup can take ~20-60s)...
+serena: {
+  "init_ms": 797.14,
+  "tool_count": 29,
+  "schema_tok": 9973,
+  "overview_ms": 1188.63,
+  "overview_tok": 118,
+  "symbol_ms": 108.05,
+  "symbol_tok": 1061,
+  "refs_ms": 5732.6,
+  "refs_tok": 250
+}
+
+=== HEAD-TO-HEAD SUMMARY ===
+Metric                                fcg       serena
+------------------------------------------------------
+MCP init latency (ms)                3.76       797.14
+Exposed tool count                      6           29
+Tool schema tokens/turn              1198         9973
+File overview latency (ms)          40.21      1188.63
+File overview tokens                  158          118
+Symbol+body latency (ms)             1.76       108.05
+Symbol+body tokens                   1134         1061
+Callers/refs latency (ms)            0.11       5732.6
+Callers/refs tokens                   174          250

@@ -1,0 +1,263 @@
+{
+  "repo": "/Users/a2/Desktop/apps/fast code graph",
+  "symbol": "edit_batch",
+  "target_file": "crates/fcg-core/src/edit/mod.rs",
+  "full_file_bytes": 17500,
+  "full_file_tokens": 4375,
+  "results": [
+    {
+      "tool": "fcg",
+      "version": "v0.7.0 (Rust)",
+      "installed": true,
+      "index_cold_ms": 159.36,
+      "index_warm_ms": 14.22,
+      "disk_mb": 4.43,
+      "mcp_init_ms": 6.2,
+      "mcp_tool_count": 6,
+      "mcp_schema_tokens": 1118,
+      "find": {
+        "ok": true,
+        "median_ms": 0.11,
+        "tokens": 43,
+        "sample_preview": "# fcg_find query=edit_batch total=1 ## crates/fcg-core/src/edit/mod.rs   :205 method pub fn edit_batch(&self, req: BatchEditRequest) -> Result<BatchEditResult, FcgError> "
+      },
+      "impact": {
+        "ok": true,
+        "median_ms": 0.09,
+        "tokens": 124,
+        "sample_preview": "# fcg_impact target=edit_batch hops=2 hits=2 # fmt: hop | score | edge | path:lines | symbol | sig 1 | 0.30 | CALLS | crates/fcg-cli/src/edit.rs:320-366 | exec_batch | fn exec_batc"
+      },
+      "slice": {
+        "ok": true,
+        "median_ms": 1.25,
+        "tokens": 24,
+        "sample_preview": "--- crates/fcg-core/src/edit/mod.rs:203-305 (unchanged; already shown earlier in session) --- "
+      },
+      "explore": {
+        "ok": true,
+        "median_ms": 1.53,
+        "tokens": 614,
+        "sample_preview": "# fcg_explore query=edit_batch entries=4 related=63 # entries: score | kind | path:lines | sig 1.00 | method | crates/fcg-core/src/edit/mod.rs:205-303 | pub fn edit_batch(&self, re"
+      },
+      "non_code": {
+        "toml": {
+          "query": "rust-version",
+          "expected_file": "Cargo.toml",
+          "found_file": true,
+          "ms": 8.11,
+          "tokens": 296
+        },
+        "json": {
+          "query": "fast-code-graph",
+          "expected_file": "editors/vscode/package.json",
+          "found_file": true,
+          "ms": 10.42,
+          "tokens": 569
+        },
+        "md": {
+          "query": "Quick Start",
+          "expected_file": "README.md",
+          "found_file": true,
+          "ms": 2.24,
+          "tokens": 183
+        },
+        "yml": {
+          "query": "cargo clippy",
+          "expected_file": ".github/workflows/ci.yml",
+          "found_file": true,
+          "ms": 2.1,
+          "tokens": 292
+        },
+        "passed_count": 4,
+        "total_count": 4
+      },
+      "notes": "Includes unified fcg_explore + session slice dedup"
+    },
+    {
+      "tool": "leangraph",
+      "version": "Rust",
+      "installed": true,
+      "index_cold_ms": 205.89,
+      "index_warm_ms": 30.69,
+      "disk_mb": 3.66,
+      "mcp_init_ms": 4.66,
+      "mcp_tool_count": 2,
+      "mcp_schema_tokens": 285,
+      "find": {
+        "ok": true,
+        "median_ms": 0.51,
+        "tokens": 5986,
+        "sample_preview": "## Context (25 nodes, ~6143 tokens)  ### method `edit_batch` \u2014 crates/fcg-core/src/edit/mod.rs@6581 [seed] ``` pub fn edit_batch(&self, req: BatchEditRequest) -> Result<BatchEditRe"
+      },
+      "impact": {
+        "ok": true,
+        "median_ms": 0.1,
+        "tokens": 1426,
+        "sample_preview": "## method `edit_batch` \u2014 crates/fcg-core/src/edit/mod.rs@6581  ``` pub fn edit_batch(&self, req: BatchEditRequest) -> Result<BatchEditResult, FcgError> {         if req.ops.is_empt"
+      },
+      "slice": {
+        "ok": true,
+        "median_ms": 0.1,
+        "tokens": 1426,
+        "sample_preview": "## method `edit_batch` \u2014 crates/fcg-core/src/edit/mod.rs@6581  ``` pub fn edit_batch(&self, req: BatchEditRequest) -> Result<BatchEditResult, FcgError> {         if req.ops.is_empt"
+      },
+      "non_code": {
+        "toml": {
+          "query": "rust-version",
+          "expected_file": "Cargo.toml",
+          "found_file": false,
+          "ms": 0.03,
+          "tokens": 37
+        },
+        "json": {
+          "query": "fast-code-graph",
+          "expected_file": "editors/vscode/package.json",
+          "found_file": false,
+          "ms": 0.02,
+          "tokens": 38
+        },
+        "md": {
+          "query": "Quick Start",
+          "expected_file": "README.md",
+          "found_file": false,
+          "ms": 0.02,
+          "tokens": 37
+        },
+        "yml": {
+          "query": "cargo clippy",
+          "expected_file": ".github/workflows/ci.yml",
+          "found_file": false,
+          "ms": 0.02,
+          "tokens": 37
+        },
+        "passed_count": 0,
+        "total_count": 4
+      },
+      "notes": "leangraph_node combines source + callers/callees"
+    },
+    {
+      "tool": "narsil-mcp",
+      "version": "Rust",
+      "installed": true,
+      "index_cold_ms": 601.12,
+      "index_warm_ms": 13.84,
+      "disk_mb": 1.58,
+      "mcp_init_ms": 13.84,
+      "mcp_tool_count": 65,
+      "mcp_schema_tokens": 7282,
+      "find": {
+        "ok": false,
+        "median_ms": 0.16,
+        "tokens": 39,
+        "sample_preview": "{\"code\": -32000, \"message\": \"Missing required 'repo' parameter. Available repositories: fast code graph. Use list_repos to see all indexed repositories.\"}"
+      },
+      "impact": {
+        "ok": true,
+        "median_ms": 0.18,
+        "tokens": 112,
+        "sample_preview": "# Impact of `edit_batch` in   ## Definition  Missing required 'repo' parameter. Available repositories: fast code graph. Use list_repos to see all indexed repositories.  ## Referen"
+      },
+      "slice": {
+        "ok": false,
+        "median_ms": 0.1,
+        "tokens": 39,
+        "sample_preview": "{\"code\": -32000, \"message\": \"Missing required 'repo' parameter. Available repositories: fast code graph. Use list_repos to see all indexed repositories.\"}"
+      },
+      "non_code": {
+        "toml": {
+          "query": "rust-version",
+          "expected_file": "Cargo.toml",
+          "found_file": true,
+          "ms": 10.93,
+          "tokens": 337
+        },
+        "json": {
+          "query": "fast-code-graph",
+          "expected_file": "editors/vscode/package.json",
+          "found_file": false,
+          "ms": 9.8,
+          "tokens": 910
+        },
+        "md": {
+          "query": "Quick Start",
+          "expected_file": "README.md",
+          "found_file": true,
+          "ms": 25.87,
+          "tokens": 190
+        },
+        "yml": {
+          "query": "cargo clippy",
+          "expected_file": ".github/workflows/ci.yml",
+          "found_file": true,
+          "ms": 4.52,
+          "tokens": 107
+        },
+        "passed_count": 3,
+        "total_count": 4
+      },
+      "notes": "Indexes on MCP startup with --persist --call-graph"
+    },
+    {
+      "tool": "code-review-graph",
+      "version": "Python (SQLite)",
+      "installed": true,
+      "index_cold_ms": null,
+      "index_warm_ms": 4586.21,
+      "disk_mb": 0.0,
+      "mcp_init_ms": 510.5,
+      "mcp_tool_count": 30,
+      "mcp_schema_tokens": 10833,
+      "find": {
+        "ok": true,
+        "median_ms": 21.5,
+        "tokens": 392,
+        "sample_preview": "{\"status\":\"ok\",\"query\":\"edit_batch\",\"search_mode\":\"fts\",\"summary\":\"Found 2 node(s) matching 'edit_batch'\",\"results\":[{\"name\":\"edit_batch\",\"qualified_name\":\"/Users/a2/Desktop/apps/f"
+      },
+      "impact": {
+        "ok": true,
+        "median_ms": 20.79,
+        "tokens": 800,
+        "sample_preview": "{\"status\":\"ok\",\"pattern\":\"callers_of\",\"target\":\"/Users/a2/Desktop/apps/fast code graph/crates/fcg-core/src/edit/mod.rs::Engine.edit_batch\",\"description\":\"Find all functions that ca"
+      },
+      "slice": {
+        "ok": true,
+        "median_ms": 99.69,
+        "tokens": 139,
+        "sample_preview": "{\"status\":\"ok\",\"summary\":\"2607 nodes, 28366 edges across 174 files. Risk: low (0.00).\",\"risk\":\"low\",\"communities\":[\"src-record\",\"bench-bench\",\"workflows\"],\"flows_affected\":[\"design"
+      },
+      "non_code": {
+        "toml": {
+          "query": "rust-version",
+          "expected_file": "Cargo.toml",
+          "found_file": false,
+          "ms": 65.48,
+          "tokens": 215
+        },
+        "json": {
+          "query": "fast-code-graph",
+          "expected_file": "editors/vscode/package.json",
+          "found_file": false,
+          "ms": 24.64,
+          "tokens": 2294
+        },
+        "md": {
+          "query": "Quick Start",
+          "expected_file": "README.md",
+          "found_file": false,
+          "ms": 19.6,
+          "tokens": 2317
+        },
+        "yml": {
+          "query": "cargo clippy",
+          "expected_file": ".github/workflows/ci.yml",
+          "found_file": true,
+          "ms": 20.38,
+          "tokens": 935
+        },
+        "passed_count": 1,
+        "total_count": 4
+      },
+      "notes": "Pre-existing .code-review-graph/graph.db preserved"
+    }
+  ]
+}

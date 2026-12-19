@@ -19,7 +19,7 @@
       {"tool": "impact", "args": ["read_confined_text", "--hops", "1"]}
     ],
     "baseline_grep": "read_confined_text",
-    "must_contain": ["crates/fcg-core/src/lib.rs", "canonicalize", "max_bytes"]
+    "must_contain": ["crates/fcg-core/src/fs_guard.rs", "canonicalize", "max_bytes"]
   },
   {
     "id": "T03_git_ref_hardening",
@@ -125,6 +125,6 @@
       {"tool": "find", "args": ["fcg.mcpServerProvider", "--kind", "text"]}
     ],
     "baseline_grep": "fcg.mcpServerProvider",
-    "must_contain": ["Cargo.toml", "1.90", "editors/vscode/package.json", "fcg.mcpServerProvider"]
+    "must_contain": ["Cargo.toml", "1.91", "editors/vscode/package.json", "fcg.mcpServerProvider"]
   }
 ]

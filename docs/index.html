@@ -4,7 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>fcg — High-Performance Code Graph Engine for AI Agents</title>
-  <meta name="description" content="Zero-copy mmap Rust code graph, 17-language LSP bridge, and syntax-gated symbolic edits for AI coding agents. Sub-millisecond blast radius with 96.1% fewer context tokens." />
+  <meta name="description" content="Zero-copy mmap Rust code graph, 23 AST languages, 36-language LSP bridge, architecture analysis, and syntax-gated symbolic edits for AI coding agents." />
+  <link rel="icon" type="image/svg+xml" href="assets/fcg-icon.svg" />
   <style>
     :root {
       --bg: #08090a;
@@ -849,7 +850,6 @@
       <nav class="nav-links" aria-label="Primary">
         <a href="#workflows">Workflows</a>
         <a href="#benchmarks">Benchmarks</a>
-        <a href="#architecture">Architecture</a>
         <a href="#capabilities">Capabilities</a>
         <a href="#ecosystem">Ecosystem</a>
       </nav>
@@ -866,14 +866,14 @@
       <section class="hero">
         <a class="hero-eyebrow" href="https://github.com/TechDev009/fast-code-graph/releases">
           <span class="dot" aria-hidden="true"></span>
-          <span>v0.7.0 &mdash; 36-language LSP bridge, architecture analysis &amp; notebook indexing</span>
+          <span>v0.7.0 &mdash; 23 AST languages, 36-language LSP bridge, hotspots, communities &amp; notebooks</span>
         </a>
 
         <div class="hero-grid">
           <div>
             <h1>The code graph engine built for AI agents.</h1>
             <p class="hero-sub">
-              Single-binary Rust engine with zero-copy <code>mmap</code> indexes, a shared multi-worktree CAS, opt-in 17-language LSP diagnostics, and atomic symbolic edits. Sub-millisecond blast radius with zero external databases.
+              Single-binary Rust engine with zero-copy <code>mmap</code> indexes, a shared multi-worktree CAS, 23 AST languages, an opt-in 36-language LSP bridge, architecture analysis, and atomic symbolic edits. Zero external databases.
             </p>
 
             <div class="hero-ctas">
@@ -925,19 +925,19 @@
             <div class="metric-sub">147,067 &rarr; 5,736 tok (12/12 recall)</div>
           </div>
           <div class="metric">
-            <div class="metric-val">0.13 ms</div>
+            <div class="metric-val">0.05 ms</div>
             <div class="metric-label">Warm blast-radius lookup</div>
-            <div class="metric-sub">4,690-file polyglot monorepo</div>
+            <div class="metric-sub">fcg_impact median &middot; 127.2 ms cold index</div>
           </div>
           <div class="metric">
-            <div class="metric-val">430&times;</div>
-            <div class="metric-label">Faster than Serena MCP</div>
-            <div class="metric-sub">42.5 ms vs 18,275 ms (4-step loop)</div>
+            <div class="metric-val">212&times;</div>
+            <div class="metric-label">Faster init vs Serena MCP</div>
+            <div class="metric-sub">3.76 ms vs 797.14 ms &middot; 52,115&times; faster refs</div>
           </div>
           <div class="metric">
-            <div class="metric-val">959 tok</div>
+            <div class="metric-val">1,198 tok</div>
             <div class="metric-label">Default MCP schema overhead</div>
-            <div class="metric-sub">6 tools &middot; zero bloat</div>
+            <div class="metric-sub">6 tools &middot; 3.76 ms init &middot; 4.43 MB disk</div>
           </div>
         </div>
       </section>
@@ -967,9 +967,13 @@
               <strong>3. Atomic Symbolic Edits</strong>
               <span>Preview-by-default AST edits, multi-file transactions, syntax gates, and automatic rollback.</span>
             </button>
+            <button class="wf-btn" type="button" data-wf="arch" role="tab" aria-selected="false">
+              <strong>4. Architecture &amp; Risk Analysis</strong>
+              <span>Rank churn &times; fan-in hotspots, cluster communities, diff APIs, and check layer boundaries.</span>
+            </button>
             <button class="wf-btn" type="button" data-wf="ui" role="tab" aria-selected="false">
-              <strong>4. Offline Graph Explorer</strong>
-              <span>Export a self-contained HTML5 Canvas blast-radius graph with zero external dependencies.</span>
+              <strong>5. Offline Graph Explorer &amp; Mermaid</strong>
+              <span>Export an HTML5 Canvas blast-radius graph or sanitized Mermaid diagram.</span>
             </button>
           </div>
 
@@ -1000,16 +1004,17 @@
               <div class="terminal">
                 <div class="terminal-bar">
                   <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-                  <span class="terminal-title">lsp-first fix loop &mdash; 17 languages</span>
+                  <span class="terminal-title">lsp-first fix loop &mdash; 36 languages</span>
                   <span class="terminal-title">zero stderr noise</span>
                 </div>
                 <div class="terminal-body"><span class="t-c"># 1. Pull exact errors on the edited file (skip full builds)</span>
 <span class="t-p">$</span> <span class="t-b">fcg lsp diagnostics</span> src/billing.ts --severity error
 <span class="t-w">error</span> src/billing.ts:42:14 &mdash; Argument of type 'string' is not assignable to 'Money'
 
-<span class="t-c"># 2. Inspect type signature and definition at line:col</span>
-<span class="t-p">$</span> <span class="t-b">fcg lsp hover</span> src/billing.ts --line 42 --col 14
-<span class="t-p">$</span> <span class="t-b">fcg lsp definition</span> src/billing.ts --line 42 --col 14
+<span class="t-c"># 2. Navigate implementations, type hierarchy, and code actions</span>
+<span class="t-p">$</span> <span class="t-b">fcg lsp implementations</span> src/traits.rs --line 18 --col 12
+<span class="t-p">$</span> <span class="t-b">fcg lsp types</span> src/traits.rs --line 18 --col 12 --direction subtypes
+<span class="t-p">$</span> <span class="t-b">fcg lsp code-actions</span> src/billing.ts --line 42 --col 14
 
 <span class="t-c"># 3. Patch atomically with Tree-sitter + LSP verification</span>
 <span class="t-p">$</span> <span class="t-b">fcg edit replace</span> src/billing.ts#chargeCard --body-file fix.ts --check --apply
@@ -1035,6 +1040,27 @@
 <span class="t-c"># Compiler-verified cross-file rename via native LSP</span>
 <span class="t-p">$</span> <span class="t-b">fcg lsp rename</span> src/auth.ts --line 18 --col 10 \
     --new-name validateSession --apply</div>
+              </div>
+            </div>
+
+            <div class="wf-panel" id="wf-arch">
+              <div class="terminal">
+                <div class="terminal-bar">
+                  <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                  <span class="terminal-title">architecture &amp; risk &mdash; 11&ndash;48 ms</span>
+                  <span class="terminal-title">deterministic</span>
+                </div>
+                <div class="terminal-body"><span class="t-c"># Rank files by git commit churn &times; graph fan-in (48.01 ms)</span>
+<span class="t-p">$</span> <span class="t-b">fcg hotspots</span> . --limit 10
+<span class="t-p">$</span> <span class="t-b">fcg hotspots</span> . --blame crates/fcg-core/src/edit/mod.rs
+
+<span class="t-c"># Cluster architectural modules via label propagation (11.21 ms)</span>
+<span class="t-p">$</span> <span class="t-b">fcg communities</span> .
+
+<span class="t-c"># Design planning, API surface diff &amp; layer boundary check</span>
+<span class="t-p">$</span> <span class="t-b">fcg plan</span> "add rate limiter to billing webhook" --path .
+<span class="t-p">$</span> <span class="t-b">fcg api-diff</span> main..HEAD --path .
+<span class="t-p">$</span> <span class="t-b">fcg boundaries</span> --check-edge src/ui/app.ts src/db/pool.ts --path .</div>
               </div>
             </div>
 
@@ -1099,7 +1125,11 @@
               <span>8.2&times; leaner</span>
             </div>
             <div class="bar-row">
-              <div class="bar-meta"><span>Serena MCP (29 tools)</span><span>9,870 tok</span></div>
+              <div class="bar-meta"><span>code-review-graph (30 tools)</span><span>10,833 tok</span></div>
+              <div class="bar-track"><div class="bar-fill" style="width: 100%;"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Serena MCP (29 tools)</span><span>9,973 tok</span></div>
               <div class="bar-track"><div class="bar-fill" style="width: 100%;"></div></div>
             </div>
             <div class="bar-row">
@@ -1107,22 +1137,22 @@
               <div class="bar-track"><div class="bar-fill" style="width: 73.8%;"></div></div>
             </div>
             <div class="bar-row">
-              <div class="bar-meta"><span>code-review-graph (30 tools)</span><span>7,179 tok</span></div>
+              <div class="bar-meta"><span>leangraph (2 tools, 0/4 non-code)</span><span>285 tok</span></div>
               <div class="bar-track"><div class="bar-fill" style="width: 72.7%;"></div></div>
             </div>
             <div class="bar-row">
-              <div class="bar-meta"><strong>fcg MCP (6 default tools)</strong><strong>959 tok</strong></div>
-              <div class="bar-track"><div class="bar-fill primary" style="width: 9.7%;"></div></div>
+              <div class="bar-meta"><strong>fcg MCP (6 default tools)</strong><strong>1,198 tok</strong></div>
+              <div class="bar-track"><div class="bar-fill primary" style="width: 12.1%;"></div></div>
             </div>
           </div>
         </div>
 
-        <div class="table-wrap">
+        <div class="table-wrap" style="margin-bottom: 24px;">
           <table>
             <thead>
               <tr>
                 <th>Benchmark</th>
-                <th>Repo Scale</th>
+                <th>Repo / Version</th>
                 <th class="num">Baseline / Competitor</th>
                 <th class="num">fcg</th>
                 <th class="num">Delta</th>
@@ -1130,6 +1160,13 @@
             </thead>
             <tbody>
               <tr class="highlight-row">
+                <td>Fresh Engine Suite (<code>v0.7.0</code>)</td>
+                <td>fast-code-graph (<code>3ed5700</code>)</td>
+                <td class="num">&mdash;</td>
+                <td class="num"><strong>127.2 ms cold &middot; 0.05 ms impact</strong></td>
+                <td class="num win">3.76 ms init &middot; 4.43 MB disk</td>
+              </tr>
+              <tr>
                 <td>12-Task Retrieval Eval</td>
                 <td>fast-code-graph</td>
                 <td class="num">147,067 tok (12/12)</td>
@@ -1144,18 +1181,125 @@
                 <td class="num win">-39.1% tok &middot; -34.3% time</td>
               </tr>
               <tr>
-                <td>4-Step MCP Workflow vs. Serena</td>
-                <td>Rust workspace</td>
-                <td class="num">18,275 ms &middot; 11,359 tok</td>
-                <td class="num"><strong>42.5 ms &middot; 2,573 tok</strong></td>
-                <td class="num win">430&times; faster &middot; -77.3% tok</td>
+                <td>Dedicated MCP vs. Serena</td>
+                <td>fast-code-graph (<code>edit_batch</code>)</td>
+                <td class="num">797.14 ms init &middot; 5,732.60 ms refs</td>
+                <td class="num"><strong>3.76 ms init &middot; 0.11 ms refs</strong></td>
+                <td class="num win">212&times; init &middot; 52,115&times; refs</td>
               </tr>
               <tr>
-                <td>Warm Impact vs. 6 MCP Servers</td>
-                <td>nifra (4,690 files)</td>
-                <td class="num">0.06&ndash;7.73 ms &middot; 0/4 non-code</td>
-                <td class="num"><strong>0.13 ms &middot; 4/4 non-code</strong></td>
-                <td class="num win">59.9 MB disk &middot; 959 schema tok</td>
+                <td>Fresh Head-to-Head (<code>v0.7.0</code>)</td>
+                <td>nifra (4,690 files, <code>withToolMeta</code>)</td>
+                <td class="num">34.0 s sync (crg) &middot; 0/4 non-code</td>
+                <td class="num"><strong>0.05 ms find &middot; 0.11 ms impact</strong></td>
+                <td class="num win">4.88 ms init &middot; 1,198 schema tok</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap" style="margin-bottom: 24px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th>fcg (v0.7.0)</th>
+                <th>Serena (v1.6&ndash;v1.7)</th>
+                <th>narsil-mcp (v1.7.2)</th>
+                <th>code-review-graph (v2.3.9)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td>MCP Tools / Schema</td>
+                <td class="win">6 / 1,198 tok</td>
+                <td>29 / 9,973 tok</td>
+                <td>65 / 7,282 tok</td>
+                <td>30 / 10,833 tok</td>
+              </tr>
+              <tr>
+                <td>MCP Init Latency</td>
+                <td class="win">3.76 ms</td>
+                <td>797.14 ms</td>
+                <td>13.84 ms</td>
+                <td>510.50 ms</td>
+              </tr>
+              <tr>
+                <td>Full AST / LSP</td>
+                <td class="win">23 AST &middot; 36 LSP</td>
+                <td>LSP-only (30+)</td>
+                <td>32 AST &middot; No LSP</td>
+                <td>39 AST &middot; No LSP</td>
+              </tr>
+              <tr>
+                <td>Hotspots / Communities</td>
+                <td class="win">Built-in (blame + LP)</td>
+                <td>No</td>
+                <td>Complexity / taint</td>
+                <td>Leiden + risk scoring</td>
+              </tr>
+              <tr>
+                <td>Multi-Worktree CAS</td>
+                <td class="win">Yes (blake3, lock-free)</td>
+                <td>No</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Atomic Symbolic Edits</td>
+                <td class="win">Yes (syntax-gated)</td>
+                <td>Yes (LSP / JetBrains)</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap" style="margin-bottom: 24px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Isolated AI Eval (<code>gpt-6-luna</code>, <code>medium</code>)</th>
+                <th class="num">Elapsed</th>
+                <th class="num">Input Tok</th>
+                <th class="num">Uncached Tok</th>
+                <th class="num">Reasoning Tok</th>
+                <th class="num">MCP / Shell</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>baseline</code> (no MCP)</td>
+                <td class="num">40.7 s</td>
+                <td class="num">117,048</td>
+                <td class="num">34,231</td>
+                <td class="num">29</td>
+                <td class="num">0 / 3</td>
+              </tr>
+              <tr class="highlight-row">
+                <td><strong>fcg MCP</strong></td>
+                <td class="num">45.0 s</td>
+                <td class="num win">202,996</td>
+                <td class="num win">44,421</td>
+                <td class="num win">150</td>
+                <td class="num">14 / 1</td>
+              </tr>
+              <tr>
+                <td>Serena MCP</td>
+                <td class="num">44.9 s</td>
+                <td class="num">218,985</td>
+                <td class="num">50,078</td>
+                <td class="num">350</td>
+                <td class="num">22 / 0</td>
+              </tr>
+              <tr>
+                <td>code-review-graph MCP</td>
+                <td class="num">46.0 s</td>
+                <td class="num">353,781</td>
+                <td class="num">54,127</td>
+                <td class="num">354</td>
+                <td class="num">13 / 1</td>
               </tr>
             </tbody>
           </table>
@@ -1164,53 +1308,8 @@
         <div class="media-card">
           <img src="assets/benchmark-charts.svg" alt="fcg benchmark charts comparing token usage, disk footprint, and MCP schema overhead" />
           <div class="media-caption">
-            <span>Full raw datasets in <code class="mono">bench/HEAD_TO_HEAD.md</code> and <code class="mono">bench/vite_medium/AGENT_EVAL.md</code></span>
-            <span class="mono">python3 bench/head_to_head.py</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="band" id="architecture">
-      <div class="container">
-        <div class="section-head">
-          <div class="section-kicker">Architecture</div>
-          <h2>Zero-copy memory mapping with lock-free worktree sharing.</h2>
-          <p class="section-lead">
-            Every index artifact maps directly from disk with zero deserialization overhead. Multiple Git worktrees share one content-addressed store under <code>.git/fcg/cas</code>.
-          </p>
-        </div>
-
-        <div class="arch-box">
-          <div class="arch-flow">
-            <div class="arch-stage">
-              <div class="arch-stage-tag">01 &middot; Ingest</div>
-              <h4>Filesystem + AST</h4>
-              <div class="arch-chip">ignore::WalkBuilder</div>
-              <div class="arch-chip">17 Tree-sitter grammars</div>
-              <div class="arch-chip">JSON / TOML / YAML / MD</div>
-            </div>
-            <div class="arch-stage">
-              <div class="arch-stage-tag">02 &middot; Storage</div>
-              <h4>Shared Worktree CAS</h4>
-              <div class="arch-chip">blake3 content hashing</div>
-              <div class="arch-chip">&lt;git-common-dir&gt;/fcg/cas</div>
-              <div class="arch-chip">notify live watcher</div>
-            </div>
-            <div class="arch-stage">
-              <div class="arch-stage-tag">03 &middot; Index Formats</div>
-              <h4>Zero-Copy mmap</h4>
-              <div class="arch-chip">FCGCSR03 call graph</div>
-              <div class="arch-chip">FCGTRIG2 roaring trigrams</div>
-              <div class="arch-chip">FCGBM251 identifier BM25</div>
-            </div>
-            <div class="arch-stage">
-              <div class="arch-stage-tag">04 &middot; Interface</div>
-              <h4>Agent &amp; Compiler Layer</h4>
-              <div class="arch-chip">fcg mcp (6 tools / --allow-edits)</div>
-              <div class="arch-chip">fcg lsp (17 native servers)</div>
-              <div class="arch-chip">fcg edit (atomic rollback)</div>
-            </div>
+            <span>Full raw datasets in <code class="mono">bench/AI_MCP_FAIR.md</code>, <code class="mono">bench/COMPREHENSIVE.md</code>, and <code class="mono">bench/HEAD_TO_HEAD_FRESH.md</code></span>
+            <span class="mono">./scripts/bench_ai_mcp_fair.sh</span>
           </div>
         </div>
       </div>
@@ -1239,7 +1338,7 @@
           </div>
           <div class="cap-cell">
             <div class="cap-index">03</div>
-            <h3>17-Language LSP Bridge</h3>
+            <h3>36-Language LSP Bridge</h3>
             <p>Opt-in diagnostics, hover, definition, references, call hierarchy, document symbols, and atomic cross-file rename. Custom servers supported via <code>~/.config/fcg/lsp.toml</code>.</p>
           </div>
           <div class="cap-cell">
@@ -1294,7 +1393,7 @@
           </div>
 
           <div class="panel-box">
-            <h3>17 AST &amp; LSP Languages</h3>
+            <h3>23 AST &amp; 36 LSP Languages</h3>
             <p>Full Tree-sitter parsing and opt-in native LSP support, plus structured indexing for Markdown, JSON, TOML, YAML, and 100% trigram/BM25 coverage for all non-binary files.</p>
             <div class="chip-grid">
               <span class="chip">TypeScript</span>
@@ -1314,6 +1413,12 @@
               <span class="chip">Zig</span>
               <span class="chip">HTML</span>
               <span class="chip">CSS</span>
+              <span class="chip">Scala</span>
+              <span class="chip">Elixir</span>
+              <span class="chip">Lua</span>
+              <span class="chip">Haskell</span>
+              <span class="chip">Astro</span>
+              <span class="chip">Jupyter .ipynb</span>
             </div>
           </div>
         </div>
@@ -1333,29 +1438,12 @@
         </div>
 
         <div class="footer-col">
-          <h4>Documentation</h4>
-          <ul>
-            <li><a href="v0.2-mmap-bm25-design.md">mmap &amp; BM25 Design</a></li>
-            <li><a href="adr-0001-architecture-and-cas-worktree-engine.md">ADR-0001: CAS Engine</a></li>
-            <li><a href="adr-0002-tree-sitter-extraction-and-edge-resolution.md">ADR-0002: Extraction</a></li>
-          </ul>
-        </div>
-
-        <div class="footer-col">
           <h4>Project</h4>
           <ul>
             <li><a href="https://github.com/TechDev009/fast-code-graph">Source Code</a></li>
             <li><a href="https://github.com/TechDev009/fast-code-graph/releases">Releases</a></li>
             <li><a href="#benchmarks">Benchmarks</a></li>
-          </ul>
-        </div>
-
-        <div class="footer-col">
-          <h4>Governance</h4>
-          <ul>
-            <li><a href="https://github.com/TechDev009/fast-code-graph">Security Policy</a></li>
-            <li><a href="https://github.com/TechDev009/fast-code-graph">Contributing</a></li>
-            <li><a href="https://github.com/TechDev009/fast-code-graph">MIT License</a></li>
+            <li><a href="../LICENSE">MIT License</a></li>
           </ul>
         </div>
       </div>
