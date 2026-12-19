@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::cas::{
-    fnv1a_64_lower, map_readonly, read_u16_le, read_u32_le, read_u64_le, IndexBacking,
+    fnv1a_64_lower, load_checked_u32_header, read_u16_le, read_u32_le, read_u64_le, IndexBacking,
 };
 use crate::ids::SymbolId;
 use crate::FcgError;
@@ -759,12 +759,9 @@ impl Bm25Index {
     }
 
     pub fn load(path: &Path) -> Result<Self, FcgError> {
-        let backing = map_readonly(path)?;
-        let bytes = crate::cas::load_checked_header(&backing, HEADER_LEN, BM25_MAGIC, "bm25.idx")?;
-        let num_docs = read_u32_le(bytes, 8)
-            .ok_or_else(|| FcgError::CorruptIndex("truncated bm25 header".into()))?;
-        let avg_doc_len_x100 = read_u32_le(bytes, 12)
-            .ok_or_else(|| FcgError::CorruptIndex("truncated bm25 avgdl".into()))?;
+        let (backing, num_docs, avg_doc_len_x100) =
+            load_checked_u32_header(path, HEADER_LEN, BM25_MAGIC, "bm25.idx")?;
+        let bytes: &[u8] = &backing;
         let term_count = read_u32_le(bytes, 16)
             .ok_or_else(|| FcgError::CorruptIndex("truncated bm25 term_count".into()))?;
         let doc_lens_bytes = (num_docs as usize)

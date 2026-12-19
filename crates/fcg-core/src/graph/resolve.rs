@@ -1,0 +1,227 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use crate::graph::types::ReexportMap;
+use crate::ids::{FileId, SymbolId};
+use crate::ir::{Lang, ParsedFile};
+use crate::resolve::WorkspaceResolver;
+
+pub(crate) fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
+    if a == b {
+        return true;
+    }
+    let is_web = |l: Lang| {
+        matches!(
+            l,
+            Lang::TypeScript
+                | Lang::Tsx
+                | Lang::JavaScript
+                | Lang::Vue
+                | Lang::Svelte
+                | Lang::Html
+                | Lang::Css
+        )
+    };
+    (is_web(a) && is_web(b))
+        || (matches!(a, Lang::C | Lang::Cpp) && matches!(b, Lang::C | Lang::Cpp))
+        || (matches!(a, Lang::Java | Lang::Kotlin) && matches!(b, Lang::Java | Lang::Kotlin))
+}
+
+pub(crate) fn same_parent_dir(a: &str, b: &str) -> bool {
+    let dir_a = a.rsplit_once('/').map_or("", |(d, _)| d);
+    let dir_b = b.rsplit_once('/').map_or("", |(d, _)| d);
+    dir_a == dir_b
+}
+
+pub(crate) fn file_stem(rel_path: &str) -> Option<&str> {
+    let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    name.split('.').next().filter(|s| !s.is_empty())
+}
+
+pub(crate) fn is_builtin_receiver(recv: &str) -> bool {
+    matches!(
+        recv,
+        "console"
+            | "Math"
+            | "JSON"
+            | "Object"
+            | "Array"
+            | "String"
+            | "Number"
+            | "Boolean"
+            | "Promise"
+            | "Date"
+            | "RegExp"
+            | "Error"
+            | "Map"
+            | "Set"
+            | "WeakMap"
+            | "WeakSet"
+            | "Symbol"
+            | "Reflect"
+            | "Proxy"
+            | "Intl"
+            | "process"
+            | "Buffer"
+            | "window"
+            | "document"
+            | "navigator"
+            | "localStorage"
+            | "sessionStorage"
+            | "history"
+            | "location"
+            | "std"
+            | "fmt"
+            | "os"
+            | "io"
+            | "sys"
+            | "json"
+            | "math"
+            | "time"
+            | "re"
+            | "pathlib"
+            | "logging"
+            | "collections"
+            | "itertools"
+            | "functools"
+            | "typing"
+            | "Vec"
+            | "Option"
+            | "Result"
+            | "Box"
+            | "Arc"
+            | "Rc"
+            | "Cell"
+            | "RefCell"
+            | "Mutex"
+            | "RwLock"
+            | "HashMap"
+            | "HashSet"
+            | "BTreeMap"
+            | "BTreeSet"
+            | "VecDeque"
+            | "Path"
+            | "PathBuf"
+            | "File"
+            | "fs"
+            | "http"
+            | "https"
+            | "url"
+            | "crypto"
+            | "path"
+            | "util"
+            | "events"
+            | "stream"
+            | "child_process"
+            | "assert"
+            | "expect"
+    )
+}
+
+/// Files with an import that resolves to one of `missing`, i.e. dependents of deleted files.
+pub(crate) fn importers_of_missing(
+    repo_root: &Path,
+    parsed_files: &[(String, ParsedFile)],
+    missing: &[String],
+) -> HashSet<String> {
+    let mut files: Vec<String> = parsed_files.iter().map(|(p, _)| p.clone()).collect();
+    let first_missing = files.len();
+    files.extend_from_slice(missing);
+    let resolver = WorkspaceResolver::build(repo_root, &files);
+    parsed_files
+        .iter()
+        .filter(|(path, pf)| {
+            pf.imports
+                .iter()
+                .map(|i| &i.specifier)
+                .chain(pf.reexports.iter().map(|r| &r.specifier))
+                .any(|spec| {
+                    resolve_import_for_lang(&resolver, pf.lang, path, spec)
+                        .is_some_and(|id| id.index() >= first_missing)
+                })
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+pub(crate) fn resolve_import_for_lang(
+    resolver: &WorkspaceResolver,
+    lang: Lang,
+    from_file: &str,
+    specifier: &str,
+) -> Option<FileId> {
+    match lang {
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Svelte | Lang::Vue => {
+            resolver.resolve_ts_import(from_file, specifier)
+        }
+        Lang::Rust => resolver.resolve_rust_import(from_file, specifier),
+        Lang::Python
+        | Lang::Go
+        | Lang::Java
+        | Lang::C
+        | Lang::Cpp
+        | Lang::CSharp
+        | Lang::Ruby
+        | Lang::Php
+        | Lang::Bash
+        | Lang::Kotlin
+        | Lang::Swift
+        | Lang::Zig
+        | Lang::Html
+        | Lang::Css
+        | Lang::GenericCode
+        | Lang::Yaml
+        | Lang::Text => resolver.resolve_polyglot_import(lang, from_file, specifier),
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_exported_symbol(
+    file_id: FileId,
+    name: &str,
+    file_exports: &HashMap<(FileId, String), SymbolId>,
+    reexports: &ReexportMap,
+    depth: u8,
+) -> Option<SymbolId> {
+    if depth > 8 {
+        return None;
+    }
+    if let Some(&sym_id) = file_exports.get(&(file_id, name.to_owned())) {
+        return Some(sym_id);
+    }
+    let list = reexports.get(&file_id)?;
+    for (target_fid, named_list, is_wildcard) in list {
+        for (exported, orig) in named_list {
+            if exported == name {
+                if let Some(found) =
+                    resolve_exported_symbol(*target_fid, orig, file_exports, reexports, depth + 1)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        if *is_wildcard {
+            if let Some(found) =
+                resolve_exported_symbol(*target_fid, name, file_exports, reexports, depth + 1)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn camel_to_snake(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
