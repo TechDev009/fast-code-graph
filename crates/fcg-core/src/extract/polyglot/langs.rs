@@ -1,165 +1,15 @@
-use std::collections::HashMap;
-
-use tree_sitter::{Language, Node, Parser};
+use tree_sitter::Node;
 
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawSymbol, RawTypeRef, SymbolKind,
-    SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
+    compact_signature, RawCall, RawImport, RawSymbol, RawTypeRef, SymbolKind, SYM_FLAG_EXPORTED,
+    SYM_FLAG_IS_TEST,
 };
 
-/// Tree-sitter AST extractor for Python, Go, Java, C, C++, C#, Ruby, PHP, and Bash.
-pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
-    let mut parsed = ParsedFile::empty(lang, bytes);
-    let Some(ts_lang) = ts_language(lang) else {
-        return parsed;
-    };
-
-    let mut parser = Parser::new();
-    if parser.set_language(&ts_lang).is_err() {
-        let mut fallback = crate::extract::generic::extract_generic_code(bytes);
-        fallback.lang = lang;
-        return fallback;
-    }
-    let Some(tree) = parser.parse(bytes, None) else {
-        return parsed;
-    };
-    if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), lang, bytes) {
-        return flat;
-    }
-
-    let mut ctx = PolyCtx {
-        lang,
-        src: bytes,
-        parsed: &mut parsed,
-        class_route_prefix: None,
-        var_types: HashMap::new(),
-        class_field_types: HashMap::new(),
-        go_grpc_servers: HashMap::new(),
-    };
-    ctx.walk(tree.root_node(), None, None, 0);
-    parsed
-}
-
-pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
-    Some(match lang {
-        Lang::Python => tree_sitter_python::LANGUAGE.into(),
-        Lang::Go => tree_sitter_go::LANGUAGE.into(),
-        Lang::Java => tree_sitter_java::LANGUAGE.into(),
-        Lang::C => tree_sitter_c::LANGUAGE.into(),
-        Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
-        Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-        Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
-        Lang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
-        Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
-        Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
-        Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
-        Lang::Zig => tree_sitter_zig::LANGUAGE.into(),
-        Lang::Html => tree_sitter_html::LANGUAGE.into(),
-        Lang::Css => tree_sitter_css::LANGUAGE.into(),
-        _ => return None,
-    })
-}
-
-struct PolyCtx<'a> {
-    lang: Lang,
-    src: &'a [u8],
-    parsed: &'a mut ParsedFile,
-    class_route_prefix: Option<String>,
-    var_types: HashMap<String, String>,
-    class_field_types: HashMap<String, String>,
-    go_grpc_servers: HashMap<String, String>,
-}
+use super::super::shared::unquote;
+use super::{first_identifier_text, simple_java_or_go_type, visibility_export_flag, PolyCtx};
 
 impl<'a> PolyCtx<'a> {
-    fn text(&self, node: Node<'_>) -> &'a str {
-        super::node_text(self.src, node)
-    }
-
-    fn line_start(node: Node<'_>) -> u32 {
-        super::node_line_start(node)
-    }
-
-    fn line_end(node: Node<'_>) -> u32 {
-        super::node_line_end(node)
-    }
-
-    fn sig_head(&self, node: Node<'_>) -> String {
-        let raw = self.text(node);
-        let cut = match self.lang {
-            Lang::Python => raw.split(':').next().unwrap_or(raw),
-            Lang::Ruby => raw.lines().next().unwrap_or(raw),
-            _ => raw.split('{').next().unwrap_or(raw),
-        };
-        compact_signature(cut, 150)
-    }
-
-    fn push_symbol(
-        &mut self,
-        name: String,
-        parent: Option<String>,
-        kind: SymbolKind,
-        node: Node<'_>,
-        flags: u8,
-    ) -> u32 {
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = self.sig_head(node);
-        self.parsed.symbols.push(RawSymbol {
-            name,
-            parent,
-            kind,
-            line_start: Self::line_start(node),
-            line_end: Self::line_end(node),
-            signature,
-            flags,
-        });
-        idx
-    }
-
-    fn walk(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        match self.lang {
-            Lang::Python => self.walk_python(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Go => self.walk_go(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Java | Lang::CSharp => {
-                self.walk_java_csharp(node, enclosing_sym, parent_name, inherited_flags);
-            }
-            Lang::C | Lang::Cpp => {
-                self.walk_c_cpp(node, enclosing_sym, parent_name, inherited_flags)
-            }
-            Lang::Ruby => self.walk_ruby(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Php => self.walk_php(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Bash => self.walk_bash(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Kotlin => self.walk_kotlin(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Swift => self.walk_swift(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Zig => self.walk_zig(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Html => self.walk_html(node, enclosing_sym, parent_name, inherited_flags),
-            Lang::Css => self.walk_css(node, enclosing_sym, parent_name, inherited_flags),
-            _ => {}
-        }
-    }
-
-    fn walk_children(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.walk(child, enclosing_sym, parent_name, inherited_flags);
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // Python
-    // ------------------------------------------------------------------
-    fn walk_python(
+    pub(super) fn walk_python(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -299,7 +149,7 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // Go
     // ------------------------------------------------------------------
-    fn walk_go(
+    pub(super) fn walk_go(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -429,7 +279,7 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // Java & C#
     // ------------------------------------------------------------------
-    fn walk_java_csharp(
+    pub(super) fn walk_java_csharp(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -562,7 +412,7 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // C & C++
     // ------------------------------------------------------------------
-    fn walk_c_cpp(
+    pub(super) fn walk_c_cpp(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -639,7 +489,7 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // Ruby
     // ------------------------------------------------------------------
-    fn walk_ruby(
+    pub(super) fn walk_ruby(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -731,7 +581,7 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // PHP
     // ------------------------------------------------------------------
-    fn walk_php(
+    pub(super) fn walk_php(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -826,7 +676,7 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // Bash
     // ------------------------------------------------------------------
-    fn walk_bash(
+    pub(super) fn walk_bash(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -885,83 +735,8 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // Kotlin & Swift
     // ------------------------------------------------------------------
-    fn field_name_trimmed(&self, node: Node<'_>) -> Option<String> {
-        node.child_by_field_name("name")
-            .map(|n| self.text(n).trim().to_owned())
-            .filter(|n| !n.is_empty())
-    }
 
-    fn walk_named_fn(
-        &mut self,
-        node: Node<'_>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-        include_fileprivate: bool,
-    ) -> bool {
-        let Some(name) = self.field_name_trimmed(node) else {
-            return false;
-        };
-        let head = self.sig_head(node);
-        let is_test = head.contains("@Test") || name.starts_with("test");
-        let flags = inherited_flags
-            | visibility_export_flag(&head, include_fileprivate)
-            | if is_test { SYM_FLAG_IS_TEST } else { 0 };
-        self.push_fn_and_walk(name, parent_name, node, flags);
-        true
-    }
-
-    fn push_fn_and_walk(
-        &mut self,
-        name: String,
-        parent_name: Option<&str>,
-        node: Node<'_>,
-        flags: u8,
-    ) {
-        let kind = if parent_name.is_some() {
-            SymbolKind::Method
-        } else {
-            SymbolKind::Function
-        };
-        let idx = self.push_symbol(name, parent_name.map(str::to_owned), kind, node, flags);
-        self.walk_children(node, Some(idx), parent_name, flags);
-    }
-
-    fn push_import(
-        &mut self,
-        specifier: String,
-        names: Vec<(String, String)>,
-        namespace: Option<String>,
-        node: Node<'_>,
-    ) {
-        self.parsed.imports.push(RawImport {
-            specifier,
-            names,
-            namespace,
-            line: Self::line_start(node),
-            is_type_only: false,
-        });
-    }
-
-    fn record_first_child_call(&mut self, node: Node<'_>, enclosing_sym: Option<u32>) {
-        if let Some(callee) = node.named_child(0) {
-            self.record_generic_call(callee, enclosing_sym, Self::line_start(node));
-        }
-    }
-
-    fn push_supertype(&mut self, sym_idx: u32, raw: &str, is_implements: bool, node: Node<'_>) {
-        let base = raw.split('(').next().unwrap_or(raw);
-        let target = simple_java_or_go_type(base);
-        if !target.is_empty() {
-            self.parsed.type_refs.push(RawTypeRef {
-                source_sym_idx: Some(sym_idx),
-                target_name: target,
-                is_implements,
-                line: Self::line_start(node),
-            });
-        }
-    }
-
-    fn walk_kotlin(
+    pub(super) fn walk_kotlin(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -1062,7 +837,7 @@ impl<'a> PolyCtx<'a> {
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
     }
 
-    fn walk_swift(
+    pub(super) fn walk_swift(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -1181,7 +956,7 @@ impl<'a> PolyCtx<'a> {
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
     }
 
-    fn walk_zig(
+    pub(super) fn walk_zig(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -1269,7 +1044,7 @@ impl<'a> PolyCtx<'a> {
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
     }
 
-    fn walk_html(
+    pub(super) fn walk_html(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -1347,7 +1122,7 @@ impl<'a> PolyCtx<'a> {
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
     }
 
-    fn walk_css(
+    pub(super) fn walk_css(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -1464,597 +1239,9 @@ impl<'a> PolyCtx<'a> {
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
     }
-
-    fn maybe_record_python_routes(&mut self, decorated_node: Node<'_>) {
-        let mut fn_name: Option<String> = None;
-        let mut decorators: Vec<(String, String, u32)> = Vec::new();
-        let mut cursor = decorated_node.walk();
-        for child in decorated_node.children(&mut cursor) {
-            match child.kind() {
-                "function_definition" => {
-                    if let Some(n) = child.child_by_field_name("name") {
-                        fn_name = Some(self.text(n).to_owned());
-                    }
-                }
-                "decorator" => {
-                    if let Some((method, path)) = parse_python_route_decorator(self.text(child)) {
-                        decorators.push((method, path, Self::line_start(child)));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some(handler) = fn_name else {
-            return;
-        };
-        for (method, route_path, line) in decorators {
-            let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-            let signature = compact_signature(&format!("{method} {route_path} -> {handler}"), 150);
-            self.parsed.symbols.push(RawSymbol {
-                name: route_path,
-                parent: None,
-                kind: SymbolKind::Route,
-                line_start: line,
-                line_end: Self::line_end(decorated_node),
-                signature,
-                flags: SYM_FLAG_EXPORTED,
-            });
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: Some(idx),
-                receiver: None,
-                callee: handler.clone(),
-                line,
-            });
-        }
-    }
-
-    fn maybe_record_django_route(&mut self, call_node: Node<'_>) {
-        let Some(func) = call_node.child_by_field_name("function") else {
-            return;
-        };
-        let func_txt = self.text(func);
-        let leaf = func_txt.rsplit('.').next().unwrap_or(func_txt);
-        if !matches!(leaf, "path" | "re_path" | "url") {
-            return;
-        }
-        let positional = super::call_positional_args(call_node);
-        let Some(arg0) = positional.first().copied() else {
-            return;
-        };
-        if arg0.kind() != "string" {
-            return;
-        }
-        let raw_pat = self
-            .text(arg0)
-            .trim()
-            .trim_start_matches(['r', 'R', 'u', 'U']);
-        let mut pat = unquote(raw_pat);
-        if leaf != "path" {
-            pat = pat.trim_start_matches('^').trim_end_matches('$');
-        }
-        let route_path = if pat.starts_with('/') {
-            pat.to_owned()
-        } else {
-            format!("/{pat}")
-        };
-
-        let Some(mut view_node) = positional.get(1).copied() else {
-            return;
-        };
-        if view_node.kind() == "keyword_argument" {
-            let is_view = view_node
-                .child_by_field_name("name")
-                .is_some_and(|n| self.text(n) == "view");
-            if !is_view {
-                return;
-            }
-            let Some(val) = view_node.child_by_field_name("value") else {
-                return;
-            };
-            view_node = val;
-        }
-
-        let (receiver, callee) = match view_node.kind() {
-            "identifier" => (None, self.text(view_node).to_owned()),
-            "attribute" => {
-                let raw = self.text(view_node);
-                if let Some((r, c)) = raw.rsplit_once('.') {
-                    (Some(r.trim().to_owned()), c.trim().to_owned())
-                } else {
-                    (None, raw.trim().to_owned())
-                }
-            }
-            "call" => {
-                let Some(inner_fn) = view_node.child_by_field_name("function") else {
-                    return;
-                };
-                let inner_txt = self.text(inner_fn);
-                if inner_txt == "include" || inner_txt.ends_with(".include") {
-                    return;
-                }
-                if let Some(view_cls) = inner_txt.strip_suffix(".as_view") {
-                    (
-                        None,
-                        view_cls
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or(view_cls)
-                            .trim()
-                            .to_owned(),
-                    )
-                } else {
-                    return;
-                }
-            }
-            _ => return,
-        };
-        if callee.is_empty() {
-            return;
-        }
-
-        let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = compact_signature(&format!("ROUTE {route_path} -> {callee}"), 150);
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path,
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        self.parsed.calls.push(RawCall {
-            caller_sym_idx: Some(idx),
-            receiver,
-            callee,
-            line,
-        });
-    }
-
-    fn maybe_record_go_route(&mut self, call_node: Node<'_>) {
-        let Some(func) = call_node.child_by_field_name("function") else {
-            return;
-        };
-        if func.kind() != "selector_expression" {
-            return;
-        }
-        let Some(field) = func.child_by_field_name("field") else {
-            return;
-        };
-        let method = self.text(field);
-        if !matches!(
-            method,
-            "GET"
-                | "POST"
-                | "PUT"
-                | "PATCH"
-                | "DELETE"
-                | "HEAD"
-                | "OPTIONS"
-                | "Any"
-                | "Get"
-                | "Post"
-                | "Put"
-                | "Patch"
-                | "Delete"
-                | "Head"
-                | "Options"
-                | "HandleFunc"
-                | "Handle"
-                | "Match"
-                | "MATCH"
-        ) {
-            return;
-        }
-        let positional = super::call_positional_args(call_node);
-        let Some(arg0) = positional.first().copied() else {
-            return;
-        };
-        if !matches!(
-            arg0.kind(),
-            "interpreted_string_literal" | "raw_string_literal"
-        ) {
-            return;
-        }
-        let route_path = unquote(self.text(arg0));
-        if !route_path.starts_with('/') {
-            return;
-        }
-
-        let mut handlers: Vec<(Option<String>, String)> = Vec::new();
-        for arg in positional.iter().skip(1) {
-            match arg.kind() {
-                "identifier" => {
-                    let name = self.text(*arg).trim().to_owned();
-                    if !name.is_empty() {
-                        handlers.push((None, name));
-                    }
-                }
-                "selector_expression" => {
-                    let raw = self.text(*arg);
-                    if let Some((r, c)) = raw.rsplit_once('.') {
-                        handlers.push((Some(r.trim().to_owned()), c.trim().to_owned()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some((_, last_callee)) = handlers.last() else {
-            return;
-        };
-
-        let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = compact_signature(
-            &format!(
-                "{} {} -> {last_callee}",
-                method.to_ascii_uppercase(),
-                route_path
-            ),
-            150,
-        );
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path.to_owned(),
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        for (receiver, callee) in handlers {
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: Some(idx),
-                receiver,
-                callee,
-                line,
-            });
-        }
-    }
-
-    fn maybe_record_rails_route(&mut self, call_node: Node<'_>, method: &str) {
-        if !matches!(
-            method,
-            "get" | "post" | "put" | "patch" | "delete" | "match"
-        ) {
-            return;
-        }
-        let Some(args) = call_node.child_by_field_name("arguments") else {
-            return;
-        };
-        let mut cursor = args.walk();
-        let children: Vec<Node<'_>> = args
-            .children(&mut cursor)
-            .filter(|c| !matches!(c.kind(), "(" | ")" | ","))
-            .collect();
-        let Some(arg0) = children.first().copied() else {
-            return;
-        };
-        if arg0.kind() != "string" {
-            return;
-        }
-        let route_path = unquote(self.text(arg0));
-        if !route_path.starts_with('/') {
-            return;
-        }
-
-        let args_txt = self.text(args);
-        let Some((ctrl, action)) = parse_rails_to_target(args_txt) else {
-            return;
-        };
-
-        let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = compact_signature(
-            &format!(
-                "{} {} -> {ctrl}#{action}",
-                method.to_ascii_uppercase(),
-                route_path
-            ),
-            150,
-        );
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path.to_owned(),
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        self.parsed.calls.push(RawCall {
-            caller_sym_idx: Some(idx),
-            receiver: (!ctrl.is_empty()).then(|| ctrl.to_owned()),
-            callee: action.to_owned(),
-            line,
-        });
-    }
-
-    fn extract_spring_class_prefix(&self, class_node: Node<'_>) -> Option<String> {
-        let mut cursor = class_node.walk();
-        for child in class_node.children(&mut cursor) {
-            if child.kind() == "modifiers" {
-                let mut c2 = child.walk();
-                for ann in child.children(&mut c2) {
-                    let raw = self.text(ann);
-                    if raw.starts_with("@RequestMapping") {
-                        return Some(extract_annotation_path(raw).unwrap_or_default());
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    fn maybe_record_spring_routes(&mut self, method_node: Node<'_>, handler: &str) {
-        let mut routes: Vec<(String, String, u32)> = Vec::new();
-        let mut cursor = method_node.walk();
-        for child in method_node.children(&mut cursor) {
-            if child.kind() != "modifiers" {
-                continue;
-            }
-            let mut c2 = child.walk();
-            for ann in child.children(&mut c2) {
-                let raw = self.text(ann).trim();
-                let http_method = if raw.starts_with("@GetMapping") {
-                    Some("GET")
-                } else if raw.starts_with("@PostMapping") {
-                    Some("POST")
-                } else if raw.starts_with("@PutMapping") {
-                    Some("PUT")
-                } else if raw.starts_with("@PatchMapping") {
-                    Some("PATCH")
-                } else if raw.starts_with("@DeleteMapping") {
-                    Some("DELETE")
-                } else if raw.starts_with("@RequestMapping") {
-                    Some("ROUTE")
-                } else {
-                    None
-                };
-                if let Some(m) = http_method {
-                    let sub = extract_annotation_path(raw).unwrap_or_default();
-                    let full = combine_route_paths(self.class_route_prefix.as_deref(), &sub);
-                    if !full.is_empty() {
-                        routes.push((m.to_owned(), full, Self::line_start(ann)));
-                    }
-                }
-            }
-        }
-        for (method, route_path, line) in routes {
-            let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-            let signature = compact_signature(&format!("{method} {route_path} -> {handler}"), 150);
-            self.parsed.symbols.push(RawSymbol {
-                name: route_path,
-                parent: None,
-                kind: SymbolKind::Route,
-                line_start: line,
-                line_end: Self::line_end(method_node),
-                signature,
-                flags: SYM_FLAG_EXPORTED,
-            });
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: Some(idx),
-                receiver: None,
-                callee: handler.to_owned(),
-                line,
-            });
-        }
-    }
-
-    fn maybe_record_laravel_route(&mut self, call_node: Node<'_>) {
-        let raw = self.text(call_node);
-        let Some((method, route_path, receiver, callee)) = parse_laravel_route(raw) else {
-            return;
-        };
-        let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let sig_target = match &receiver {
-            Some(r) => format!("{r}@{callee}"),
-            None => callee.clone(),
-        };
-        let signature = compact_signature(&format!("{method} {route_path} -> {sig_target}"), 150);
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path,
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        self.parsed.calls.push(RawCall {
-            caller_sym_idx: Some(idx),
-            receiver,
-            callee,
-            line,
-        });
-    }
-
-    fn record_go_param_types(&mut self, fn_node: Node<'_>) {
-        let Some(params) = fn_node.child_by_field_name("parameters") else {
-            return;
-        };
-        let mut cursor = params.walk();
-        for child in params.children(&mut cursor) {
-            if child.kind() != "parameter_declaration" {
-                continue;
-            }
-            let Some(ty_node) = child.child_by_field_name("type") else {
-                continue;
-            };
-            let ty = simple_java_or_go_type(self.text(ty_node));
-            if ty.is_empty() {
-                continue;
-            }
-            if let Some(name_node) = child.child_by_field_name("name") {
-                let var = self.text(name_node).trim().to_owned();
-                if !var.is_empty() {
-                    self.var_types.insert(var, ty);
-                }
-            }
-        }
-    }
-
-    fn record_go_short_var_client(&mut self, node: Node<'_>) {
-        let Some(left) = node.child_by_field_name("left") else {
-            return;
-        };
-        let Some(right) = node.child_by_field_name("right") else {
-            return;
-        };
-        let var = self.text(left).split(',').next().unwrap_or("").trim();
-        if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return;
-        }
-        // Match `client := pb.NewBillingServiceClient(conn)`
-        let rhs = self.text(right).trim();
-        let head = rhs.split('(').next().unwrap_or("").trim();
-        let leaf = head.rsplit('.').next().unwrap_or(head).trim();
-        if let Some(rest) = leaf.strip_prefix("New") {
-            if rest.ends_with("Client") {
-                self.var_types.insert(var.to_owned(), rest.to_owned());
-            }
-        }
-    }
-
-    fn maybe_record_go_grpc_client_call(
-        &mut self,
-        func: Node<'_>,
-        enclosing_sym: Option<u32>,
-        line: u32,
-    ) {
-        if func.kind() != "selector_expression" {
-            return;
-        }
-        let (Some(op), Some(field)) = (
-            func.child_by_field_name("operand"),
-            func.child_by_field_name("field"),
-        ) else {
-            return;
-        };
-        let recv_var = self.text(op).trim();
-        let method = self.text(field).trim();
-        if let Some(recv_ty) = self.var_types.get(recv_var) {
-            if recv_ty.ends_with("Client") {
-                if let Some(grpc_key) = crate::extract::grpc_route_key(recv_ty, method) {
-                    self.parsed.calls.push(RawCall {
-                        caller_sym_idx: enclosing_sym,
-                        receiver: None,
-                        callee: grpc_key,
-                        line,
-                    });
-                }
-            }
-        }
-    }
-
-    /// Records Spring Boot / Java DI fields (`@Autowired`, `@Inject`, `@Resource`, or `final` beans)
-    /// for both field-typed method dispatch and class-level DI dependency edges.
-    fn record_java_di_fields(&mut self, class_node: Node<'_>, class_sym_idx: u32) {
-        let Some(body) = class_node.child_by_field_name("body") else {
-            return;
-        };
-        let mut cursor = body.walk();
-        for member in body.children(&mut cursor) {
-            if member.kind() != "field_declaration" {
-                continue;
-            }
-            let Some(ty_node) = member.child_by_field_name("type") else {
-                continue;
-            };
-            let ty = simple_java_or_go_type(self.text(ty_node));
-            if ty.is_empty() {
-                continue;
-            }
-            let raw = self.text(member);
-            let is_di = raw.contains("@Autowired")
-                || raw.contains("@Inject")
-                || raw.contains("@Resource")
-                || raw.contains(" final ");
-            let mut c2 = member.walk();
-            for child in member.children(&mut c2) {
-                if child.kind() == "variable_declarator" {
-                    if let Some(name_node) = child.child_by_field_name("name") {
-                        let field_name = self.text(name_node).trim().to_owned();
-                        if !field_name.is_empty() {
-                            self.class_field_types.insert(field_name, ty.clone());
-                            if is_di {
-                                self.parsed.calls.push(RawCall {
-                                    caller_sym_idx: Some(class_sym_idx),
-                                    receiver: None,
-                                    callee: ty.clone(),
-                                    line: Self::line_start(member),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn record_java_param_types(&mut self, method_node: Node<'_>) {
-        let Some(params) = method_node.child_by_field_name("parameters") else {
-            return;
-        };
-        let mut cursor = params.walk();
-        for child in params.children(&mut cursor) {
-            if child.kind() != "formal_parameter" {
-                continue;
-            }
-            let (Some(ty_node), Some(name_node)) = (
-                child.child_by_field_name("type"),
-                child.child_by_field_name("name"),
-            ) else {
-                continue;
-            };
-            let ty = simple_java_or_go_type(self.text(ty_node));
-            let var = self.text(name_node).trim().to_owned();
-            if !ty.is_empty() && !var.is_empty() {
-                self.var_types.insert(var, ty);
-            }
-        }
-    }
-
-    fn record_generic_call(&mut self, func: Node<'_>, enclosing_sym: Option<u32>, line: u32) {
-        let raw = self.text(func);
-        if raw.is_empty() {
-            return;
-        }
-        let (receiver, callee) = if let Some((r, c)) = raw.rsplit_once('.') {
-            (Some(r.trim().to_owned()), c.trim().to_owned())
-        } else if let Some((r, c)) = raw.rsplit_once("::") {
-            (Some(r.trim().to_owned()), c.trim().to_owned())
-        } else if let Some((r, c)) = raw.rsplit_once("->") {
-            (Some(r.trim().to_owned()), c.trim().to_owned())
-        } else {
-            (None, raw.trim().to_owned())
-        };
-        if !callee.is_empty() {
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: enclosing_sym,
-                receiver,
-                callee,
-                line,
-            });
-        }
-    }
 }
 
-fn first_identifier_text(node: Node<'_>, src: &[u8]) -> Option<String> {
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if child.kind() == "identifier" {
-            if let Ok(txt) = child.utf8_text(src) {
-                return Some(txt.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn extract_c_declarator_name(node: Node<'_>, src: &[u8]) -> Option<String> {
+pub(super) fn extract_c_declarator_name(node: Node<'_>, src: &[u8]) -> Option<String> {
     if matches!(
         node.kind(),
         "identifier" | "field_identifier" | "qualified_identifier" | "destructor_name"
@@ -2074,133 +1261,7 @@ fn extract_c_declarator_name(node: Node<'_>, src: &[u8]) -> Option<String> {
     None
 }
 
-fn parse_python_route_decorator(dec: &str) -> Option<(String, String)> {
-    let trimmed = dec.trim().strip_prefix('@')?.trim();
-    let (head, rest) = trimmed.split_once('(')?;
-    let method = head.trim().rsplit('.').next().unwrap_or(head.trim());
-    if !matches!(
-        method,
-        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "route"
-    ) {
-        return None;
-    }
-    let first_arg = rest.split(',').next()?.trim().trim_end_matches(')').trim();
-    let path = unquote(first_arg);
-    if !path.starts_with('/') {
-        return None;
-    }
-    Some((method.to_ascii_uppercase(), path.to_owned()))
-}
-
-fn parse_rails_to_target(args_txt: &str) -> Option<(&str, &str)> {
-    let after_to = args_txt.split_once("to:").map(|(_, r)| r).or_else(|| {
-        args_txt
-            .split_once(":to")
-            .and_then(|(_, r)| r.split_once("=>"))
-            .map(|(_, r)| r)
-    })?;
-    let trimmed = after_to.trim_start();
-    let quote = trimmed.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let rest = &trimmed[quote.len_utf8()..];
-    let end = rest.find(quote)?;
-    let target = &rest[..end];
-    let (ctrl, action) = target.split_once('#')?;
-    let (ctrl, action) = (ctrl.trim(), action.trim());
-    if action.is_empty() {
-        return None;
-    }
-    Some((ctrl, action))
-}
-
-fn extract_annotation_path(raw: &str) -> Option<String> {
-    let open = raw.find('(')?;
-    let close = raw.rfind(')')?;
-    if close <= open {
-        return None;
-    }
-    let inner = &raw[open + 1..close];
-    let q1 = inner.find('"')?;
-    let rest = &inner[q1 + 1..];
-    let q2 = rest.find('"')?;
-    Some(rest[..q2].to_owned())
-}
-
-fn combine_route_paths(prefix: Option<&str>, sub: &str) -> String {
-    let p = prefix.unwrap_or("").trim().trim_matches('/');
-    let s = sub.trim().trim_matches('/');
-    match (p.is_empty(), s.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => format!("/{p}"),
-        (true, false) => format!("/{s}"),
-        (false, false) => format!("/{p}/{s}"),
-    }
-}
-
-fn parse_laravel_route(raw: &str) -> Option<(String, String, Option<String>, String)> {
-    let trimmed = raw.trim().trim_start_matches('\\');
-    let after_route = trimmed.strip_prefix("Route::")?;
-    let open = after_route.find('(')?;
-    let method = after_route[..open].trim();
-    if !matches!(
-        method,
-        "get" | "post" | "put" | "patch" | "delete" | "any" | "match"
-    ) {
-        return None;
-    }
-    let close = after_route.rfind(')')?;
-    if close <= open {
-        return None;
-    }
-    let args = &after_route[open + 1..close];
-    let (arg0, arg1) = args.split_once(',')?;
-    let route_raw = unquote(arg0);
-    if route_raw.is_empty() {
-        return None;
-    }
-    let route_path = if route_raw.starts_with('/') {
-        route_raw.to_owned()
-    } else {
-        format!("/{route_raw}")
-    };
-    let target = arg1.trim();
-    // Pattern 1: [OrderController::class, 'index']
-    if let Some(inner) = target.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let (cls_raw, act_raw) = inner.split_once(',')?;
-        let cls = cls_raw
-            .trim()
-            .trim_end_matches("::class")
-            .rsplit('\\')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let action = unquote(act_raw).trim();
-        if !action.is_empty() {
-            return Some((
-                method.to_ascii_uppercase(),
-                route_path,
-                (!cls.is_empty()).then(|| cls.to_owned()),
-                action.to_owned(),
-            ));
-        }
-    }
-    // Pattern 2: 'OrderController@index'
-    let unq = unquote(target);
-    if let Some((cls, action)) = unq.split_once('@') {
-        let cls = cls.trim().rsplit('\\').next().unwrap_or("").trim();
-        let action = action.trim();
-        if !action.is_empty() {
-            return Some((
-                method.to_ascii_uppercase(),
-                route_path,
-                (!cls.is_empty()).then(|| cls.to_owned()),
-                action.to_owned(),
-            ));
-        }
-    }
-    None
-}
-
-fn extract_go_receiver_type(method_node: Node<'_>, src: &[u8]) -> Option<String> {
+pub(super) fn extract_go_receiver_type(method_node: Node<'_>, src: &[u8]) -> Option<String> {
     let recv = method_node.child_by_field_name("receiver")?;
     let mut cursor = recv.walk();
     for child in recv.children(&mut cursor) {
@@ -2216,7 +1277,7 @@ fn extract_go_receiver_type(method_node: Node<'_>, src: &[u8]) -> Option<String>
     None
 }
 
-fn detect_go_embedded_grpc_server(struct_text: &str) -> Option<String> {
+pub(super) fn detect_go_embedded_grpc_server(struct_text: &str) -> Option<String> {
     for line in struct_text.lines() {
         let t = line.trim();
         let leaf = t.rsplit('.').next().unwrap_or(t).trim();
@@ -2227,33 +1288,4 @@ fn detect_go_embedded_grpc_server(struct_text: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn simple_java_or_go_type(raw: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('*').trim();
-    let base = trimmed.split('<').next().unwrap_or(trimmed).trim();
-    let leaf = base.rsplit('.').next().unwrap_or(base).trim();
-    if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        leaf.to_owned()
-    } else {
-        String::new()
-    }
-}
-
-fn unquote(s: &str) -> &str {
-    s.trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .trim_matches('`')
-}
-
-fn visibility_export_flag(head: &str, include_fileprivate: bool) -> u8 {
-    let is_priv = head
-        .split_whitespace()
-        .any(|tok| tok == "private" || (include_fileprivate && tok == "fileprivate"));
-    if is_priv {
-        0
-    } else {
-        SYM_FLAG_EXPORTED
-    }
 }

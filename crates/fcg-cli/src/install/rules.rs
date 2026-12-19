@@ -1,0 +1,294 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fcg_core::FcgError;
+use serde_json::Value;
+
+use crate::install::config_json::{read_json_object, write_json_object};
+use crate::install::fs_util::write_atomic;
+use crate::install::AgentTarget;
+
+pub(crate) const FCG_RULE_START: &str = "<!-- fcg:start -->";
+pub(crate) const FCG_RULE_END: &str = "<!-- fcg:end -->";
+pub(crate) const FCG_AGENT_RULE: &str = "\
+<!-- fcg:start -->
+## Code Navigation & Symbolic Editing (`fcg` + `fcg lsp` + `fcg edit`)
+- **Ensure the repo is indexed first**: Before using `fcg` in a project without an existing index (or if `fcg status` / queries show empty or stale data), run `fcg index <repo>` first and then proceed with `fcg` — do not ask the user to remember to index.
+- **Always use `fcg` CLI first** (or `fcg_*` MCP tools when configured) for code search, symbol lookup, structure, callers/callees, execution paths, slices, and blast radius. **Only fall back to `grep` / `rg` or full-file reads** when `fcg` cannot cover the target (for example, non-code config/logs or after an `fcg index <repo>` retry).
+  - `fcg find` / `fcg explore` (`fcg_find` / `fcg_explore`): locate symbols, files, and unfamiliar subsystems before grepping or reading whole files.
+  - `fcg outline [--compact]` / `fcg slice` (`fcg_outline` / `fcg_slice`): inspect compact file skeletons (default in MCP) or exact symbol/line spans (`SymbolName`, `path#SymbolName`, `path:start-end`) instead of reading entire files.
+  - `fcg impact` (`fcg_impact`): check blast radius, multi-hop callers/callees, and cross-boundary bridges (HTTP, gRPC, Tauri, frameworks) before refactoring or deleting symbols.
+  - `fcg trace` / `fcg affected` / `fcg stats`: trace multi-hop execution paths, select direct/transitive affected tests, and inspect local token-savings telemetry (`fcg stats [--reset]`).
+- **Use `fcg lsp` for compiler-grade semantics** (17 languages: TypeScript, JavaScript, Rust, Python, Go, C, C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS, Bash; custom servers via hardened `~/.config/fcg/lsp.toml`):
+  - `fcg lsp status .`: check which language servers are installed and running.
+  - `fcg lsp hover <file> --line L --col C` / `fcg lsp definition <file> --line L --col C`: get inferred types, signatures, and exact cross-module definitions without reading dependency files.
+  - `fcg lsp references <file> --line L --col C` / `fcg lsp calls <file> --line L --col C`: find compiler-verified usages and incoming/outgoing call hierarchies.
+  - `fcg lsp diagnostics <file>` / `fcg lsp symbols <file>`: get file-scoped compiler errors/warnings instead of running noisy full builds.
+  - `fcg lsp rename <file> --line L --col C --new-name <name> [--apply]`: atomic cross-file semantic rename with rollback (preview-only by default; pass `--apply` to commit).
+- **Use `fcg edit` for AST-bounded symbolic edits** (tree-sitter syntax-gated, preview-only by default; pass `--apply` to write atomically):
+  - `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--body ...] [--expected-hash <blake3>] [--force] [--check] [--apply]`: single-symbol edits with reference-checked safe delete (`--force` to override) and diff-filtered LSP diagnostics (`--check`).
+  - `fcg edit --batch <file|-> [--check] [--apply]`: atomic multi-file symbolic edit transactions with all-or-nothing preflight and rollback.
+  - Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics` (default MCP schema remains 6 read-only tools).
+- A grep hit never replaces `fcg impact` or `fcg lsp references` before changing or removing a symbol.
+<!-- fcg:end -->";
+
+pub(crate) const FCG_CURSOR_MDC: &str = "\
+---
+description: Ensure the repo is indexed first (fcg index <repo>), then use fast-code-graph (fcg CLI / MCP), fcg lsp, and fcg edit for code navigation, semantics, and symbolic edits; fall back to grep/rg only when fcg cannot cover the target
+alwaysApply: true
+---
+- If the project does not have an `fcg` index yet (or if `fcg status` / queries show empty or stale data), run `fcg index <repo>` first and then use `fcg` — don't rely on the user to index manually.
+- Always use `fcg` CLI first (or `fcg_*` MCP tools when configured) for code search, symbol lookup, compact outlines, slices, call graphs, blast radius, affected tests, and stats (`fcg find`, `fcg explore`, `fcg outline [--compact]`, `fcg slice`, `fcg impact`, `fcg trace`, `fcg affected`, `fcg stats`). Only fall back to `grep` / `rg` or full-file reads when `fcg` cannot cover the target (such as non-code config/logs or after an `fcg index <repo>` retry).
+- Use `fcg lsp` (17 languages: TS/JS, Rust, Python, Go, C/C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS, Bash; custom servers via `~/.config/fcg/lsp.toml`) for compiler-grade semantics: `fcg lsp status .`, `definition`, `references`, `hover`, `diagnostics`, `symbols`, `calls`, and `rename` (preview-only unless `--apply`, with rollback).
+- Use `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--force] [--check] [--apply]` and `fcg edit --batch <file|-> [--check] [--apply]` for AST-bounded, syntax-gated symbolic edits (reference-checked safe delete, diff-filtered LSP checks, atomic rollback). Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`.
+- Never replace `fcg impact` or `fcg lsp references` with a grep hit before changing or removing a symbol.
+";
+
+pub(crate) fn claude_rule_paths(home: &Path, project_root: Option<&Path>) -> (PathBuf, PathBuf) {
+    let claude_md = match project_root {
+        Some(root) => root.join("CLAUDE.md"),
+        None => home.join(".claude").join("CLAUDE.md"),
+    };
+    let settings = match project_root {
+        Some(root) => root.join(".claude").join("settings.local.json"),
+        None => home.join(".claude").join("settings.json"),
+    };
+    (claude_md, settings)
+}
+
+pub(crate) fn install_agent_rules(
+    agent: AgentTarget,
+    home: &Path,
+    project_root: Option<&Path>,
+) -> Result<(), FcgError> {
+    match agent {
+        AgentTarget::Claude => {
+            let (claude_md, settings) = claude_rule_paths(home, project_root);
+            let skip_new_claude_md = project_root
+                .is_some_and(|root| !claude_md.exists() && root.join("AGENTS.md").exists());
+            if !skip_new_claude_md {
+                upsert_marked_rule(&claude_md)?;
+            }
+            // Earlier versions granted this; tool calls must go through the agent's own prompt.
+            if remove_claude_allow(&settings)? {
+                println!(
+                    "removed `mcp__fcg__*` auto-allow from {}",
+                    settings.display()
+                );
+            }
+        }
+        AgentTarget::Cursor => {
+            if let Some(root) = project_root {
+                let mdc = root.join(".cursor").join("rules").join("fcg.mdc");
+                write_atomic(&mdc, FCG_CURSOR_MDC.as_bytes())?;
+            }
+        }
+        AgentTarget::Windsurf => {
+            let rule_path = match project_root {
+                Some(root) => root.join(".windsurfrules"),
+                None => home
+                    .join(".codeium")
+                    .join("windsurf")
+                    .join("memories")
+                    .join("global_rules.md"),
+            };
+            upsert_marked_rule(&rule_path)?;
+        }
+        AgentTarget::Gemini => {
+            let gemini_md = match project_root {
+                Some(root) => root.join("GEMINI.md"),
+                None => home.join(".gemini").join("GEMINI.md"),
+            };
+            upsert_marked_rule(&gemini_md)?;
+        }
+        AgentTarget::Codex => {
+            let agents_md = match project_root {
+                Some(root) => root.join("AGENTS.md"),
+                None => home.join(".codex").join("AGENTS.md"),
+            };
+            upsert_marked_rule(&agents_md)?;
+        }
+        AgentTarget::Opencode => {
+            if let Some(root) = project_root {
+                upsert_marked_rule(&root.join("AGENTS.md"))?;
+            }
+        }
+        AgentTarget::Copilot => {
+            if let Some(root) = project_root {
+                let path = root.join(".github").join("copilot-instructions.md");
+                upsert_marked_rule(&path)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn uninstall_agent_rules(
+    agent: AgentTarget,
+    home: &Path,
+    project_root: Option<&Path>,
+) -> Result<(), FcgError> {
+    match agent {
+        AgentTarget::Claude => {
+            let (claude_md, settings) = claude_rule_paths(home, project_root);
+            if claude_md.is_file() {
+                let _ = remove_marked_rule(&claude_md)?;
+            }
+            if settings.is_file() {
+                let _ = remove_claude_allow(&settings)?;
+            }
+        }
+        AgentTarget::Cursor => {
+            if let Some(root) = project_root {
+                let mdc = root.join(".cursor").join("rules").join("fcg.mdc");
+                if mdc.is_file() {
+                    let _ = fs::remove_file(&mdc);
+                }
+            }
+        }
+        AgentTarget::Windsurf => {
+            let rule_path = match project_root {
+                Some(root) => root.join(".windsurfrules"),
+                None => home
+                    .join(".codeium")
+                    .join("windsurf")
+                    .join("memories")
+                    .join("global_rules.md"),
+            };
+            if rule_path.is_file() {
+                let _ = remove_marked_rule(&rule_path)?;
+            }
+        }
+        AgentTarget::Gemini => {
+            let gemini_md = match project_root {
+                Some(root) => root.join("GEMINI.md"),
+                None => home.join(".gemini").join("GEMINI.md"),
+            };
+            if gemini_md.is_file() {
+                let _ = remove_marked_rule(&gemini_md)?;
+            }
+        }
+        AgentTarget::Codex => {
+            let agents_md = match project_root {
+                Some(root) => root.join("AGENTS.md"),
+                None => home.join(".codex").join("AGENTS.md"),
+            };
+            if agents_md.is_file() {
+                let _ = remove_marked_rule(&agents_md)?;
+            }
+        }
+        AgentTarget::Opencode => {
+            if let Some(root) = project_root {
+                let agents_md = root.join("AGENTS.md");
+                if agents_md.is_file() {
+                    let _ = remove_marked_rule(&agents_md)?;
+                }
+            }
+        }
+        AgentTarget::Copilot => {
+            if let Some(root) = project_root {
+                let path = root.join(".github").join("copilot-instructions.md");
+                if path.is_file() {
+                    let _ = remove_marked_rule(&path)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn has_tracked_rule_files(project_root: &Path) -> bool {
+    let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(project_root)
+        .args(["ls-files", "--", "CLAUDE.md", "AGENTS.md"])
+        .output()
+    else {
+        return false;
+    };
+    output.status.success() && !String::from_utf8_lossy(&output.stdout).trim().is_empty()
+}
+
+pub(crate) fn upsert_marked_rule(path: &Path) -> Result<(), FcgError> {
+    let existing = if path.is_file() {
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    let (cleaned, _) = strip_marked_block(&existing, FCG_RULE_START, FCG_RULE_END);
+    let mut out = cleaned.trim_end().to_owned();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str(FCG_AGENT_RULE);
+    out.push('\n');
+    write_atomic(path, out.as_bytes())
+}
+
+pub(crate) fn remove_stripped_block(
+    path: &Path,
+    strip: impl FnOnce(&str) -> (String, bool),
+) -> Result<bool, FcgError> {
+    let existing = fs::read_to_string(path)?;
+    let (cleaned, changed) = strip(&existing);
+    if !changed {
+        return Ok(false);
+    }
+    let mut out = cleaned.trim_end().to_owned();
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    write_atomic(path, out.as_bytes())?;
+    Ok(true)
+}
+
+pub(crate) fn remove_marked_rule(path: &Path) -> Result<bool, FcgError> {
+    remove_stripped_block(path, |s| {
+        strip_marked_block(s, FCG_RULE_START, FCG_RULE_END)
+    })
+}
+
+pub(crate) fn remove_claude_allow(path: &Path) -> Result<bool, FcgError> {
+    let mut root = read_json_object(path)?;
+    let Some(arr) = root
+        .get_mut("permissions")
+        .and_then(Value::as_object_mut)
+        .and_then(|p| p.get_mut("allow"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(false);
+    };
+    let prev_len = arr.len();
+    arr.retain(|v| v.as_str() != Some("mcp__fcg__*"));
+    if arr.len() == prev_len {
+        return Ok(false);
+    }
+    write_json_object(path, root)?;
+    Ok(true)
+}
+
+pub(crate) fn strip_marked_block(
+    content: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> (String, bool) {
+    let Some(start_idx) = content.find(start_marker) else {
+        return (content.to_owned(), false);
+    };
+    let Some(rel_end) = content[start_idx..].find(end_marker) else {
+        return (content.to_owned(), false);
+    };
+    let end_idx = start_idx + rel_end + end_marker.len();
+    let mut out = String::with_capacity(content.len());
+    out.push_str(content[..start_idx].trim_end());
+    let rest = content[end_idx..].trim_start_matches(['\r', '\n']);
+    if !rest.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(rest);
+    }
+    (out, true)
+}

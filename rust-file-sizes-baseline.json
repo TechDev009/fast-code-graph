@@ -1,0 +1,17 @@
+{
+  "crates/fcg-cli/src/edit.rs": 602,
+  "crates/fcg-core/src/bm25.rs": 792,
+  "crates/fcg-core/src/extract/polyglot/langs.rs": 1291,
+  "crates/fcg-core/src/extract/polyglot/routes.rs": 686,
+  "crates/fcg-core/src/extract/rust.rs": 775,
+  "crates/fcg-core/src/extract/ts_js/calls.rs": 819,
+  "crates/fcg-core/src/extract/ts_js/frameworks.rs": 1116,
+  "crates/fcg-core/src/extract/ts_js/mod.rs": 688,
+  "crates/fcg-core/src/graph/mod.rs": 821,
+  "crates/fcg-core/src/refs.rs": 731,
+  "crates/fcg-core/src/resolve/mod.rs": 675,
+  "crates/fcg-core/src/walker.rs": 615,
+  "crates/fcg-core/src/workspace.rs": 823,
+  "crates/fcg-lsp/src/registry.rs": 625,
+  "crates/fcg-mcp/src/tests.rs": 695
+}

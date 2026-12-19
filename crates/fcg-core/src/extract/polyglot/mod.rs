@@ -1,0 +1,309 @@
+mod langs;
+mod routes;
+
+use std::collections::HashMap;
+
+use tree_sitter::{Language, Node, Parser};
+
+use crate::ir::{
+    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawSymbol, RawTypeRef, SymbolKind,
+    SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
+};
+
+pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
+    let mut parsed = ParsedFile::empty(lang, bytes);
+    let Some(ts_lang) = ts_language(lang) else {
+        return parsed;
+    };
+
+    let mut parser = Parser::new();
+    if parser.set_language(&ts_lang).is_err() {
+        let mut fallback = crate::extract::generic::extract_generic_code(bytes);
+        fallback.lang = lang;
+        return fallback;
+    }
+    let Some(tree) = parser.parse(bytes, None) else {
+        return parsed;
+    };
+    if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), lang, bytes) {
+        return flat;
+    }
+
+    let mut ctx = PolyCtx {
+        lang,
+        src: bytes,
+        parsed: &mut parsed,
+        class_route_prefix: None,
+        var_types: HashMap::new(),
+        class_field_types: HashMap::new(),
+        go_grpc_servers: HashMap::new(),
+    };
+    ctx.walk(tree.root_node(), None, None, 0);
+    parsed
+}
+
+pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
+    Some(match lang {
+        Lang::Python => tree_sitter_python::LANGUAGE.into(),
+        Lang::Go => tree_sitter_go::LANGUAGE.into(),
+        Lang::Java => tree_sitter_java::LANGUAGE.into(),
+        Lang::C => tree_sitter_c::LANGUAGE.into(),
+        Lang::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+        Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        Lang::Ruby => tree_sitter_ruby::LANGUAGE.into(),
+        Lang::Php => tree_sitter_php::LANGUAGE_PHP.into(),
+        Lang::Bash => tree_sitter_bash::LANGUAGE.into(),
+        Lang::Kotlin => tree_sitter_kotlin_ng::LANGUAGE.into(),
+        Lang::Swift => tree_sitter_swift::LANGUAGE.into(),
+        Lang::Zig => tree_sitter_zig::LANGUAGE.into(),
+        Lang::Html => tree_sitter_html::LANGUAGE.into(),
+        Lang::Css => tree_sitter_css::LANGUAGE.into(),
+        _ => return None,
+    })
+}
+
+pub(super) struct PolyCtx<'a> {
+    pub(super) lang: Lang,
+    pub(super) src: &'a [u8],
+    pub(super) parsed: &'a mut ParsedFile,
+    pub(super) class_route_prefix: Option<String>,
+    pub(super) var_types: HashMap<String, String>,
+    pub(super) class_field_types: HashMap<String, String>,
+    pub(super) go_grpc_servers: HashMap<String, String>,
+}
+
+impl<'a> PolyCtx<'a> {
+    pub(super) fn text(&self, node: Node<'_>) -> &'a str {
+        super::node_text(self.src, node)
+    }
+
+    pub(super) fn line_start(node: Node<'_>) -> u32 {
+        super::node_line_start(node)
+    }
+
+    pub(super) fn line_end(node: Node<'_>) -> u32 {
+        super::node_line_end(node)
+    }
+
+    pub(super) fn sig_head(&self, node: Node<'_>) -> String {
+        let raw = self.text(node);
+        let cut = match self.lang {
+            Lang::Python => raw.split(':').next().unwrap_or(raw),
+            Lang::Ruby => raw.lines().next().unwrap_or(raw),
+            _ => raw.split('{').next().unwrap_or(raw),
+        };
+        compact_signature(cut, 150)
+    }
+
+    pub(super) fn push_symbol(
+        &mut self,
+        name: String,
+        parent: Option<String>,
+        kind: SymbolKind,
+        node: Node<'_>,
+        flags: u8,
+    ) -> u32 {
+        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
+        let signature = self.sig_head(node);
+        self.parsed.symbols.push(RawSymbol {
+            name,
+            parent,
+            kind,
+            line_start: Self::line_start(node),
+            line_end: Self::line_end(node),
+            signature,
+            flags,
+        });
+        idx
+    }
+
+    pub(super) fn walk(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        match self.lang {
+            Lang::Python => self.walk_python(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Go => self.walk_go(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Java | Lang::CSharp => {
+                self.walk_java_csharp(node, enclosing_sym, parent_name, inherited_flags);
+            }
+            Lang::C | Lang::Cpp => {
+                self.walk_c_cpp(node, enclosing_sym, parent_name, inherited_flags)
+            }
+            Lang::Ruby => self.walk_ruby(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Php => self.walk_php(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Bash => self.walk_bash(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Kotlin => self.walk_kotlin(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Swift => self.walk_swift(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Zig => self.walk_zig(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Html => self.walk_html(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Css => self.walk_css(node, enclosing_sym, parent_name, inherited_flags),
+            _ => {}
+        }
+    }
+
+    pub(super) fn walk_children(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.walk(child, enclosing_sym, parent_name, inherited_flags);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Python
+    // ------------------------------------------------------------------
+
+    pub(super) fn field_name_trimmed(&self, node: Node<'_>) -> Option<String> {
+        node.child_by_field_name("name")
+            .map(|n| self.text(n).trim().to_owned())
+            .filter(|n| !n.is_empty())
+    }
+
+    pub(super) fn walk_named_fn(
+        &mut self,
+        node: Node<'_>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+        include_fileprivate: bool,
+    ) -> bool {
+        let Some(name) = self.field_name_trimmed(node) else {
+            return false;
+        };
+        let head = self.sig_head(node);
+        let is_test = head.contains("@Test") || name.starts_with("test");
+        let flags = inherited_flags
+            | visibility_export_flag(&head, include_fileprivate)
+            | if is_test { SYM_FLAG_IS_TEST } else { 0 };
+        self.push_fn_and_walk(name, parent_name, node, flags);
+        true
+    }
+
+    pub(super) fn push_fn_and_walk(
+        &mut self,
+        name: String,
+        parent_name: Option<&str>,
+        node: Node<'_>,
+        flags: u8,
+    ) {
+        let kind = if parent_name.is_some() {
+            SymbolKind::Method
+        } else {
+            SymbolKind::Function
+        };
+        let idx = self.push_symbol(name, parent_name.map(str::to_owned), kind, node, flags);
+        self.walk_children(node, Some(idx), parent_name, flags);
+    }
+
+    pub(super) fn push_import(
+        &mut self,
+        specifier: String,
+        names: Vec<(String, String)>,
+        namespace: Option<String>,
+        node: Node<'_>,
+    ) {
+        self.parsed.imports.push(RawImport {
+            specifier,
+            names,
+            namespace,
+            line: Self::line_start(node),
+            is_type_only: false,
+        });
+    }
+
+    pub(super) fn record_first_child_call(&mut self, node: Node<'_>, enclosing_sym: Option<u32>) {
+        if let Some(callee) = node.named_child(0) {
+            self.record_generic_call(callee, enclosing_sym, Self::line_start(node));
+        }
+    }
+
+    pub(super) fn push_supertype(
+        &mut self,
+        sym_idx: u32,
+        raw: &str,
+        is_implements: bool,
+        node: Node<'_>,
+    ) {
+        let base = raw.split('(').next().unwrap_or(raw);
+        let target = simple_java_or_go_type(base);
+        if !target.is_empty() {
+            self.parsed.type_refs.push(RawTypeRef {
+                source_sym_idx: Some(sym_idx),
+                target_name: target,
+                is_implements,
+                line: Self::line_start(node),
+            });
+        }
+    }
+
+    pub(super) fn record_generic_call(
+        &mut self,
+        func: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        let raw = self.text(func);
+        if raw.is_empty() {
+            return;
+        }
+        let (receiver, callee) = if let Some((r, c)) = raw.rsplit_once('.') {
+            (Some(r.trim().to_owned()), c.trim().to_owned())
+        } else if let Some((r, c)) = raw.rsplit_once("::") {
+            (Some(r.trim().to_owned()), c.trim().to_owned())
+        } else if let Some((r, c)) = raw.rsplit_once("->") {
+            (Some(r.trim().to_owned()), c.trim().to_owned())
+        } else {
+            (None, raw.trim().to_owned())
+        };
+        if !callee.is_empty() {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver,
+                callee,
+                line,
+            });
+        }
+    }
+}
+
+pub(super) fn first_identifier_text(node: Node<'_>, src: &[u8]) -> Option<String> {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "identifier" {
+            if let Ok(txt) = child.utf8_text(src) {
+                return Some(txt.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn simple_java_or_go_type(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('*').trim();
+    let base = trimmed.split('<').next().unwrap_or(trimmed).trim();
+    let leaf = base.rsplit('.').next().unwrap_or(base).trim();
+    if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        leaf.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+pub(super) fn visibility_export_flag(head: &str, include_fileprivate: bool) -> u8 {
+    let is_priv = head
+        .split_whitespace()
+        .any(|tok| tok == "private" || (include_fileprivate && tok == "fileprivate"));
+    if is_priv {
+        0
+    } else {
+        SYM_FLAG_EXPORTED
+    }
+}
