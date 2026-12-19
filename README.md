@@ -7,7 +7,7 @@
 <p><strong>Zero-copy <code>mmap</code> code graph, 23 AST languages, 36-language LSP bridge, and atomic symbolic edits for AI coding agents.</strong></p>
 
 <p>
-  <a href="docs/index.html"><strong>&#127760; Website</strong></a> &nbsp;&middot;&nbsp;
+  <a href="https://techdev009.github.io/fast-code-graph"><strong>&#127760; Website</strong></a> &nbsp;&middot;&nbsp;
   <a href="https://github.com/TechDev009/fast-code-graph/releases">Releases</a> &nbsp;&middot;&nbsp;
   <a href="https://github.com/TechDev009/fast-code-graph/actions/workflows/ci.yml">CI</a> &nbsp;&middot;&nbsp;
   <a href="Cargo.toml">Rust 1.91+</a> &nbsp;&middot;&nbsp;
@@ -317,4 +317,4 @@ fcg uninstall [TARGETS...] [--all]                 # Cleanly remove MCP config &
 
 </details>
 
-[Website](docs/index.html) &middot; [Benchmarks](bench/COMPREHENSIVE.md) &middot; [Changelog](CHANGELOG.md) &middot; [MIT License](LICENSE)
+[Website](https://techdev009.github.io/fast-code-graph) &middot; [Benchmarks](bench/COMPREHENSIVE.md) &middot; [Changelog](CHANGELOG.md) &middot; [MIT License](LICENSE)
