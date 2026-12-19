@@ -294,13 +294,49 @@ pub(crate) fn run_cycles(
     Ok(())
 }
 
+fn parse_planned_edges(raw: &[String]) -> Result<Vec<(String, String)>, FcgError> {
+    let mut edges = Vec::with_capacity(raw.len());
+    for item in raw {
+        let Some((from, to)) = item.split_once(':') else {
+            return Err(FcgError::InvalidInput(format!(
+                "invalid --check-edge `{item}`: expected `from:to`"
+            )));
+        };
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return Err(FcgError::InvalidInput(format!(
+                "invalid --check-edge `{item}`: both `from` and `to` are required"
+            )));
+        }
+        edges.push((from.trim().to_owned(), to.trim().to_owned()));
+    }
+    Ok(edges)
+}
+
 pub(crate) fn run_boundaries(
     path: &Path,
     no_sync: bool,
+    check_edge: &[String],
+    check_cycles: bool,
     fail_on_violation: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
     let engine = Engine::open(path)?.with_no_sync(no_sync);
+    if !check_edge.is_empty() {
+        let planned = parse_planned_edges(check_edge)?;
+        let res = engine.check_planned_edges(&planned, check_cycles)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        } else {
+            print!("{}", fcg_core::health::format_edge_check_text(&res));
+        }
+        if fail_on_violation && (res.total_violations > 0 || res.total_cycles > 0) {
+            return Err(FcgError::InvalidInput(format!(
+                "planned edges failed: {} violation(s), {} cycle(s)",
+                res.total_violations, res.total_cycles
+            )));
+        }
+        return Ok(());
+    }
     let res = engine.boundaries()?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
@@ -332,6 +368,48 @@ pub(crate) fn run_review(
         print!("{}", fcg_core::review::format_review_markdown(&res));
     } else {
         print!("{}", fcg_core::review::format_review_text(&res));
+    }
+    Ok(())
+}
+
+pub(crate) fn run_plan(
+    path: &Path,
+    no_sync: bool,
+    target: &str,
+    hops: u8,
+    include_tests: bool,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let plan = engine.design_plan(target, hops, include_tests)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan).unwrap_or_default()
+        );
+    } else {
+        print!(
+            "{}",
+            fcg_core::design::format_design_plan(&plan, max_tokens)
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn run_api_diff(
+    path: &Path,
+    no_sync: bool,
+    git_ref: &str,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let res = engine.api_diff(git_ref)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!("{}", fcg_core::api_diff::format_api_diff(&res, max_tokens));
     }
     Ok(())
 }

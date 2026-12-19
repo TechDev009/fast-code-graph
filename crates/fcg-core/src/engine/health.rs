@@ -78,6 +78,40 @@ impl Engine {
         crate::health::check_boundaries(&graph, &self.config.boundaries, None)
     }
 
+    /// Pre-flight checks proposed `from -> to` file edges against `[[boundaries]]` rules
+    /// and optionally detects newly introduced circular import cycles.
+    pub fn check_planned_edges(
+        &self,
+        planned: &[(String, String)],
+        check_cycles: bool,
+    ) -> Result<crate::health::EdgeCheckResult, FcgError> {
+        let graph = self.load_graph()?;
+        crate::health::check_planned_edges(&graph, &self.config.boundaries, planned, check_cycles)
+    }
+
+    /// Builds a compact, token-budgeted pre-edit design brief (`fcg plan`).
+    pub fn design_plan(
+        &self,
+        target: &str,
+        hops: u8,
+        include_tests: bool,
+    ) -> Result<crate::design::DesignPlan, FcgError> {
+        let graph = self.load_graph()?;
+        crate::design::build_design_plan(
+            &graph,
+            &self.config.boundaries,
+            target,
+            hops,
+            include_tests,
+        )
+    }
+
+    /// Computes exported/public signature drift relative to `git_ref` (`fcg api-diff`).
+    pub fn api_diff(&self, git_ref: &str) -> Result<crate::api_diff::ApiDiffResult, FcgError> {
+        let graph = self.load_graph()?;
+        crate::api_diff::compute_api_diff(&self.paths.repo_root, &graph, git_ref)
+    }
+
     /// Builds a PR / diff risk briefing for a git ref or range (e.g. `HEAD`, `main..HEAD`).
     pub fn review(
         &self,

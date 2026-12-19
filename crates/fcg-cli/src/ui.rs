@@ -5,16 +5,34 @@ use std::process::Command;
 use fcg_core::graph::GraphExport;
 use fcg_core::{Engine, FcgError};
 
+// fcg-allow(unjustifiedAllow): mirrors clap subcommand flags directly.
+#[allow(clippy::too_many_arguments)]
 pub fn run_ui(
     repo: &Path,
     target: Option<&str>,
     hops: u8,
     max_nodes: usize,
     out_path: Option<&Path>,
+    mermaid: bool,
+    file_level: bool,
     open_browser: bool,
 ) -> Result<(), FcgError> {
     let engine = Engine::open(repo)?;
     let export = engine.export_graph(target, hops, max_nodes)?;
+    if mermaid {
+        let diagram = fcg_core::mermaid::format_mermaid(&export, file_level, max_nodes, 250);
+        if let Some(p) = out_path {
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(p, &diagram)?;
+        } else {
+            print!("{diagram}");
+        }
+        return Ok(());
+    }
     let html = render_html(&engine.paths().repo_root, target, &export)?;
 
     let dest: PathBuf = match out_path {

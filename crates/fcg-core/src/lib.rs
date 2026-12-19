@@ -1,8 +1,10 @@
+pub mod api_diff;
 pub mod bm25;
 pub mod budget;
 pub mod cas;
 pub mod config;
 pub mod conflicts;
+pub mod design;
 pub mod diff_slice;
 pub mod edit;
 pub mod extract;
@@ -11,6 +13,7 @@ pub mod graph;
 pub mod health;
 pub mod ids;
 pub mod ir;
+pub mod mermaid;
 pub mod overlap;
 pub mod refs;
 pub mod resolve;
