@@ -220,29 +220,15 @@ mod tests {
     fn read_confined_text_rejects_unindexed_and_traversal() {
         let dir = tempdir().expect("tempdir");
         let root = fs::canonicalize(dir.path()).expect("canonicalize");
-        fs::write(
-            root.join("ok.rs"),
-            "fn main() {}
-",
-        )
-        .expect("write");
-        fs::write(
-            root.join(".env"),
-            "SECRET=1
-",
-        )
-        .expect("write");
+        fs::write(root.join("ok.rs"), "fn main() {}\n").expect("write");
+        fs::write(root.join(".env"), "SECRET=1\n").expect("write");
 
         let mut readable = HashSet::new();
         readable.insert("ok.rs".to_string());
 
         assert_eq!(
             read_confined_text(&readable, &root, "ok.rs", 1024),
-            Some(
-                "fn main() {}
-"
-                .to_string()
-            )
+            Some("fn main() {}\n".to_string())
         );
         assert_eq!(read_confined_text(&readable, &root, ".env", 1024), None);
         assert_eq!(read_confined_text(&readable, &root, "../ok.rs", 1024), None);

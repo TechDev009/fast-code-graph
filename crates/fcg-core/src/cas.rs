@@ -309,7 +309,7 @@ pub(crate) fn load_checked_header<'a>(
     label: &str,
 ) -> Result<&'a [u8], FcgError> {
     let bytes: &[u8] = backing;
-    if bytes.len() < header_len || &bytes[..8] != magic {
+    if bytes.len() < header_len.max(8) || &bytes[..8] != magic {
         return Err(FcgError::CorruptIndex(format!("invalid {label} magic")));
     }
     Ok(bytes)

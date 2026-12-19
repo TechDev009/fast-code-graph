@@ -8,7 +8,7 @@ use crate::FcgError;
 
 pub(crate) fn is_sensitive_edit_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
-    for seg in lower.split('/') {
+    for seg in lower.split(['/', '\\']) {
         if matches!(seg, ".git" | ".jj" | ".ssh" | ".aws" | ".gnupg") {
             return true;
         }
