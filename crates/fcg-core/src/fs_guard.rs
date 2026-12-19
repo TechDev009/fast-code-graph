@@ -136,7 +136,7 @@ pub(crate) fn read_confined_text(
     let abs = repo_root.join(rel_path);
     let canon = fs::canonicalize(&abs).ok()?;
     let target = canon.strip_prefix(repo_root).ok()?;
-    if canon != abs && !readable.contains(&walker::normalize_rel_path(target)) {
+    if !readable.contains(&walker::normalize_rel_path(target)) {
         return None;
     }
     String::from_utf8(read_bounded_bytes(&canon, max_bytes)?).ok()
@@ -159,4 +159,92 @@ pub(crate) fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn is_safe_rel_path_blocks_traversal_and_abs_paths() {
+        assert!(is_safe_rel_path("src/lib.rs"));
+        assert!(is_safe_rel_path("a/b/c.ts"));
+        assert!(!is_safe_rel_path(""));
+        assert!(!is_safe_rel_path("/etc/passwd"));
+        assert!(!is_safe_rel_path("../secret.env"));
+        assert!(!is_safe_rel_path("src/../../etc/passwd"));
+        assert!(!is_safe_rel_path("src/foo\0bar.rs"));
+    }
+
+    #[test]
+    fn scan_budget_enforces_byte_and_hit_caps() {
+        let budget = ScanBudget::new(100, 2, false);
+        assert!(!budget.exhausted());
+        assert!(!budget.was_capped());
+        assert!(budget.claim_hit());
+        assert!(budget.claim_hit());
+        assert!(!budget.claim_hit());
+        assert!(budget.was_capped());
+
+        let byte_budget = ScanBudget::new(10, 5, false);
+        byte_budget.record_bytes(12);
+        assert!(byte_budget.exhausted());
+        assert!(byte_budget.was_capped());
+    }
+
+    #[test]
+    fn read_bounded_bytes_enforces_cap_and_rejects_dirs() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("sample.txt");
+        fs::write(&file_path, b"hello world").expect("write");
+
+        assert_eq!(
+            read_bounded_bytes(&file_path, 64),
+            Some(b"hello world".to_vec())
+        );
+        assert_eq!(read_bounded_bytes(&file_path, 5), None);
+        assert_eq!(read_bounded_bytes(dir.path(), 64), None);
+    }
+
+    #[test]
+    fn contains_ascii_ignore_case_matches_mixed_case() {
+        assert!(contains_ascii_ignore_case(b"Hello World", b"world"));
+        assert!(contains_ascii_ignore_case(b"FCG_ENGINE", b"fcg_engine"));
+        assert!(!contains_ascii_ignore_case(b"short", b"longer_needle"));
+        assert!(contains_ascii_ignore_case(b"abc", b""));
+    }
+
+    #[test]
+    fn read_confined_text_rejects_unindexed_and_traversal() {
+        let dir = tempdir().expect("tempdir");
+        let root = fs::canonicalize(dir.path()).expect("canonicalize");
+        fs::write(
+            root.join("ok.rs"),
+            "fn main() {}
+",
+        )
+        .expect("write");
+        fs::write(
+            root.join(".env"),
+            "SECRET=1
+",
+        )
+        .expect("write");
+
+        let mut readable = HashSet::new();
+        readable.insert("ok.rs".to_string());
+
+        assert_eq!(
+            read_confined_text(&readable, &root, "ok.rs", 1024),
+            Some(
+                "fn main() {}
+"
+                .to_string()
+            )
+        );
+        assert_eq!(read_confined_text(&readable, &root, ".env", 1024), None);
+        assert_eq!(read_confined_text(&readable, &root, "../ok.rs", 1024), None);
+    }
 }

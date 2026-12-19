@@ -1,7 +1,10 @@
 mod calls;
-mod frameworks;
+mod jsx_routes;
+mod nestjs_di;
+mod nextjs;
+mod rpc;
 
-pub use frameworks::{attach_nextjs_app_route, attach_nextjs_middleware_routes};
+pub use nextjs::{attach_nextjs_app_route, attach_nextjs_middleware_routes};
 
 use std::collections::HashMap;
 

@@ -85,3 +85,30 @@ pub(crate) fn git_changed_files(
         .filter(|p| !p.is_empty())
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_safe_git_ref_accepts_normal_refs_and_ranges() {
+        assert!(is_safe_git_ref("HEAD"));
+        assert!(is_safe_git_ref("main"));
+        assert!(is_safe_git_ref("origin/main"));
+        assert!(is_safe_git_ref("HEAD~3..HEAD"));
+        assert!(is_safe_git_ref("v0.6.0...main"));
+        assert!(is_safe_git_ref("feat/safe-batch_edits"));
+    }
+
+    #[test]
+    fn is_safe_git_ref_blocks_flag_and_shell_injection() {
+        assert!(!is_safe_git_ref(""));
+        assert!(!is_safe_git_ref("--exec=whoami"));
+        assert!(!is_safe_git_ref("-c"));
+        assert!(!is_safe_git_ref("main..--output=/tmp/x"));
+        assert!(!is_safe_git_ref("main;rm -rf /"));
+        assert!(!is_safe_git_ref("main HEAD"));
+        assert!(!is_safe_git_ref("HEAD@{0}"));
+        assert!(!is_safe_git_ref("a/b/../c"));
+    }
+}

@@ -218,3 +218,36 @@ impl TrigramIndex {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn trigram_index_roundtrips_and_intersects_candidates() {
+        let f0 = extract_trigrams(b"fn compute_checksum() {}");
+        let f1 = extract_trigrams(b"fn verify_signature() {}");
+        let idx = TrigramIndex::build(&[
+            (FileId::from_index(0), f0.as_slice()),
+            (FileId::from_index(1), f1.as_slice()),
+        ]);
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("trigram.idx");
+        idx.save_atomic(&path).expect("save");
+
+        let loaded = TrigramIndex::load(&path).expect("load");
+        assert_eq!(loaded.total_files(), 2);
+        let hits = loaded.query_candidates("checksum");
+        assert_eq!(hits, Some(vec![FileId::from_index(0)]));
+        assert_eq!(loaded.query_candidates("nonexistent_token"), Some(vec![]));
+    }
+
+    #[test]
+    fn trigram_index_rejects_corrupt_magic() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("bad.idx");
+        std::fs::write(&path, b"BADMAGIC12345678").expect("write");
+        assert!(TrigramIndex::load(&path).is_err());
+    }
+}

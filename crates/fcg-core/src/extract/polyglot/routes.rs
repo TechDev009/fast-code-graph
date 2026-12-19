@@ -1,8 +1,8 @@
 use tree_sitter::Node;
 
-use crate::ir::{compact_signature, RawCall, RawSymbol, SymbolKind, SYM_FLAG_EXPORTED};
+use crate::ir::RawCall;
 
-use super::super::shared::unquote;
+use super::super::shared::{push_route_handler, push_route_symbol, unquote};
 use super::{simple_java_or_go_type, PolyCtx};
 
 impl<'a> PolyCtx<'a> {
@@ -28,24 +28,18 @@ impl<'a> PolyCtx<'a> {
         let Some(handler) = fn_name else {
             return;
         };
+        let end = Self::line_end(decorated_node);
         for (method, route_path, line) in decorators {
-            let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-            let signature = compact_signature(&format!("{method} {route_path} -> {handler}"), 150);
-            self.parsed.symbols.push(RawSymbol {
-                name: route_path,
-                parent: None,
-                kind: SymbolKind::Route,
-                line_start: line,
-                line_end: Self::line_end(decorated_node),
-                signature,
-                flags: SYM_FLAG_EXPORTED,
-            });
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: Some(idx),
-                receiver: None,
-                callee: handler.clone(),
+            let sig = format!("{method} {route_path} -> {handler}");
+            push_route_handler(
+                self.parsed,
+                route_path,
+                &sig,
                 line,
-            });
+                end,
+                None,
+                handler.clone(),
+            );
         }
     }
 
@@ -134,23 +128,16 @@ impl<'a> PolyCtx<'a> {
         }
 
         let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = compact_signature(&format!("ROUTE {route_path} -> {callee}"), 150);
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path,
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        self.parsed.calls.push(RawCall {
-            caller_sym_idx: Some(idx),
+        let sig = format!("ROUTE {route_path} -> {callee}");
+        push_route_handler(
+            self.parsed,
+            route_path,
+            &sig,
+            line,
+            Self::line_end(call_node),
             receiver,
             callee,
-            line,
-        });
+        );
     }
 
     pub(super) fn maybe_record_go_route(&mut self, call_node: Node<'_>) {
@@ -226,24 +213,18 @@ impl<'a> PolyCtx<'a> {
         };
 
         let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = compact_signature(
-            &format!(
-                "{} {} -> {last_callee}",
-                method.to_ascii_uppercase(),
-                route_path
-            ),
-            150,
+        let sig = format!(
+            "{} {} -> {last_callee}",
+            method.to_ascii_uppercase(),
+            route_path
         );
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path.to_owned(),
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
+        let idx = push_route_symbol(
+            self.parsed,
+            route_path.to_owned(),
+            &sig,
+            line,
+            Self::line_end(call_node),
+        );
         for (receiver, callee) in handlers {
             self.parsed.calls.push(RawCall {
                 caller_sym_idx: Some(idx),
@@ -286,30 +267,20 @@ impl<'a> PolyCtx<'a> {
         };
 
         let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-        let signature = compact_signature(
-            &format!(
-                "{} {} -> {ctrl}#{action}",
-                method.to_ascii_uppercase(),
-                route_path
-            ),
-            150,
+        let sig = format!(
+            "{} {} -> {ctrl}#{action}",
+            method.to_ascii_uppercase(),
+            route_path
         );
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path.to_owned(),
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        self.parsed.calls.push(RawCall {
-            caller_sym_idx: Some(idx),
-            receiver: (!ctrl.is_empty()).then(|| ctrl.to_owned()),
-            callee: action.to_owned(),
+        push_route_handler(
+            self.parsed,
+            route_path.to_owned(),
+            &sig,
             line,
-        });
+            Self::line_end(call_node),
+            (!ctrl.is_empty()).then(|| ctrl.to_owned()),
+            action.to_owned(),
+        );
     }
 
     pub(super) fn extract_spring_class_prefix(&self, class_node: Node<'_>) -> Option<String> {
@@ -362,24 +333,18 @@ impl<'a> PolyCtx<'a> {
                 }
             }
         }
+        let end = Self::line_end(method_node);
         for (method, route_path, line) in routes {
-            let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
-            let signature = compact_signature(&format!("{method} {route_path} -> {handler}"), 150);
-            self.parsed.symbols.push(RawSymbol {
-                name: route_path,
-                parent: None,
-                kind: SymbolKind::Route,
-                line_start: line,
-                line_end: Self::line_end(method_node),
-                signature,
-                flags: SYM_FLAG_EXPORTED,
-            });
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: Some(idx),
-                receiver: None,
-                callee: handler.to_owned(),
+            let sig = format!("{method} {route_path} -> {handler}");
+            push_route_handler(
+                self.parsed,
+                route_path,
+                &sig,
                 line,
-            });
+                end,
+                None,
+                handler.to_owned(),
+            );
         }
     }
 
@@ -389,27 +354,20 @@ impl<'a> PolyCtx<'a> {
             return;
         };
         let line = Self::line_start(call_node);
-        let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
         let sig_target = match &receiver {
             Some(r) => format!("{r}@{callee}"),
             None => callee.clone(),
         };
-        let signature = compact_signature(&format!("{method} {route_path} -> {sig_target}"), 150);
-        self.parsed.symbols.push(RawSymbol {
-            name: route_path,
-            parent: None,
-            kind: SymbolKind::Route,
-            line_start: line,
-            line_end: Self::line_end(call_node),
-            signature,
-            flags: SYM_FLAG_EXPORTED,
-        });
-        self.parsed.calls.push(RawCall {
-            caller_sym_idx: Some(idx),
+        let sig = format!("{method} {route_path} -> {sig_target}");
+        push_route_handler(
+            self.parsed,
+            route_path,
+            &sig,
+            line,
+            Self::line_end(call_node),
             receiver,
             callee,
-            line,
-        });
+        );
     }
 
     pub(super) fn record_go_param_types(&mut self, fn_node: Node<'_>) {

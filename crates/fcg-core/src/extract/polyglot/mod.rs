@@ -1,5 +1,8 @@
-mod langs;
+mod jvm_mobile;
 mod routes;
+mod scripting;
+mod systems;
+mod web_shell;
 
 use std::collections::HashMap;
 

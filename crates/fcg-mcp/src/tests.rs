@@ -693,3 +693,36 @@ fn outline_defaults_to_compact_and_saves_tokens() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tool_schema_gates_edit_tool_on_allow_edits_flag() {
+    let dir = make_temp_repo("schema_gate");
+    let engine = Engine::open(&dir).expect("open");
+
+    let ro = crate::schema::tool_definitions(&engine, McpServeOptions::default());
+    let ro_tools = ro.as_array().expect("tools array");
+    let ro_names: Vec<&str> = ro_tools
+        .iter()
+        .filter_map(|v| v.get("name").and_then(|n| n.as_str()))
+        .collect();
+    assert!(!ro_names.contains(&"fcg_edit_symbol"));
+    assert!(ro_names.contains(&"fcg_explore"));
+
+    let rw_opts = McpServeOptions {
+        allow_edits: true,
+        ..McpServeOptions::default()
+    };
+    let rw = crate::schema::tool_definitions(&engine, rw_opts);
+    let rw_tools = rw.as_array().expect("tools array");
+    let rw_names: Vec<&str> = rw_tools
+        .iter()
+        .filter_map(|v| v.get("name").and_then(|n| n.as_str()))
+        .collect();
+    assert!(rw_names.contains(&"fcg_edit_symbol"));
+
+    for tool in rw_tools {
+        let schema = tool.get("inputSchema").expect("inputSchema");
+        assert_eq!(schema.get("type").and_then(|t| t.as_str()), Some("object"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

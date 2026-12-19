@@ -354,3 +354,59 @@ pub(crate) fn clean_schema_ident(raw: &str) -> Option<String> {
         .collect();
     (!ident.is_empty()).then_some(ident)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_extractor_parses_tables_and_foreign_keys() {
+        let sql = b"-- schema\nCREATE TABLE IF NOT EXISTS users (id INT PRIMARY KEY);\nCREATE TABLE orders (id INT, user_id INT REFERENCES users(id));\n";
+        let parsed = extract_sql(sql);
+        let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"users"));
+        assert!(names.contains(&"orders"));
+        assert!(parsed.calls.iter().any(|c| c.callee == "users"));
+    }
+
+    #[test]
+    fn prisma_extractor_parses_models_enums_and_relations() {
+        let prisma = b"enum Role {\n  ADMIN\n  USER\n}\nmodel User {\n  id Int @id\n}\nmodel Post {\n  id Int @id\n  author User\n}\n";
+        let parsed = extract_prisma(prisma);
+        let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Role"));
+        assert!(names.contains(&"User"));
+        assert!(names.contains(&"Post"));
+        assert!(parsed.type_refs.iter().any(|r| r.target_name == "User"));
+    }
+
+    #[test]
+    fn dockerfile_extractor_parses_multistage_builds() {
+        let df = b"FROM rust:1.80 AS builder\nRUN cargo build\nFROM debian:bookworm-slim AS runtime\nCOPY --from=builder /app/fcg /usr/local/bin/fcg\n";
+        let parsed = extract_dockerfile(df);
+        let names: Vec<&str> = parsed.symbols.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"builder"));
+        assert!(names.contains(&"runtime"));
+        assert!(parsed.calls.iter().any(|c| c.callee == "builder"));
+    }
+
+    #[test]
+    fn proto_graphql_and_terraform_extractors_extract_core_symbols() {
+        let proto = b"syntax = \"proto3\";\nmessage Req { string id = 1; }\nmessage Res { string ok = 1; }\nservice Api { rpc Get (Req) returns (Res); }\n";
+        let p = extract_proto(proto);
+        assert!(p.symbols.iter().any(|s| s.name == "Api"));
+        assert!(p.symbols.iter().any(|s| s.name == "Req"));
+
+        let gql = b"type User {\n  id: ID!\n}\ntype Query {\n  user(id: ID!): User\n}\n";
+        let g = extract_graphql(gql);
+        assert!(g.symbols.iter().any(|s| s.name == "User"));
+        assert!(g.symbols.iter().any(|s| s.kind == SymbolKind::Route));
+
+        let tf =
+            b"variable \"env\" {}\nresource \"aws_s3_bucket\" \"logs\" {\n  bucket = var.env\n}\n";
+        let t = extract_terraform(tf);
+        assert!(t.symbols.iter().any(|s| s.name == "var.env"));
+        assert!(t.symbols.iter().any(|s| s.name == "aws_s3_bucket.logs"));
+        assert!(t.calls.iter().any(|c| c.callee == "var.env"));
+    }
+}

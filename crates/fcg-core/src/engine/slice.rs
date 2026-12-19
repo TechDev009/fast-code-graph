@@ -228,3 +228,31 @@ pub fn dedent_and_collapse_slice(content: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::dedent_and_collapse_slice;
+
+    #[test]
+    fn dedent_strips_common_indent_and_collapses_blank_runs() {
+        let input = "  10|         fn foo() {
+  11|             bar();
+  12| 
+  13| 
+  14|             baz();
+  15|         }";
+        let out = dedent_and_collapse_slice(input);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "  10| fn foo() {");
+        assert_eq!(lines[1], "  11|     bar();");
+        // Consecutive blank lines collapsed to a single blank line
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[3], "  14|     baz();");
+        assert_eq!(lines[4], "  15| }");
+    }
+
+    #[test]
+    fn dedent_handles_empty_string() {
+        assert_eq!(dedent_and_collapse_slice(""), "");
+    }
+}

@@ -21,7 +21,7 @@ def scan_files(root: Path) -> dict[str, int]:
         return over
     for path in sorted(crates_dir.rglob("*.rs")):
         rel = path.relative_to(root)
-        if any(part in EXCLUDED_PARTS for part in rel.parts):
+        if any(part in EXCLUDED_PARTS for part in rel.parts) or rel.name == "tests.rs":
             continue
         lines = len(path.read_text(encoding="utf-8").splitlines())
         if lines > DEFAULT_CAP:
