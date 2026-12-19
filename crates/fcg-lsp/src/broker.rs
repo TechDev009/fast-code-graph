@@ -309,7 +309,20 @@ impl LspBroker {
         severity_filter: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LspDiagnostic>, LspError> {
-        let q = self.prepare_file_query(root, file, true)?;
+        self.diagnostics_with_text(root, file, severity_filter, limit, None)
+    }
+
+    /// Returns diagnostics for `file`, optionally syncing an in-memory buffer snapshot first
+    /// so errors update while typing without writing to disk.
+    pub fn diagnostics_with_text(
+        &self,
+        root: &Path,
+        file: &Path,
+        severity_filter: Option<&str>,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspDiagnostic>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, true, text_override)?;
         let items: Vec<Value> = if q.client.supports_pull_diagnostics() {
             let params = json!({ "textDocument": { "uri": q.uri } });
             let raw = self.run_guarded(&q.key, || {
@@ -418,6 +431,16 @@ impl LspBroker {
         file: &Path,
         heavy: bool,
     ) -> Result<PreparedQuery, LspError> {
+        self.prepare_file_query_with_text(root, file, heavy, None)
+    }
+
+    fn prepare_file_query_with_text(
+        &self,
+        root: &Path,
+        file: &Path,
+        heavy: bool,
+        text_override: Option<&str>,
+    ) -> Result<PreparedQuery, LspError> {
         let (canonical_root, canonical_file, rel, lang) = resolve_query_target(root, file)?;
         let (client, key, req_timeout) =
             self.acquire_client(&canonical_root, &canonical_file, lang)?;
@@ -430,8 +453,11 @@ impl LspBroker {
             };
             (t, inner.config.readiness_timeout)
         };
-        let uri = client
-            .ensure_document_synced(&canonical_file, lang.lsp_language_id(&canonical_file))?;
+        let uri = client.ensure_document_synced_with_content(
+            &canonical_file,
+            lang.lsp_language_id(&canonical_file),
+            text_override,
+        )?;
         if !client.wait_until_ready(readiness_timeout) {
             return Err(LspError::ServerStillLoading {
                 server: client.server_name().to_owned(),

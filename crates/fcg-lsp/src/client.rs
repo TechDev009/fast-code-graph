@@ -446,17 +446,42 @@ impl LspClient {
         canonical_path: &Path,
         language_id: &str,
     ) -> Result<String, LspError> {
+        self.ensure_document_synced_with_content(canonical_path, language_id, None)
+    }
+
+    /// Ensures `canonical_path` is opened and up-to-date on the language server, preferring
+    /// an optional in-memory `text_override` buffer (never written to disk) when provided.
+    pub fn ensure_document_synced_with_content(
+        &self,
+        canonical_path: &Path,
+        language_id: &str,
+        text_override: Option<&str>,
+    ) -> Result<String, LspError> {
         let uri = path_to_file_uri(canonical_path)?;
-        let file = std::fs::File::open(canonical_path)?;
-        let mut buf = Vec::new();
-        file.take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut buf)?;
-        if buf.len() as u64 > MAX_DOCUMENT_BYTES {
-            return Err(LspError::FrameTooLarge {
-                limit: MAX_DOCUMENT_BYTES as usize,
-            });
-        }
-        let text = String::from_utf8(buf)
-            .map_err(|_| LspError::InvalidPath("file is not valid UTF-8".into()))?;
+        let owned_text;
+        let text: &str = match text_override {
+            Some(buf) => {
+                if buf.len() as u64 > MAX_DOCUMENT_BYTES {
+                    return Err(LspError::FrameTooLarge {
+                        limit: MAX_DOCUMENT_BYTES as usize,
+                    });
+                }
+                buf
+            }
+            None => {
+                let file = std::fs::File::open(canonical_path)?;
+                let mut buf = Vec::new();
+                file.take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut buf)?;
+                if buf.len() as u64 > MAX_DOCUMENT_BYTES {
+                    return Err(LspError::FrameTooLarge {
+                        limit: MAX_DOCUMENT_BYTES as usize,
+                    });
+                }
+                owned_text = String::from_utf8(buf)
+                    .map_err(|_| LspError::InvalidPath("file is not valid UTF-8".into()))?;
+                &owned_text
+            }
+        };
         let hash = *blake3::hash(text.as_bytes()).as_bytes();
 
         let action = {

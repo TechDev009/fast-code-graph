@@ -137,8 +137,15 @@ fn handle_rpc(
         "lsp/diagnostics" => {
             let file = req_str(params, "path")?;
             let severity = params.get("severity").and_then(Value::as_str);
+            let text_override = params.get("text").and_then(Value::as_str);
             let limit = opt_usize(params, "limit", 100).min(500);
-            let diags = broker.diagnostics(canonical_root, Path::new(file), severity, limit)?;
+            let diags = broker.diagnostics_with_text(
+                canonical_root,
+                Path::new(file),
+                severity,
+                limit,
+                text_override,
+            )?;
             Ok(serde_json::to_value(diags)?)
         }
         "lsp/symbols" => {
