@@ -258,14 +258,9 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             candidates: vec![
                 "basedpyright-langserver".into(),
                 "pyright-langserver".into(),
-                "pylsp".into(),
             ],
             args: vec!["--stdio".into()],
-            env_allowlist: vec![
-                "VIRTUAL_ENV".into(),
-                "CONDA_PREFIX".into(),
-                "PYTHONPATH".into(),
-            ],
+            env_allowlist: vec!["VIRTUAL_ENV".into(), "CONDA_PREFIX".into()],
             root_markers: vec![
                 "pyproject.toml".into(),
                 "pyrightconfig.json".into(),
@@ -308,11 +303,11 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
                 "M2_HOME".into(),
             ],
             root_markers: vec![
-                "pom.xml".into(),
-                "build.gradle".into(),
-                "build.gradle.kts".into(),
-                "settings.gradle".into(),
                 "settings.gradle.kts".into(),
+                "settings.gradle".into(),
+                "build.gradle.kts".into(),
+                "build.gradle".into(),
+                "pom.xml".into(),
             ],
             install_hint: "brew install jdtls".into(),
         },
@@ -351,7 +346,7 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
         LspLanguage::CSharp => ServerSpec {
             language: LspLanguage::CSharp,
             server_name: "csharp-ls".into(),
-            candidates: vec!["csharp-ls".into(), "omnisharp".into()],
+            candidates: vec!["csharp-ls".into()],
             args: Vec::new(),
             env_allowlist: vec!["DOTNET_ROOT".into(), "NUGET_PACKAGES".into()],
             root_markers: vec![
@@ -383,7 +378,7 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
         LspLanguage::Php => ServerSpec {
             language: LspLanguage::Php,
             server_name: "intelephense".into(),
-            candidates: vec!["intelephense".into(), "phpactor".into()],
+            candidates: vec!["intelephense".into()],
             args: vec!["--stdio".into()],
             env_allowlist: vec!["COMPOSER_HOME".into()],
             root_markers: vec!["composer.json".into()],
@@ -648,5 +643,33 @@ mod tests {
             ],
         );
         assert_eq!(found, root_canon);
+    }
+
+    #[test]
+    fn python_env_allowlist_excludes_pythonpath() {
+        let spec = builtin_spec(LspLanguage::Python);
+        assert!(
+            !spec
+                .env_allowlist
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case("PYTHONPATH")),
+            "PYTHONPATH must not be forwarded to LSP subprocesses"
+        );
+    }
+
+    #[test]
+    fn java_root_markers_prefer_gradle_settings_over_subproject_build() {
+        let spec = builtin_spec(LspLanguage::Java);
+        let settings_idx = spec
+            .root_markers
+            .iter()
+            .position(|m| m == "settings.gradle" || m == "settings.gradle.kts")
+            .expect("settings.gradle* marker");
+        let build_idx = spec
+            .root_markers
+            .iter()
+            .position(|m| m == "build.gradle" || m == "build.gradle.kts")
+            .expect("build.gradle* marker");
+        assert!(settings_idx < build_idx);
     }
 }

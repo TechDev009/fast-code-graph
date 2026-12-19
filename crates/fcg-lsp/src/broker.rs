@@ -251,10 +251,10 @@ impl LspBroker {
         })?;
         let mut locs = parse_locations(&q.canonical_root, &raw, limit);
         if locs.is_empty() {
-            if let Ok(type_raw) = q
-                .client
-                .request("textDocument/typeDefinition", params, q.timeout)
-            {
+            if let Ok(type_raw) = self.run_guarded(&q.key, || {
+                q.client
+                    .request("textDocument/typeDefinition", params, q.timeout)
+            }) {
                 locs = parse_locations(&q.canonical_root, &type_raw, limit);
             }
         }
