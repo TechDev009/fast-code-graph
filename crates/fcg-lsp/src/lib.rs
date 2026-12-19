@@ -17,6 +17,7 @@ pub use rename::{format_rename, LspFileRenamePlan, LspRenameResult};
 pub use serve::serve_stdio;
 pub use translate::{
     format_diagnostics, format_locations, format_status, format_symbols, CallDirection,
-    LspCallEdge, LspDiagnostic, LspHover, LspLocation, LspServerStatus, LspStatusReport, LspSymbol,
+    LspCallEdge, LspCompletionItem, LspDiagnostic, LspHover, LspLocation, LspServerStatus,
+    LspSignatureHelp, LspStatusReport, LspSymbol, LspTextEdit,
 };
 pub use user_config::{load_user_specs, load_user_specs_from_path, user_lsp_config_path};

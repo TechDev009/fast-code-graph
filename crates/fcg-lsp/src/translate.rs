@@ -698,6 +698,43 @@ pub fn parse_signature_help(value: &Value) -> Option<LspSignatureHelp> {
     })
 }
 
+/// Compact 1-indexed text edit returned by `textDocument/formatting`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspTextEdit {
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+    pub new_text: String,
+}
+
+/// Translates an LSP `TextEdit[] | null` response into 1-indexed `LspTextEdit` entries.
+pub fn parse_text_edits(value: &Value) -> Vec<LspTextEdit> {
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(range) = item.get("range") else {
+            continue;
+        };
+        let Some((line, col, end_line, end_col)) = parse_range_1indexed(range) else {
+            continue;
+        };
+        let Some(new_text) = item.get("newText").and_then(Value::as_str) else {
+            continue;
+        };
+        out.push(LspTextEdit {
+            line,
+            col,
+            end_line,
+            end_col,
+            new_text: new_text.to_owned(),
+        });
+    }
+    out
+}
+
 /// Formats locations as compact, token-efficient lines.
 pub fn format_locations(header: &str, locs: &[LspLocation]) -> String {
     if locs.is_empty() {

@@ -88,6 +88,7 @@ fn handle_rpc(
                     "lsp/diagnostics",
                     "lsp/completion",
                     "lsp/signature_help",
+                    "lsp/formatting",
                     "lsp/symbols",
                     "lsp/call_hierarchy",
                     "lsp/renamePreview"
@@ -174,6 +175,27 @@ fn handle_rpc(
             let help =
                 broker.signature_help(canonical_root, Path::new(file), line, col, text_override)?;
             Ok(serde_json::to_value(help)?)
+        }
+        "lsp/formatting" => {
+            let file = req_str(params, "path")?;
+            let tab_size = params
+                .get("tabSize")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(2);
+            let insert_spaces = params
+                .get("insertSpaces")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let text_override = params.get("text").and_then(Value::as_str);
+            let edits = broker.formatting(
+                canonical_root,
+                Path::new(file),
+                tab_size,
+                insert_spaces,
+                text_override,
+            )?;
+            Ok(serde_json::to_value(edits)?)
         }
         "lsp/symbols" => {
             let file = req_str(params, "path")?;

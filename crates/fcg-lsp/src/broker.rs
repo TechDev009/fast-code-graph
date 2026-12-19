@@ -14,9 +14,9 @@ use crate::rename::{plan_and_optionally_apply_workspace_edit, validate_new_name,
 use crate::security::{canonicalize_root, is_sensitive_rel_path, resolve_contained_file};
 use crate::translate::{
     parse_call_hierarchy, parse_completions, parse_diagnostics, parse_document_symbols,
-    parse_hover, parse_locations, parse_signature_help, CallDirection, LspCallEdge,
-    LspCompletionItem, LspDiagnostic, LspHover, LspLocation, LspServerStatus, LspSignatureHelp,
-    LspStatusReport, LspSymbol,
+    parse_hover, parse_locations, parse_signature_help, parse_text_edits, CallDirection,
+    LspCallEdge, LspCompletionItem, LspDiagnostic, LspHover, LspLocation, LspServerStatus,
+    LspSignatureHelp, LspStatusReport, LspSymbol, LspTextEdit,
 };
 
 /// Configuration knobs for `LspBroker`.
@@ -384,6 +384,30 @@ impl LspBroker {
                 .request("textDocument/signatureHelp", params, q.timeout)
         })?;
         Ok(parse_signature_help(&raw))
+    }
+
+    /// Resolves `textDocument/formatting` for `file` with optional in-memory buffer.
+    pub fn formatting(
+        &self,
+        root: &Path,
+        file: &Path,
+        tab_size: u32,
+        insert_spaces: bool,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspTextEdit>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let params = json!({
+            "textDocument": { "uri": q.uri },
+            "options": {
+                "tabSize": tab_size.clamp(1, 16),
+                "insertSpaces": insert_spaces
+            }
+        });
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/formatting", params, q.timeout)
+        })?;
+        Ok(parse_text_edits(&raw))
     }
 
     /// Returns document symbols (`textDocument/documentSymbol`) for `file`.

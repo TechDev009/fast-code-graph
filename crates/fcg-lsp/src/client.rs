@@ -111,6 +111,7 @@ pub struct LspClient {
     initial_progress_check_pending: AtomicBool,
     open_docs: Mutex<HashMap<PathBuf, OpenDocState>>,
     next_id: AtomicU64,
+    shutdown_started: AtomicBool,
     closed: Arc<AtomicBool>,
     server_version: Option<String>,
     supports_pull_diagnostics: bool,
@@ -177,6 +178,7 @@ impl LspClient {
             initial_progress_check_pending: AtomicBool::new(true),
             open_docs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            shutdown_started: AtomicBool::new(false),
             closed,
             server_version: None,
             supports_pull_diagnostics: false,
@@ -253,6 +255,7 @@ impl LspClient {
                             "activeParameterSupport": true
                         }
                     },
+                    "formatting": {},
                     "publishDiagnostics": {},
                     "diagnostic": {}
                 }
@@ -625,7 +628,11 @@ impl LspClient {
     }
 
     /// Performs a polite LSP `shutdown` + `exit` handshake, then terminates the process group.
+    /// Guarded so concurrent callers never race or double-terminate.
     pub fn shutdown(&self) {
+        if self.shutdown_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
         if !self.closed.load(Ordering::SeqCst) {
             let _ = self.request("shutdown", Value::Null, Duration::from_millis(1200));
             let _ = self.notify("exit", Value::Null);

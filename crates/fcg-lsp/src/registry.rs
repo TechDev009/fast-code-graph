@@ -351,8 +351,10 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             env_allowlist: vec!["DOTNET_ROOT".into(), "NUGET_PACKAGES".into()],
             root_markers: vec![
                 "global.json".into(),
+                "*.sln".into(),
                 "Directory.Build.props".into(),
                 "Directory.Packages.props".into(),
+                "*.csproj".into(),
             ],
             install_hint: "dotnet tool install --global csharp-ls".into(),
         },
@@ -558,10 +560,26 @@ pub fn build_safe_env(spec: &ServerSpec) -> Vec<(String, OsString)> {
     envs
 }
 
+fn dir_has_marker(dir: &Path, marker: &str) -> bool {
+    if let Some(suffix) = marker.strip_prefix('*') {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        return entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(suffix))
+        });
+    }
+    dir.join(marker).exists()
+}
+
 /// Walks upward from `file`'s parent to `canonical_root` (never above `canonical_root`)
 /// to locate the project root matching `markers`, checking higher-priority markers across
 /// the full ancestor chain before falling back to lower-priority markers (e.g. repo-root
-/// `tsconfig.json` wins over a sub-package `package.json`).
+/// `tsconfig.json` wins over a sub-package `package.json`). Supports leading `*` suffix
+/// patterns such as `*.sln` and `*.csproj`.
 pub fn detect_project_root(
     canonical_root: &Path,
     canonical_file: &Path,
@@ -573,7 +591,7 @@ pub fn detect_project_root(
             if !dir.starts_with(canonical_root) {
                 break;
             }
-            if dir.join(marker).exists() {
+            if dir_has_marker(dir, marker) {
                 return dir.to_path_buf();
             }
             if dir == canonical_root {
@@ -671,5 +689,22 @@ mod tests {
             .position(|m| m == "build.gradle" || m == "build.gradle.kts")
             .expect("build.gradle* marker");
         assert!(settings_idx < build_idx);
+    }
+
+    #[test]
+    fn detect_project_root_matches_csharp_sln_over_nested_csproj() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("App.sln"), "").unwrap();
+        let proj = root.path().join("src").join("Api");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("Api.csproj"), "<Project />").unwrap();
+        let file = proj.join("Program.cs");
+        std::fs::write(&file, "class Program {}\n").unwrap();
+
+        let root_canon = std::fs::canonicalize(root.path()).unwrap();
+        let file_canon = std::fs::canonicalize(&file).unwrap();
+        let spec = builtin_spec(LspLanguage::CSharp);
+        let found = detect_project_root(&root_canon, &file_canon, &spec.root_markers);
+        assert_eq!(found, root_canon);
     }
 }
