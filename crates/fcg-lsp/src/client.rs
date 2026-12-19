@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::ChildStdin;
@@ -56,12 +56,42 @@ impl DiagnosticsStore {
     }
 }
 
+/// Tracks active `$/progress` work-done tokens reported by the language server.
+#[derive(Default)]
+struct ProgressState {
+    active_tokens: HashSet<String>,
+}
+
+impl ProgressState {
+    fn handle(&mut self, params: &Value) {
+        let Some(token_val) = params.get("token") else {
+            return;
+        };
+        let token = match token_val {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => return,
+        };
+        match params.pointer("/value/kind").and_then(Value::as_str) {
+            Some("begin") => {
+                self.active_tokens.insert(token);
+            }
+            Some("end") => {
+                self.active_tokens.remove(&token);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Stateful JSON-RPC 2.0 client for a single supervised language server process.
 pub struct LspClient {
+    server_name: String,
     process: Mutex<LspProcess>,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<PendingMap>>,
     diagnostics: Arc<Mutex<DiagnosticsStore>>,
+    progress: Arc<Mutex<ProgressState>>,
     open_docs: Mutex<HashMap<PathBuf, OpenDocState>>,
     next_id: AtomicU64,
     closed: Arc<AtomicBool>,
@@ -86,9 +116,12 @@ impl LspClient {
             Arc::new(Mutex::new(DiagnosticsStore::default()));
         let closed = Arc::new(AtomicBool::new(false));
 
+        let progress: Arc<Mutex<ProgressState>> = Arc::new(Mutex::new(ProgressState::default()));
+
         let reader_stdin = Arc::clone(&stdin);
         let reader_pending = Arc::clone(&pending);
         let reader_diags = Arc::clone(&diagnostics);
+        let reader_progress = Arc::clone(&progress);
         let reader_closed = Arc::clone(&closed);
         let thread_name = format!("fcg-lsp-read-{}", spec.server_name);
 
@@ -99,7 +132,13 @@ impl LspClient {
                 loop {
                     match read_lsp_frame(&mut reader, MAX_FRAME_BYTES) {
                         Ok(Some(msg)) => {
-                            dispatch_incoming(&msg, &reader_stdin, &reader_pending, &reader_diags);
+                            dispatch_incoming(
+                                &msg,
+                                &reader_stdin,
+                                &reader_pending,
+                                &reader_diags,
+                                &reader_progress,
+                            );
                         }
                         Ok(None) | Err(_) => {
                             reader_closed.store(true, Ordering::SeqCst);
@@ -111,10 +150,12 @@ impl LspClient {
             })?;
 
         let mut client = Self {
+            server_name: spec.server_name.clone(),
             process: Mutex::new(process),
             stdin,
             pending,
             diagnostics,
+            progress,
             open_docs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             closed,
@@ -124,18 +165,23 @@ impl LspClient {
             _reader_thread: Some(reader_thread),
         };
 
-        client.initialize(project_root, init_timeout)?;
+        client.initialize(spec, project_root, init_timeout)?;
         Ok(client)
     }
 
-    fn initialize(&mut self, project_root: &Path, timeout: Duration) -> Result<(), LspError> {
+    fn initialize(
+        &mut self,
+        spec: &ServerSpec,
+        project_root: &Path,
+        timeout: Duration,
+    ) -> Result<(), LspError> {
         let root_uri = path_to_file_uri(project_root)?;
         let root_name = project_root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "workspace".to_owned());
 
-        let params = json!({
+        let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": {
                 "name": "fcg-lsp",
@@ -147,6 +193,9 @@ impl LspClient {
                 "name": root_name
             }],
             "capabilities": {
+                "window": {
+                    "workDoneProgress": true
+                },
                 "workspace": {
                     "applyEdit": false,
                     "workspaceFolders": true
@@ -176,7 +225,46 @@ impl LspClient {
             }
         });
 
-        let result = self.request("initialize", params, timeout)?;
+        if spec.language == crate::registry::LspLanguage::TypeScript {
+            let local_ts = project_root.join("node_modules/typescript/lib");
+            if local_ts.join("tsserver.js").is_file() {
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert(
+                        "initializationOptions".to_owned(),
+                        json!({
+                            "tsserver": {
+                                "path": local_ts.to_string_lossy()
+                            }
+                        }),
+                    );
+                }
+            }
+        }
+
+        let result = match self.request("initialize", params, timeout) {
+            Ok(res) => res,
+            Err(LspError::ServerClosed) => {
+                let tail = sanitize_text(&self.stderr_snapshot());
+                let tail = tail.trim();
+                if tail.is_empty() {
+                    return Err(LspError::ServerClosed);
+                }
+                let snippet: String = tail
+                    .lines()
+                    .rev()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                return Err(LspError::Protocol(format!(
+                    "{} exited during initialize: {snippet}",
+                    self.server_name
+                )));
+            }
+            Err(err) => return Err(err),
+        };
         self.server_version = result
             .pointer("/serverInfo/version")
             .and_then(Value::as_str)
@@ -189,9 +277,41 @@ impl LspClient {
         Ok(())
     }
 
+    /// Returns the server name (e.g. `rust-analyzer`).
+    pub fn server_name(&self) -> &str {
+        &self.server_name
+    }
+
     /// Returns the server version reported during `initialize`, if any.
     pub fn server_version(&self) -> Option<&str> {
         self.server_version.as_deref()
+    }
+
+    /// Returns `true` if the server has active `$/progress` work items (e.g. indexing).
+    pub fn is_indexing(&self) -> bool {
+        self.progress
+            .lock()
+            .map(|p| !p.active_tokens.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Waits up to `timeout` for active `$/progress` indexing tokens to finish.
+    /// Returns `true` if the server is idle/ready, `false` if still indexing at deadline.
+    pub fn wait_until_ready(&self, timeout: Duration) -> bool {
+        if !self.is_indexing() {
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.closed.load(Ordering::SeqCst) {
+                return false;
+            }
+            if !self.is_indexing() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !self.is_indexing()
     }
 
     /// Returns `true` if the server advertises LSP 3.17 pull diagnostics (`textDocument/diagnostic`).
@@ -404,6 +524,7 @@ fn dispatch_incoming(
     stdin: &Arc<Mutex<ChildStdin>>,
     pending: &Arc<Mutex<PendingMap>>,
     diagnostics: &Arc<Mutex<DiagnosticsStore>>,
+    progress: &Arc<Mutex<ProgressState>>,
 ) {
     let has_method = msg.get("method").and_then(Value::as_str);
     let has_id = msg.get("id").filter(|v| !v.is_null());
@@ -433,6 +554,13 @@ fn dispatch_incoming(
             let reply = handle_server_request(method, id_val, msg.get("params"));
             if let Ok(mut guard) = stdin.lock() {
                 let _ = write_lsp_frame(&mut *guard, &reply);
+            }
+        }
+        (Some("$/progress"), None) => {
+            if let Some(params) = msg.get("params") {
+                if let Ok(mut state) = progress.lock() {
+                    state.handle(params);
+                }
             }
         }
         (Some("textDocument/publishDiagnostics"), None) => {

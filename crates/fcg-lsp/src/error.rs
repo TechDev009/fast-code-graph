@@ -25,6 +25,9 @@ pub enum LspError {
     #[error("language server `{server}` is temporarily unavailable after repeated crashes")]
     ServerUnhealthy { server: String },
 
+    #[error("language server `{server}` is still indexing; retry shortly")]
+    ServerStillLoading { server: String },
+
     #[error("LSP frame exceeded maximum size ({limit} bytes)")]
     FrameTooLarge { limit: usize },
 
@@ -58,6 +61,7 @@ impl LspError {
             Self::UnsupportedLanguage(_) => "LSP_UNSUPPORTED_LANGUAGE",
             Self::ServerNotFound { .. } => "LSP_SERVER_NOT_FOUND",
             Self::ServerUnhealthy { .. } => "LSP_SERVER_UNHEALTHY",
+            Self::ServerStillLoading { .. } => "LSP_SERVER_STILL_LOADING",
             Self::FrameTooLarge { .. } => "LSP_FRAME_TOO_LARGE",
             Self::Protocol(_) => "LSP_PROTOCOL_ERROR",
             Self::Timeout { .. } => "LSP_TIMEOUT",

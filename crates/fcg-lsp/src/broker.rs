@@ -31,6 +31,8 @@ pub struct LspBrokerConfig {
     pub request_timeout: Duration,
     /// Hard deadline for heavier queries (`references`, `diagnostics`).
     pub heavy_timeout: Duration,
+    /// Maximum time to wait for active `$/progress` indexing before returning `ServerStillLoading`.
+    pub readiness_timeout: Duration,
     /// Consecutive crashes within `circuit_breaker_window` before tripping the breaker.
     pub circuit_breaker_threshold: usize,
     /// Cooldown window for the crash circuit breaker.
@@ -45,6 +47,7 @@ impl Default for LspBrokerConfig {
             init_timeout: Duration::from_secs(20),
             request_timeout: Duration::from_secs(5),
             heavy_timeout: Duration::from_secs(15),
+            readiness_timeout: Duration::from_secs(10),
             circuit_breaker_threshold: 3,
             circuit_breaker_window: Duration::from_secs(60),
         }
@@ -418,13 +421,22 @@ impl LspBroker {
         let (canonical_root, canonical_file, rel, lang) = resolve_query_target(root, file)?;
         let (client, key, req_timeout) =
             self.acquire_client(&canonical_root, &canonical_file, lang)?;
-        let timeout = if heavy {
-            self.heavy_timeout()?
-        } else {
-            req_timeout
+        let (timeout, readiness_timeout) = {
+            let inner = self.inner.lock().map_err(|_| LspError::LockPoisoned)?;
+            let t = if heavy {
+                inner.config.heavy_timeout
+            } else {
+                req_timeout
+            };
+            (t, inner.config.readiness_timeout)
         };
         let uri = client
             .ensure_document_synced(&canonical_file, lang.lsp_language_id(&canonical_file))?;
+        if client.is_indexing() && !client.wait_until_ready(readiness_timeout) {
+            return Err(LspError::ServerStillLoading {
+                server: client.server_name().to_owned(),
+            });
+        }
         Ok(PreparedQuery {
             canonical_root,
             canonical_file,
@@ -443,11 +455,6 @@ impl LspBroker {
                 client.shutdown();
             }
         }
-    }
-
-    fn heavy_timeout(&self) -> Result<Duration, LspError> {
-        let inner = self.inner.lock().map_err(|_| LspError::LockPoisoned)?;
-        Ok(inner.config.heavy_timeout)
     }
 
     fn acquire_client(

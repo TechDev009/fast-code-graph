@@ -105,8 +105,13 @@ pub fn resolve_contained_file(
         canonical_root.join(file)
     };
 
-    let canonical = std::fs::canonicalize(&candidate)
-        .map_err(|_| LspError::InvalidPath(format!("file does not exist: {}", file.display())))?;
+    let canonical = std::fs::canonicalize(&candidate).map_err(|_| {
+        LspError::InvalidPath(format!(
+            "file does not exist relative to `{}`: {}",
+            canonical_root.display(),
+            file.display()
+        ))
+    })?;
 
     if !canonical.starts_with(canonical_root) {
         return Err(LspError::PathEscape(file.to_path_buf()));

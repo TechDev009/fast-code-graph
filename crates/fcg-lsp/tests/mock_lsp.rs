@@ -255,6 +255,7 @@ fn end_to_end_mock_lsp_queries_security_and_timeouts() {
         init_timeout: Duration::from_secs(5),
         request_timeout: Duration::from_millis(350),
         heavy_timeout: Duration::from_secs(3),
+        readiness_timeout: Duration::from_secs(2),
         circuit_breaker_threshold: 2,
         circuit_breaker_window: Duration::from_secs(30),
     });
@@ -430,4 +431,89 @@ fn crash_circuit_breaker_trips_after_repeated_failures() {
         .hover(ws.path(), Path::new("main.rs"), 1, 1)
         .unwrap_err();
     assert_eq!(third.code(), "LSP_SERVER_UNHEALTHY");
+}
+
+#[cfg(unix)]
+#[test]
+fn broker_waits_for_progress_and_errors_when_still_loading() {
+    let script_dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let file = ws.path().join("lib.rs");
+    fs::write(&file, "pub fn answer() -> u32 { 42 }\n").unwrap();
+
+    let slow_lsp = write_mock_lsp_script(
+        script_dir.path(),
+        "slow-progress-lsp",
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+def read_msg():
+    cl = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        s = line.decode("utf-8", errors="replace").strip()
+        if not s:
+            if cl is not None:
+                break
+            continue
+        if s.lower().startswith("content-length:"):
+            cl = int(s.split(":", 1)[1].strip())
+    return json.loads(sys.stdin.buffer.read(cl).decode("utf-8"))
+
+def send_msg(obj):
+    raw = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw)
+    sys.stdout.buffer.flush()
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        send_msg({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"serverInfo": {"name": "slow-progress-lsp", "version": "0.1.0"}, "capabilities": {"referencesProvider": True}}
+        })
+    elif method == "initialized":
+        send_msg({
+            "jsonrpc": "2.0",
+            "method": "$/progress",
+            "params": {"token": "idx-1", "value": {"kind": "begin", "title": "Indexing"}}
+        })
+    elif method == "textDocument/references":
+        send_msg({"jsonrpc": "2.0", "id": req_id, "result": []})
+    elif method == "shutdown":
+        send_msg({"jsonrpc": "2.0", "id": req_id, "result": None})
+    elif method == "exit":
+        break
+"#,
+    );
+
+    let broker = LspBroker::new(LspBrokerConfig {
+        readiness_timeout: Duration::from_millis(200),
+        init_timeout: Duration::from_secs(3),
+        ..LspBrokerConfig::default()
+    });
+    broker
+        .register_spec(ServerSpec {
+            language: LspLanguage::Rust,
+            server_name: "slow-progress-lsp".into(),
+            candidates: vec![slow_lsp.to_string_lossy().into_owned()],
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+            root_markers: vec!["Cargo.toml".into()],
+            install_hint: "mock".into(),
+        })
+        .unwrap();
+
+    let err = broker
+        .references(ws.path(), Path::new("lib.rs"), 1, 8, true, 10)
+        .unwrap_err();
+    assert_eq!(err.code(), "LSP_SERVER_STILL_LOADING");
+    broker.shutdown_all();
 }

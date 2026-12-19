@@ -564,26 +564,28 @@ pub fn build_safe_env(spec: &ServerSpec) -> Vec<(String, OsString)> {
 }
 
 /// Walks upward from `file`'s parent to `canonical_root` (never above `canonical_root`)
-/// to locate the nearest sub-project root matching `markers`.
+/// to locate the project root matching `markers`, checking higher-priority markers across
+/// the full ancestor chain before falling back to lower-priority markers (e.g. repo-root
+/// `tsconfig.json` wins over a sub-package `package.json`).
 pub fn detect_project_root(
     canonical_root: &Path,
     canonical_file: &Path,
     markers: &[String],
 ) -> PathBuf {
-    let mut cursor = canonical_file.parent();
-    while let Some(dir) = cursor {
-        if !dir.starts_with(canonical_root) {
-            break;
-        }
-        for marker in markers {
+    for marker in markers {
+        let mut cursor = canonical_file.parent();
+        while let Some(dir) = cursor {
+            if !dir.starts_with(canonical_root) {
+                break;
+            }
             if dir.join(marker).exists() {
                 return dir.to_path_buf();
             }
+            if dir == canonical_root {
+                break;
+            }
+            cursor = dir.parent();
         }
-        if dir == canonical_root {
-            break;
-        }
-        cursor = dir.parent();
     }
     canonical_root.to_path_buf()
 }
@@ -621,5 +623,30 @@ mod tests {
         let file_canon = std::fs::canonicalize(&file).unwrap();
         let found = detect_project_root(&ws_canon, &file_canon, &["Cargo.toml".into()]);
         assert_eq!(found, ws_canon);
+    }
+
+    #[test]
+    fn detect_project_root_prefers_higher_priority_root_marker_in_monorepo() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("tsconfig.json"), "{}").unwrap();
+        let pkg = root.path().join("packages").join("pkg-a");
+        let src = pkg.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(pkg.join("package.json"), "{}").unwrap();
+        let file = src.join("index.ts");
+        std::fs::write(&file, "export const ok = true;\n").unwrap();
+
+        let root_canon = std::fs::canonicalize(root.path()).unwrap();
+        let file_canon = std::fs::canonicalize(&file).unwrap();
+        let found = detect_project_root(
+            &root_canon,
+            &file_canon,
+            &[
+                "tsconfig.json".into(),
+                "jsconfig.json".into(),
+                "package.json".into(),
+            ],
+        );
+        assert_eq!(found, root_canon);
     }
 }
