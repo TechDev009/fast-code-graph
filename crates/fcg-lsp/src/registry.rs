@@ -258,14 +258,9 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             candidates: vec![
                 "basedpyright-langserver".into(),
                 "pyright-langserver".into(),
-                "pylsp".into(),
             ],
             args: vec!["--stdio".into()],
-            env_allowlist: vec![
-                "VIRTUAL_ENV".into(),
-                "CONDA_PREFIX".into(),
-                "PYTHONPATH".into(),
-            ],
+            env_allowlist: vec!["VIRTUAL_ENV".into(), "CONDA_PREFIX".into()],
             root_markers: vec![
                 "pyproject.toml".into(),
                 "pyrightconfig.json".into(),
@@ -308,11 +303,11 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
                 "M2_HOME".into(),
             ],
             root_markers: vec![
-                "pom.xml".into(),
-                "build.gradle".into(),
-                "build.gradle.kts".into(),
-                "settings.gradle".into(),
                 "settings.gradle.kts".into(),
+                "settings.gradle".into(),
+                "build.gradle.kts".into(),
+                "build.gradle".into(),
+                "pom.xml".into(),
             ],
             install_hint: "brew install jdtls".into(),
         },
@@ -351,7 +346,7 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
         LspLanguage::CSharp => ServerSpec {
             language: LspLanguage::CSharp,
             server_name: "csharp-ls".into(),
-            candidates: vec!["csharp-ls".into(), "omnisharp".into()],
+            candidates: vec!["csharp-ls".into()],
             args: Vec::new(),
             env_allowlist: vec!["DOTNET_ROOT".into(), "NUGET_PACKAGES".into()],
             root_markers: vec![
@@ -383,7 +378,7 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
         LspLanguage::Php => ServerSpec {
             language: LspLanguage::Php,
             server_name: "intelephense".into(),
-            candidates: vec!["intelephense".into(), "phpactor".into()],
+            candidates: vec!["intelephense".into()],
             args: vec!["--stdio".into()],
             env_allowlist: vec!["COMPOSER_HOME".into()],
             root_markers: vec!["composer.json".into()],
@@ -564,26 +559,28 @@ pub fn build_safe_env(spec: &ServerSpec) -> Vec<(String, OsString)> {
 }
 
 /// Walks upward from `file`'s parent to `canonical_root` (never above `canonical_root`)
-/// to locate the nearest sub-project root matching `markers`.
+/// to locate the project root matching `markers`, checking higher-priority markers across
+/// the full ancestor chain before falling back to lower-priority markers (e.g. repo-root
+/// `tsconfig.json` wins over a sub-package `package.json`).
 pub fn detect_project_root(
     canonical_root: &Path,
     canonical_file: &Path,
     markers: &[String],
 ) -> PathBuf {
-    let mut cursor = canonical_file.parent();
-    while let Some(dir) = cursor {
-        if !dir.starts_with(canonical_root) {
-            break;
-        }
-        for marker in markers {
+    for marker in markers {
+        let mut cursor = canonical_file.parent();
+        while let Some(dir) = cursor {
+            if !dir.starts_with(canonical_root) {
+                break;
+            }
             if dir.join(marker).exists() {
                 return dir.to_path_buf();
             }
+            if dir == canonical_root {
+                break;
+            }
+            cursor = dir.parent();
         }
-        if dir == canonical_root {
-            break;
-        }
-        cursor = dir.parent();
     }
     canonical_root.to_path_buf()
 }
@@ -621,5 +618,58 @@ mod tests {
         let file_canon = std::fs::canonicalize(&file).unwrap();
         let found = detect_project_root(&ws_canon, &file_canon, &["Cargo.toml".into()]);
         assert_eq!(found, ws_canon);
+    }
+
+    #[test]
+    fn detect_project_root_prefers_higher_priority_root_marker_in_monorepo() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("tsconfig.json"), "{}").unwrap();
+        let pkg = root.path().join("packages").join("pkg-a");
+        let src = pkg.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(pkg.join("package.json"), "{}").unwrap();
+        let file = src.join("index.ts");
+        std::fs::write(&file, "export const ok = true;\n").unwrap();
+
+        let root_canon = std::fs::canonicalize(root.path()).unwrap();
+        let file_canon = std::fs::canonicalize(&file).unwrap();
+        let found = detect_project_root(
+            &root_canon,
+            &file_canon,
+            &[
+                "tsconfig.json".into(),
+                "jsconfig.json".into(),
+                "package.json".into(),
+            ],
+        );
+        assert_eq!(found, root_canon);
+    }
+
+    #[test]
+    fn python_env_allowlist_excludes_pythonpath() {
+        let spec = builtin_spec(LspLanguage::Python);
+        assert!(
+            !spec
+                .env_allowlist
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case("PYTHONPATH")),
+            "PYTHONPATH must not be forwarded to LSP subprocesses"
+        );
+    }
+
+    #[test]
+    fn java_root_markers_prefer_gradle_settings_over_subproject_build() {
+        let spec = builtin_spec(LspLanguage::Java);
+        let settings_idx = spec
+            .root_markers
+            .iter()
+            .position(|m| m == "settings.gradle" || m == "settings.gradle.kts")
+            .expect("settings.gradle* marker");
+        let build_idx = spec
+            .root_markers
+            .iter()
+            .position(|m| m == "build.gradle" || m == "build.gradle.kts")
+            .expect("build.gradle* marker");
+        assert!(settings_idx < build_idx);
     }
 }
