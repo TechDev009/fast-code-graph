@@ -4,6 +4,15 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-19
+
+### Fixed
+- **LSP startup and readiness**: track server progress before reporting readiness, retain sanitized initialization errors, and guard type-definition fallback requests.
+- **LSP root and server selection**: resolve monorepo markers across ancestor paths, prefer Java Gradle roots and local TypeScript servers, and remove mismatched Python, C#, and PHP fallbacks without forwarding `PYTHONPATH`.
+
+### Changed
+- Refresh the README, docs site, and installed agent rules for the LSP workflows and supported server behavior.
+
 ## [0.6.0] - 2026-12-19
 
 ### Added
