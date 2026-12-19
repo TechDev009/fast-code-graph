@@ -34,6 +34,10 @@ pub enum Lang {
     Zig = 23,
     Html = 24,
     Css = 25,
+    Scala = 26,
+    Elixir = 27,
+    Lua = 28,
+    Haskell = 29,
 }
 
 impl Lang {
@@ -65,6 +69,10 @@ impl Lang {
             23 => Self::Zig,
             24 => Self::Html,
             25 => Self::Css,
+            26 => Self::Scala,
+            27 => Self::Elixir,
+            28 => Self::Lua,
+            29 => Self::Haskell,
             _ => return None,
         })
     }
@@ -117,6 +125,14 @@ impl Lang {
             Self::Html
         } else if lower.ends_with(".css") {
             Self::Css
+        } else if lower.ends_with(".scala") || lower.ends_with(".sc") {
+            Self::Scala
+        } else if lower.ends_with(".ex") || lower.ends_with(".exs") {
+            Self::Elixir
+        } else if lower.ends_with(".lua") {
+            Self::Lua
+        } else if lower.ends_with(".hs") {
+            Self::Haskell
         } else if lower.ends_with(".svelte") {
             Self::Svelte
         } else if lower.ends_with(".vue") {
@@ -129,11 +145,35 @@ impl Lang {
             Self::Toml
         } else if lower.ends_with(".yml") || lower.ends_with(".yaml") {
             Self::Yaml
-        } else if is_generic_code_ext(&lower) {
+        } else if is_generic_code_ext(&lower) || is_generic_code_filename(&lower) {
             Self::GenericCode
         } else {
             Self::Text
         }
+    }
+
+    pub fn is_polyglot_ast(self) -> bool {
+        matches!(
+            self,
+            Self::Python
+                | Self::Go
+                | Self::Java
+                | Self::C
+                | Self::Cpp
+                | Self::CSharp
+                | Self::Ruby
+                | Self::Php
+                | Self::Bash
+                | Self::Kotlin
+                | Self::Swift
+                | Self::Zig
+                | Self::Html
+                | Self::Css
+                | Self::Scala
+                | Self::Elixir
+                | Self::Lua
+                | Self::Haskell
+        )
     }
 
     pub fn is_test_path(rel_path: &str) -> bool {
@@ -164,6 +204,12 @@ impl Lang {
             || file_name.ends_with("test.cs")
             || file_name.ends_with("tests.cs")
             || file_name.ends_with("test.php")
+            || file_name.ends_with("_test.exs")
+            || file_name.ends_with("spec.scala")
+            || file_name.ends_with("suite.scala")
+            || file_name.ends_with("_spec.lua")
+            || file_name.ends_with("_test.lua")
+            || file_name.ends_with("spec.hs")
             || file_name.ends_with(".test.ts")
             || file_name.ends_with(".test.tsx")
             || file_name.ends_with(".test.js")
@@ -175,11 +221,20 @@ impl Lang {
 
 fn is_generic_code_ext(lower: &str) -> bool {
     const EXTS: &[&str] = &[
-        ".dart", ".scala", ".sc", ".ex", ".exs", ".lua", ".pl", ".pm", ".r", ".sql", ".prisma",
-        ".sol", ".hs", ".ml", ".mli", ".clj", ".cljs", ".ps1", ".jl", ".tf", ".hcl", ".proto",
-        ".graphql", ".gql", ".nix", ".gleam", ".v", ".nim", ".cr", ".erl",
+        ".dart", ".pl", ".pm", ".r", ".sql", ".prisma", ".sol", ".ml", ".mli", ".clj", ".cljs",
+        ".cljc", ".ps1", ".jl", ".tf", ".hcl", ".proto", ".graphql", ".gql", ".nix", ".gleam",
+        ".v", ".nim", ".cr", ".erl", ".hrl", ".m", ".mm", ".fs", ".fsi", ".fsx", ".groovy",
+        ".gradle", ".elm", ".bzl", ".odin", ".mojo", ".cue", ".rego", ".cmake", ".mk",
     ];
     EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn is_generic_code_filename(lower: &str) -> bool {
+    let name = lower.rsplit('/').next().unwrap_or(lower);
+    matches!(
+        name,
+        "build" | "workspace" | "cmakelists.txt" | "makefile" | "gnumakefile"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

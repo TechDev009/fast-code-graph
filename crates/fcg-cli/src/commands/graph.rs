@@ -397,6 +397,58 @@ pub(crate) fn run_plan(
     Ok(())
 }
 
+pub(crate) fn run_communities(
+    path: &Path,
+    no_sync: bool,
+    min_size: usize,
+    max_communities: usize,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    let res = engine.communities(min_size, max_communities)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!(
+            "{}",
+            fcg_core::health::format_communities_text(&res, max_tokens)
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn run_hotspots(
+    path: &Path,
+    no_sync: bool,
+    max_commits: usize,
+    blame: Option<&str>,
+    limit: usize,
+    max_tokens: usize,
+    as_json: bool,
+) -> Result<(), FcgError> {
+    let engine = Engine::open(path)?.with_no_sync(no_sync);
+    if let Some(rel) = blame {
+        let res = engine.blame_summary(rel, limit)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        } else {
+            print!(
+                "{}",
+                fcg_core::hotspots::format_blame_summary(&res, max_tokens)
+            );
+        }
+        return Ok(());
+    }
+    let res = engine.hotspots(max_commits, limit)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        print!("{}", fcg_core::hotspots::format_hotspots(&res, max_tokens));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_api_diff(
     path: &Path,
     no_sync: bool,

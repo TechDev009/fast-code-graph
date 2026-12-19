@@ -106,6 +106,39 @@ impl Engine {
         )
     }
 
+    /// Ranks files by git churn x graph fan-in (`fcg hotspots`).
+    pub fn hotspots(
+        &self,
+        max_commits: usize,
+        limit: usize,
+    ) -> Result<crate::hotspots::HotspotsResult, FcgError> {
+        let graph = self.load_graph()?;
+        crate::hotspots::compute_hotspots(&self.paths.repo_root, &graph, max_commits, limit)
+    }
+
+    /// Clusters files into architectural communities via deterministic label propagation.
+    pub fn communities(
+        &self,
+        min_size: usize,
+        max_communities: usize,
+    ) -> Result<crate::health::CommunitiesResult, FcgError> {
+        let graph = self.load_graph()?;
+        Ok(crate::health::find_communities(
+            &graph,
+            min_size,
+            max_communities,
+        ))
+    }
+
+    /// Computes bounded git blame author/commit summary for a single file.
+    pub fn blame_summary(
+        &self,
+        rel_path: &str,
+        limit: usize,
+    ) -> Result<crate::hotspots::BlameSummaryResult, FcgError> {
+        crate::hotspots::compute_blame_summary(&self.paths.repo_root, rel_path, limit)
+    }
+
     /// Computes exported/public signature drift relative to `git_ref` (`fcg api-diff`).
     pub fn api_diff(&self, git_ref: &str) -> Result<crate::api_diff::ApiDiffResult, FcgError> {
         let graph = self.load_graph()?;

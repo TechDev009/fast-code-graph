@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
@@ -9,7 +7,7 @@ use crate::budget::BudgetedWriter;
 use crate::error::FcgError;
 use crate::extract::extract_file;
 use crate::fs_guard::is_safe_rel_path;
-use crate::git::{git_changed_files, is_safe_git_ref};
+use crate::git::{git_changed_files, is_safe_git_ref, run_git_bounded};
 use crate::graph::CodeGraph;
 use crate::ids::SymbolId;
 use crate::ir::SYM_FLAG_EXPORTED;
@@ -51,24 +49,7 @@ fn read_git_show_bounded(repo_root: &Path, git_ref: &str, rel_path: &str) -> Opt
         return None;
     }
     let spec = format!("{git_ref}:./{rel_path}");
-    let mut child = Command::new("git")
-        .current_dir(repo_root)
-        .args(["show", &spec])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let mut buf = Vec::new();
-    let _ = stdout
-        .by_ref()
-        .take(MAX_SHOW_BYTES + 1)
-        .read_to_end(&mut buf);
-    let status = child.wait().ok()?;
-    if !status.success() || buf.len() as u64 > MAX_SHOW_BYTES {
-        return None;
-    }
-    Some(buf)
+    run_git_bounded(repo_root, &["show", &spec], MAX_SHOW_BYTES)
 }
 
 fn diff_exported_maps(

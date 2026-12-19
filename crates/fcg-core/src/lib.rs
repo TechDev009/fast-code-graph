@@ -11,6 +11,7 @@ pub mod extract;
 pub mod git_worktree;
 pub mod graph;
 pub mod health;
+pub mod hotspots;
 pub mod ids;
 pub mod ir;
 pub mod mermaid;

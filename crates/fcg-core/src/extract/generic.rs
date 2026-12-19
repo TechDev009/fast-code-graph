@@ -245,6 +245,22 @@ fn parse_generic_declaration(line: &str) -> Option<(SymbolKind, String)> {
 
     let patterns: &[(&str, SymbolKind)] = &[
         ("func ", SymbolKind::Function),
+        ("(defn ", SymbolKind::Function),
+        ("(defn- ", SymbolKind::Function),
+        ("(defmacro ", SymbolKind::Function),
+        ("(defprotocol ", SymbolKind::Trait),
+        ("(ns ", SymbolKind::Module),
+        ("@interface ", SymbolKind::Class),
+        ("@implementation ", SymbolKind::Class),
+        ("@protocol ", SymbolKind::Trait),
+        ("mixin ", SymbolKind::Trait),
+        ("extension ", SymbolKind::Module),
+        ("defmacro ", SymbolKind::Function),
+        ("defmacrop ", SymbolKind::Function),
+        ("defprotocol ", SymbolKind::Trait),
+        ("defimpl ", SymbolKind::Class),
+        ("let rec ", SymbolKind::Function),
+        ("member ", SymbolKind::Method),
         ("fun ", SymbolKind::Function),
         ("fn ", SymbolKind::Function),
         ("def ", SymbolKind::Function),
@@ -288,4 +304,42 @@ fn extract_ident(raw: &str) -> String {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_tier1_generic_language_declarations() {
+        let src = concat!(
+            "@interface MyController : NSObject\n",
+            "@protocol MyDelegate\n",
+            "(defn compute-sum [a b] (+ a b))\n",
+            "(ns my.app.core)\n",
+            "mixin Printable {}\n",
+            "defmacro unless(cond, do: block)\n",
+            "local function helper()\n",
+            "let rec factorial n = n\n",
+            "member this.Run() = ()\n",
+        );
+        let pf = extract_generic_code(src.as_bytes());
+        let names: Vec<&str> = pf.symbols.iter().map(|s| s.name.as_str()).collect();
+        for expected in [
+            "MyController",
+            "MyDelegate",
+            "compute-sum",
+            "my.app.core",
+            "Printable",
+            "unless",
+            "helper",
+            "factorial",
+            "this.Run",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "missing `{expected}` in {names:?}"
+            );
+        }
+    }
 }

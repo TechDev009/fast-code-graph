@@ -1,6 +1,7 @@
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::error::FcgError;
 
@@ -33,6 +34,24 @@ pub(crate) fn is_safe_git_ref(git_ref: &str) -> bool {
         return is_safe_git_ref_atom(left) && is_safe_git_ref_atom(right);
     }
     is_safe_git_ref_atom(git_ref)
+}
+
+pub(crate) fn run_git_bounded(repo_root: &Path, args: &[&str], max_bytes: u64) -> Option<Vec<u8>> {
+    let mut child = Command::new("git")
+        .current_dir(repo_root)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut buf = Vec::new();
+    let _ = stdout.by_ref().take(max_bytes + 1).read_to_end(&mut buf);
+    let status = child.wait().ok()?;
+    if !status.success() || buf.len() as u64 > max_bytes {
+        return None;
+    }
+    Some(buf)
 }
 
 pub(crate) fn git_changed_files(

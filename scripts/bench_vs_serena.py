@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-TARGET_FILE = "crates/fcg-core/src/edit.rs"
+TARGET_FILE = "crates/fcg-core/src/edit/mod.rs"
 TARGET_SYMBOL = "edit_batch"
 
 

@@ -474,6 +474,45 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Cluster files into architectural communities using deterministic label propagation over imports.
+    Communities {
+        /// Repository root path (defaults to current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Minimum files per reported community.
+        #[arg(long, default_value_t = 2)]
+        min_size: usize,
+        /// Maximum communities to return.
+        #[arg(long, default_value_t = 20)]
+        max_communities: usize,
+        /// Hard token ceiling (128..=6000).
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rank files by git commit churn x graph fan-in (or summarize blame ownership for one file).
+    Hotspots {
+        /// Repository root path (defaults to current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Maximum git commits to scan (1..=500).
+        #[arg(long, default_value_t = 200)]
+        max_commits: usize,
+        /// Optional repo-relative file path to show a compact blame ownership summary instead.
+        #[arg(long)]
+        blame: Option<String>,
+        /// Maximum rows to return.
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        /// Hard token ceiling (128..=6000).
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Generate a PR / diff risk briefing (blast radius, changed exports/routes, untested symbols, affected tests).
     Review {
         /// Git ref or range to diff against (e.g. `HEAD`, `main..HEAD`, `git:main...HEAD`).

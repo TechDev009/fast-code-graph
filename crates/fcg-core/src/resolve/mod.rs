@@ -262,6 +262,41 @@ impl WorkspaceResolver {
                     .or_else(|| self.file_id(specifier))
                     .or_else(|| self.find_suffix_match(&format!("/{specifier}")))
             }
+            Lang::Lua => {
+                let stem = specifier.replace('.', "/");
+                for cand in [format!("{stem}.lua"), format!("{stem}/init.lua")] {
+                    if let Some(id) = self.file_id(&cand) {
+                        return Some(id);
+                    }
+                    if let Some(id) = self.find_suffix_match(&format!("/{cand}")) {
+                        return Some(id);
+                    }
+                }
+                None
+            }
+            Lang::Scala | Lang::Haskell => {
+                let ext = if lang == Lang::Scala { ".scala" } else { ".hs" };
+                let cleaned = specifier.trim_end_matches("._").trim_end_matches(".*");
+                if cleaned.is_empty() || cleaned.contains("..") || cleaned.contains('/') {
+                    return None;
+                }
+                let as_path = format!("{}{ext}", cleaned.replace('.', "/"));
+                self.file_id(&as_path)
+                    .or_else(|| self.find_suffix_match(&format!("/{as_path}")))
+            }
+            Lang::Elixir => {
+                let parts: Vec<String> = specifier
+                    .split('.')
+                    .filter(|s| !s.is_empty())
+                    .map(crate::graph::resolve::camel_to_snake)
+                    .collect();
+                if parts.is_empty() {
+                    return None;
+                }
+                let as_path = format!("{}.ex", parts.join("/"));
+                self.file_id(&as_path)
+                    .or_else(|| self.find_suffix_match(&format!("/{as_path}")))
+            }
             Lang::Yaml | Lang::Text | Lang::Zig | Lang::Html | Lang::Css => {
                 let cleaned = specifier.trim_start_matches("./");
                 let rel = normalize_joined_path(base_dir, specifier);
