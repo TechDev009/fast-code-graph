@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use fcg_lsp::{CallDirection, LspBroker, LspBrokerConfig, LspLanguage, ServerSpec};
+use fcg_lsp::{CallDirection, LspBroker, LspBrokerConfig, LspLanguage, ServerSpec, TypeDirection};
 
 #[cfg(unix)]
 fn write_mock_lsp_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
@@ -67,7 +67,9 @@ while True:
                     "referencesProvider": True,
                     "hoverProvider": True,
                     "documentSymbolProvider": True,
+                    "implementationProvider": True,
                     "callHierarchyProvider": True,
+                    "typeHierarchyProvider": True,
                     "diagnosticProvider": {"interFileDependencies": False, "workspaceDiagnostics": False}
                 }
             }
@@ -99,6 +101,55 @@ while True:
                     "start": {"line": 0, "character": 7},
                     "end": {"line": 0, "character": 18}
                 }
+            }]
+        })
+    elif method == "textDocument/implementation":
+        uri = params["textDocument"]["uri"]
+        send_msg({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [
+                {"uri": uri, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 12}}}
+            ]
+        })
+    elif method == "textDocument/prepareTypeHierarchy":
+        uri = params["textDocument"]["uri"]
+        send_msg({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [{
+                "name": "Service",
+                "kind": 5,
+                "uri": uri,
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 3, "character": 1}},
+                "selectionRange": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 13}}
+            }]
+        })
+    elif method == "typeHierarchy/supertypes":
+        uri = params["item"]["uri"]
+        send_msg({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [{
+                "name": "BaseService\u202E",
+                "kind": 11,
+                "uri": uri,
+                "detail": "core",
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 1}},
+                "selectionRange": {"start": {"line": 0, "character": 10}, "end": {"line": 0, "character": 21}}
+            }]
+        })
+    elif method == "typeHierarchy/subtypes":
+        uri = params["item"]["uri"]
+        send_msg({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": [{
+                "name": "HttpService",
+                "kind": 5,
+                "uri": uri,
+                "range": {"start": {"line": 4, "character": 0}, "end": {"line": 6, "character": 1}},
+                "selectionRange": {"start": {"line": 4, "character": 6}, "end": {"line": 4, "character": 17}}
             }]
         })
     elif method == "textDocument/references":
@@ -339,6 +390,43 @@ fn end_to_end_mock_lsp_queries_security_and_timeouts() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].name, "main");
     assert_eq!(calls[0].call_sites, vec![6]);
+
+    // 7b. Implementations & type hierarchy (supertypes + subtypes + bidi sanitization)
+    let impls = broker
+        .implementations(ws.path(), Path::new("src/app.ts"), 1, 14, 10)
+        .unwrap();
+    assert_eq!(impls.len(), 1);
+    assert_eq!(impls[0].line, 2);
+    assert_eq!(impls[0].col, 1);
+
+    let supers = broker
+        .type_hierarchy(
+            ws.path(),
+            Path::new("src/app.ts"),
+            1,
+            10,
+            TypeDirection::Supertypes,
+            10,
+        )
+        .unwrap();
+    assert_eq!(supers.len(), 1);
+    assert_eq!(supers[0].name, "BaseService");
+    assert_eq!(supers[0].kind, "interface");
+    assert_eq!(supers[0].detail.as_deref(), Some("core"));
+
+    let subs = broker
+        .type_hierarchy(
+            ws.path(),
+            Path::new("src/app.ts"),
+            1,
+            10,
+            TypeDirection::Subtypes,
+            10,
+        )
+        .unwrap();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].name, "HttpService");
+    assert_eq!(subs[0].line, 5);
 
     // 8. Rename preview (read-only), root-escape rejection, and atomic apply
     let preview = broker

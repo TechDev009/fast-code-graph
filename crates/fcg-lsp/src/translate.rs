@@ -364,6 +364,62 @@ fn collect_symbols(
     }
 }
 
+/// Direction for LSP type hierarchy queries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypeDirection {
+    Supertypes,
+    Subtypes,
+}
+
+impl TypeDirection {
+    pub fn parse(s: &str) -> Self {
+        let norm = s.trim();
+        if norm.eq_ignore_ascii_case("subtypes") || norm.eq_ignore_ascii_case("sub") {
+            Self::Subtypes
+        } else {
+            Self::Supertypes
+        }
+    }
+}
+
+/// Compact type hierarchy item (1-indexed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspTypeHierarchyItem {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external: bool,
+}
+
+fn parse_hierarchy_base(
+    canonical_root: &Path,
+    item: &Value,
+) -> Option<(String, String, String, u32, u32, bool)> {
+    let name = sanitize_text(item.get("name").and_then(Value::as_str)?);
+    let uri = item.get("uri").and_then(Value::as_str)?;
+    let (path, external) = normalize_uri_path(canonical_root, uri)?;
+    let range = item.get("selectionRange").or_else(|| item.get("range"));
+    let (line, col) = range
+        .and_then(parse_range_1indexed)
+        .map(|(sl, sc, _, _)| (sl, sc))
+        .unwrap_or((1, 1));
+    let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(0);
+    Some((
+        name,
+        symbol_kind_name(kind_num).to_owned(),
+        path,
+        line,
+        col,
+        external,
+    ))
+}
+
 /// Translates `CallHierarchyIncomingCall[]` or `CallHierarchyOutgoingCall[]`.
 pub fn parse_call_hierarchy(
     canonical_root: &Path,
@@ -388,21 +444,11 @@ pub fn parse_call_hierarchy(
         let Some(item) = entry.get(field) else {
             continue;
         };
-        let Some(name) = item.get("name").and_then(Value::as_str) else {
+        let Some((name, kind, path, line, col, external)) =
+            parse_hierarchy_base(canonical_root, item)
+        else {
             continue;
         };
-        let Some(uri) = item.get("uri").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some((path, external)) = normalize_uri_path(canonical_root, uri) else {
-            continue;
-        };
-        let range = item.get("selectionRange").or_else(|| item.get("range"));
-        let (line, col) = range
-            .and_then(parse_range_1indexed)
-            .map(|(sl, sc, _, _)| (sl, sc))
-            .unwrap_or((1, 1));
-        let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(0);
         let call_sites: Vec<u32> = entry
             .get("fromRanges")
             .and_then(Value::as_array)
@@ -416,8 +462,8 @@ pub fn parse_call_hierarchy(
             .unwrap_or_default();
 
         out.push(LspCallEdge {
-            name: sanitize_text(name),
-            kind: symbol_kind_name(kind_num).to_owned(),
+            name,
+            kind,
             path,
             line,
             col,
@@ -427,6 +473,42 @@ pub fn parse_call_hierarchy(
     }
 
     out
+}
+
+fn collect_capped<T>(
+    value: &Value,
+    limit: usize,
+    mut f: impl FnMut(&Value) -> Option<T>,
+) -> Vec<T> {
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    arr.iter().filter_map(&mut f).take(limit.max(1)).collect()
+}
+
+/// Translates `TypeHierarchyItem[] | null` returned by `typeHierarchy/supertypes` or `subtypes`.
+pub fn parse_type_hierarchy(
+    canonical_root: &Path,
+    value: &Value,
+    limit: usize,
+) -> Vec<LspTypeHierarchyItem> {
+    collect_capped(value, limit, |item| {
+        let (name, kind, path, line, col, external) = parse_hierarchy_base(canonical_root, item)?;
+        let detail = item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.trim().is_empty());
+        Some(LspTypeHierarchyItem {
+            name,
+            kind,
+            path,
+            line,
+            col,
+            detail,
+            external,
+        })
+    })
 }
 
 fn symbol_kind_name(kind: u64) -> &'static str {
@@ -452,6 +534,370 @@ fn symbol_kind_name(kind: u64) -> &'static str {
         26 => "type_param",
         _ => "symbol",
     }
+}
+
+/// Compact completion item returned by `textDocument/completion`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspCompletionItem {
+    pub label: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insert_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_text: Option<String>,
+}
+
+/// Parameter entry inside an `LspSignatureInfo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSignatureParameter {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+}
+
+/// Single overload signature returned by `textDocument/signatureHelp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSignatureInfo {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<LspSignatureParameter>,
+}
+
+/// Active signature help payload returned by `textDocument/signatureHelp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignatureInfo>,
+    pub active_signature: usize,
+    pub active_parameter: usize,
+}
+
+fn completion_kind_name(kind: u64) -> &'static str {
+    match kind {
+        1 => "text",
+        2 => "method",
+        3 => "function",
+        4 => "constructor",
+        5 => "field",
+        6 => "variable",
+        7 => "class",
+        8 => "interface",
+        9 => "module",
+        10 => "property",
+        11 => "unit",
+        12 => "value",
+        13 => "enum",
+        14 => "keyword",
+        15 => "snippet",
+        16 => "color",
+        17 => "file",
+        18 => "reference",
+        19 => "folder",
+        20 => "enum_member",
+        21 => "constant",
+        22 => "struct",
+        23 => "event",
+        24 => "operator",
+        25 => "type_param",
+        _ => "text",
+    }
+}
+
+fn extract_markup_doc(val: Option<&Value>) -> Option<String> {
+    let raw = match val? {
+        Value::String(s) => s.as_str(),
+        Value::Object(map) => map.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    let clean = sanitize_text(raw.trim());
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Translates an LSP `CompletionItem[] | CompletionList | null` response into compact items.
+pub fn parse_completions(value: &Value, limit: usize) -> Vec<LspCompletionItem> {
+    let cap = limit.max(1);
+    let items: &[Value] = match value {
+        Value::Array(arr) => arr.as_slice(),
+        Value::Object(map) => map
+            .get("items")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        _ => return Vec::new(),
+    };
+
+    let mut out = Vec::with_capacity(items.len().min(cap));
+    for item in items {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(raw_label) = item.get("label").and_then(Value::as_str) else {
+            continue;
+        };
+        let label = sanitize_text(raw_label);
+        if label.is_empty() {
+            continue;
+        }
+        let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(1);
+        let detail = item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.trim().is_empty());
+        let documentation = extract_markup_doc(item.get("documentation"));
+        let insert_text = item
+            .get("textEdit")
+            .and_then(|te| te.get("newText"))
+            .and_then(Value::as_str)
+            .or_else(|| item.get("insertText").and_then(Value::as_str))
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty() && s != &label);
+        let sort_text = item
+            .get("sortText")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty());
+        let filter_text = item
+            .get("filterText")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty() && s != &label);
+
+        out.push(LspCompletionItem {
+            label,
+            kind: completion_kind_name(kind_num).to_owned(),
+            detail,
+            documentation,
+            insert_text,
+            sort_text,
+            filter_text,
+        });
+    }
+    out
+}
+
+fn slice_utf16(text: &str, start_u16: usize, end_u16: usize) -> Option<String> {
+    if start_u16 >= end_u16 {
+        return None;
+    }
+    let mut byte_start = None;
+    let mut byte_end = None;
+    let mut u16_pos = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if u16_pos == start_u16 {
+            byte_start = Some(byte_idx);
+        }
+        u16_pos += ch.len_utf16();
+        if u16_pos == end_u16 {
+            byte_end = Some(byte_idx + ch.len_utf8());
+            break;
+        }
+    }
+    if byte_end.is_none() && u16_pos >= end_u16 {
+        byte_end = Some(text.len());
+    }
+    match (byte_start, byte_end) {
+        (Some(s), Some(e)) if s < e => Some(text[s..e].to_owned()),
+        _ => None,
+    }
+}
+
+/// Translates an LSP `SignatureHelp | null` response into a sanitized `LspSignatureHelp`.
+pub fn parse_signature_help(value: &Value) -> Option<LspSignatureHelp> {
+    if value.is_null() {
+        return None;
+    }
+    let raw_sigs = value.get("signatures").and_then(Value::as_array)?;
+    let mut signatures = Vec::new();
+    for sig in raw_sigs.iter().take(8) {
+        let Some(raw_label) = sig.get("label").and_then(Value::as_str) else {
+            continue;
+        };
+        let label = sanitize_text(raw_label);
+        if label.is_empty() {
+            continue;
+        }
+        let documentation = extract_markup_doc(sig.get("documentation"));
+        let mut parameters = Vec::new();
+        if let Some(raw_params) = sig.get("parameters").and_then(Value::as_array) {
+            for param in raw_params.iter().take(32) {
+                let param_label = match param.get("label") {
+                    Some(Value::String(s)) => Some(sanitize_text(s)),
+                    Some(Value::Array(pair)) if pair.len() == 2 => {
+                        let start = pair[0].as_u64().map(|n| n as usize);
+                        let end = pair[1].as_u64().map(|n| n as usize);
+                        match (start, end) {
+                            (Some(s), Some(e)) => {
+                                slice_utf16(raw_label, s, e).map(|p| sanitize_text(&p))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(pl) = param_label.filter(|s| !s.is_empty()) {
+                    parameters.push(LspSignatureParameter {
+                        label: pl,
+                        documentation: extract_markup_doc(param.get("documentation")),
+                    });
+                }
+            }
+        }
+        signatures.push(LspSignatureInfo {
+            label,
+            documentation,
+            parameters,
+        });
+    }
+    if signatures.is_empty() {
+        return None;
+    }
+    let active_signature = value
+        .get("activeSignature")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).min(signatures.len().saturating_sub(1)))
+        .unwrap_or(0);
+    let active_parameter = value
+        .get("activeParameter")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(0);
+    Some(LspSignatureHelp {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
+}
+
+/// Compact 1-indexed text edit returned by `textDocument/formatting`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspTextEdit {
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+    pub new_text: String,
+}
+
+/// Translates an LSP `TextEdit[] | null` response into 1-indexed `LspTextEdit` entries.
+pub fn parse_text_edits(value: &Value) -> Vec<LspTextEdit> {
+    let Some(arr) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(range) = item.get("range") else {
+            continue;
+        };
+        let Some((line, col, end_line, end_col)) = parse_range_1indexed(range) else {
+            continue;
+        };
+        let Some(new_text) = item.get("newText").and_then(Value::as_str) else {
+            continue;
+        };
+        out.push(LspTextEdit {
+            line,
+            col,
+            end_line,
+            end_col,
+            new_text: new_text.to_owned(),
+        });
+    }
+    out
+}
+
+/// Compact code action (Quick Fix / Refactor) returned by `textDocument/codeAction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspCodeAction {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_preferred: bool,
+    pub edits: Vec<LspTextEdit>,
+}
+
+fn uri_matches_canonical_file(uri: &str, canonical_file: &Path) -> bool {
+    let Some(raw_path) = file_uri_to_path(uri) else {
+        return false;
+    };
+    let resolved = std::fs::canonicalize(&raw_path).unwrap_or(raw_path);
+    resolved == canonical_file
+}
+
+fn extract_single_file_edits(edit: &Value, canonical_file: &Path) -> Option<Vec<LspTextEdit>> {
+    let mut edits = Vec::new();
+    if let Some(doc_changes) = edit.get("documentChanges").and_then(Value::as_array) {
+        for change in doc_changes {
+            // Reject file create/rename/delete resource operations.
+            if change.get("kind").is_some() {
+                return None;
+            }
+            let uri = change
+                .pointer("/textDocument/uri")
+                .and_then(Value::as_str)?;
+            if !uri_matches_canonical_file(uri, canonical_file) {
+                return None;
+            }
+            if let Some(raw_edits) = change.get("edits") {
+                edits.extend(parse_text_edits(raw_edits));
+            }
+        }
+        return if edits.is_empty() { None } else { Some(edits) };
+    }
+    if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
+        for (uri, raw_edits) in changes {
+            if !uri_matches_canonical_file(uri, canonical_file) {
+                return None;
+            }
+            edits.extend(parse_text_edits(raw_edits));
+        }
+        return if edits.is_empty() { None } else { Some(edits) };
+    }
+    None
+}
+
+/// Translates an LSP `(Command | CodeAction)[] | null` response into single-file `LspCodeAction` entries.
+pub fn parse_code_actions(
+    canonical_file: &Path,
+    value: &Value,
+    limit: usize,
+) -> Vec<LspCodeAction> {
+    let mut out = collect_capped(value, limit, |item| {
+        let title = sanitize_text(item.get("title").and_then(Value::as_str)?);
+        if title.is_empty() {
+            return None;
+        }
+        let edits = extract_single_file_edits(item.get("edit")?, canonical_file)?;
+        let kind = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty());
+        let is_preferred = item
+            .get("isPreferred")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Some(LspCodeAction {
+            title,
+            kind,
+            is_preferred,
+            edits,
+        })
+    });
+    out.sort_by_key(|action| !action.is_preferred);
+    out
 }
 
 /// Formats locations as compact, token-efficient lines.

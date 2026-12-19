@@ -4,6 +4,16 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
+### Added
+- **Expanded LSP assistance**: add completion, signature help, code actions, formatting, and type hierarchy; diagnostics can analyze in-memory text overrides.
+- **Architecture and change analysis**: add `fcg plan`, `fcg api-diff`, `fcg boundaries --check-edge`, `fcg ui --mermaid`, hotspots, blame summaries, and community detection.
+- **Notebook and language coverage**: extract code cells from `.ipynb` files, parse Astro frontmatter, add generic extension/build-file patterns and Scala, Elixir, Lua, and Haskell grammars, and expand the LSP registry from 17 to 36 languages.
+
+### Changed
+- **LSP reliability and project discovery**: track live diagnostics with readiness signaling, recognize C# solution/project roots, and guard concurrent server shutdown.
+
 ## [0.6.1] - 2026-12-19
 
 ### Fixed

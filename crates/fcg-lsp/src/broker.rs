@@ -13,9 +13,11 @@ use crate::registry::{
 use crate::rename::{plan_and_optionally_apply_workspace_edit, validate_new_name, LspRenameResult};
 use crate::security::{canonicalize_root, is_sensitive_rel_path, resolve_contained_file};
 use crate::translate::{
-    parse_call_hierarchy, parse_diagnostics, parse_document_symbols, parse_hover, parse_locations,
-    CallDirection, LspCallEdge, LspDiagnostic, LspHover, LspLocation, LspServerStatus,
-    LspStatusReport, LspSymbol,
+    parse_call_hierarchy, parse_code_actions, parse_completions, parse_diagnostics,
+    parse_document_symbols, parse_hover, parse_locations, parse_signature_help, parse_text_edits,
+    parse_type_hierarchy, CallDirection, LspCallEdge, LspCodeAction, LspCompletionItem,
+    LspDiagnostic, LspHover, LspLocation, LspServerStatus, LspSignatureHelp, LspStatusReport,
+    LspSymbol, LspTextEdit, LspTypeHierarchyItem, TypeDirection,
 };
 
 /// Configuration knobs for `LspBroker`.
@@ -68,6 +70,8 @@ struct PreparedQuery {
     client: Arc<LspClient>,
     key: PoolKey,
     timeout: Duration,
+    doc_changed: bool,
+    prev_diag_gen: u64,
 }
 
 #[derive(Default)]
@@ -261,6 +265,24 @@ impl LspBroker {
         Ok(locs)
     }
 
+    /// Resolves `textDocument/implementation` at 1-indexed `(line, col)`.
+    pub fn implementations(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        limit: usize,
+    ) -> Result<Vec<LspLocation>, LspError> {
+        let q = self.prepare_file_query(root, file, true)?;
+        let params = position_params(&q.uri, line, col);
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/implementation", params, q.timeout)
+        })?;
+        Ok(parse_locations(&q.canonical_root, &raw, limit))
+    }
+
     /// Resolves `textDocument/references` at 1-indexed `(line, col)`.
     pub fn references(
         &self,
@@ -309,7 +331,20 @@ impl LspBroker {
         severity_filter: Option<&str>,
         limit: usize,
     ) -> Result<Vec<LspDiagnostic>, LspError> {
-        let q = self.prepare_file_query(root, file, true)?;
+        self.diagnostics_with_text(root, file, severity_filter, limit, None)
+    }
+
+    /// Returns diagnostics for `file`, optionally syncing an in-memory buffer snapshot first
+    /// so errors update while typing without writing to disk.
+    pub fn diagnostics_with_text(
+        &self,
+        root: &Path,
+        file: &Path,
+        severity_filter: Option<&str>,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspDiagnostic>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, true, text_override)?;
         let items: Vec<Value> = if q.client.supports_pull_diagnostics() {
             let params = json!({ "textDocument": { "uri": q.uri } });
             let raw = self.run_guarded(&q.key, || {
@@ -320,16 +355,130 @@ impl LspBroker {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default()
+        } else if q.doc_changed || q.prev_diag_gen == 0 {
+            q.client.wait_for_diagnostics_after(
+                &q.canonical_file,
+                q.prev_diag_gen,
+                Duration::from_millis(1800),
+            )
         } else {
-            let mut cached = q.client.cached_diagnostics(&q.canonical_file);
-            if cached.is_empty() {
-                std::thread::sleep(Duration::from_millis(120));
-                cached = q.client.cached_diagnostics(&q.canonical_file);
-            }
-            cached
+            q.client.cached_diagnostics(&q.canonical_file)
         };
 
         Ok(parse_diagnostics(&q.rel, &items, severity_filter, limit))
+    }
+
+    /// Resolves `textDocument/completion` at 1-indexed `(line, col)` with optional in-memory buffer.
+    pub fn completion(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspCompletionItem>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let params = position_params(&q.uri, line, col);
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/completion", params, q.timeout)
+        })?;
+        Ok(parse_completions(&raw, limit))
+    }
+
+    /// Resolves `textDocument/signatureHelp` at 1-indexed `(line, col)` with optional in-memory buffer.
+    pub fn signature_help(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        text_override: Option<&str>,
+    ) -> Result<Option<LspSignatureHelp>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let params = position_params(&q.uri, line, col);
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/signatureHelp", params, q.timeout)
+        })?;
+        Ok(parse_signature_help(&raw))
+    }
+
+    /// Resolves `textDocument/formatting` for `file` with optional in-memory buffer.
+    pub fn formatting(
+        &self,
+        root: &Path,
+        file: &Path,
+        tab_size: u32,
+        insert_spaces: bool,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspTextEdit>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let params = json!({
+            "textDocument": { "uri": q.uri },
+            "options": {
+                "tabSize": tab_size.clamp(1, 16),
+                "insertSpaces": insert_spaces
+            }
+        });
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/formatting", params, q.timeout)
+        })?;
+        Ok(parse_text_edits(&raw))
+    }
+
+    /// Resolves `textDocument/codeAction` for a 1-indexed range with optional in-memory buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn code_actions(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        end_line: u32,
+        end_col: u32,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspCodeAction>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let req_start_line = line.saturating_sub(1);
+        let req_end_line = end_line.max(line).saturating_sub(1);
+        let overlapping_diags: Vec<Value> = q
+            .client
+            .cached_diagnostics(&q.canonical_file)
+            .into_iter()
+            .filter(|diag| {
+                let d_start = diag
+                    .pointer("/range/start/line")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32);
+                let d_end = diag
+                    .pointer("/range/end/line")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u32);
+                match (d_start, d_end) {
+                    (Some(ds), Some(de)) => ds <= req_end_line && de >= req_start_line,
+                    _ => false,
+                }
+            })
+            .collect();
+        let params = json!({
+            "textDocument": { "uri": q.uri },
+            "range": {
+                "start": to_lsp_position(line, col),
+                "end": to_lsp_position(end_line.max(line), end_col)
+            },
+            "context": {
+                "diagnostics": overlapping_diags
+            }
+        });
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/codeAction", params, q.timeout)
+        })?;
+        Ok(parse_code_actions(&q.canonical_file, &raw, limit))
     }
 
     /// Returns document symbols (`textDocument/documentSymbol`) for `file`.
@@ -384,6 +533,36 @@ impl LspBroker {
         ))
     }
 
+    /// Resolves `prepareTypeHierarchy` + `supertypes` / `subtypes` at 1-indexed `(line, col)`.
+    pub fn type_hierarchy(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        direction: TypeDirection,
+        limit: usize,
+    ) -> Result<Vec<LspTypeHierarchyItem>, LspError> {
+        let q = self.prepare_file_query(root, file, false)?;
+        let params = position_params(&q.uri, line, col);
+        let prepared = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/prepareTypeHierarchy", params, q.timeout)
+        })?;
+        let Some(first_item) = prepared.as_array().and_then(|arr| arr.first()).cloned() else {
+            return Ok(Vec::new());
+        };
+        let method = match direction {
+            TypeDirection::Supertypes => "typeHierarchy/supertypes",
+            TypeDirection::Subtypes => "typeHierarchy/subtypes",
+        };
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request(method, json!({ "item": first_item }), q.timeout)
+        })?;
+        Ok(parse_type_hierarchy(&q.canonical_root, &raw, limit))
+    }
+
     /// Computes (and optionally atomically applies) a cross-file `textDocument/rename`
     /// at 1-indexed `(line, col)`.
     ///
@@ -418,6 +597,16 @@ impl LspBroker {
         file: &Path,
         heavy: bool,
     ) -> Result<PreparedQuery, LspError> {
+        self.prepare_file_query_with_text(root, file, heavy, None)
+    }
+
+    fn prepare_file_query_with_text(
+        &self,
+        root: &Path,
+        file: &Path,
+        heavy: bool,
+        text_override: Option<&str>,
+    ) -> Result<PreparedQuery, LspError> {
         let (canonical_root, canonical_file, rel, lang) = resolve_query_target(root, file)?;
         let (client, key, req_timeout) =
             self.acquire_client(&canonical_root, &canonical_file, lang)?;
@@ -430,8 +619,12 @@ impl LspBroker {
             };
             (t, inner.config.readiness_timeout)
         };
-        let uri = client
-            .ensure_document_synced(&canonical_file, lang.lsp_language_id(&canonical_file))?;
+        let prev_diag_gen = client.diagnostics_generation(&canonical_file);
+        let (uri, doc_changed) = client.ensure_document_synced_with_content(
+            &canonical_file,
+            lang.lsp_language_id(&canonical_file),
+            text_override,
+        )?;
         if !client.wait_until_ready(readiness_timeout) {
             return Err(LspError::ServerStillLoading {
                 server: client.server_name().to_owned(),
@@ -445,6 +638,8 @@ impl LspBroker {
             client,
             key,
             timeout,
+            doc_changed,
+            prev_diag_gen,
         })
     }
 

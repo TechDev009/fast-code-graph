@@ -313,6 +313,12 @@ pub(crate) enum Command {
         /// Output HTML path (defaults to `<worktree_index_dir>/graph.html`).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Emit a compact, injection-safe Mermaid flowchart to stdout (or `--out`).
+        #[arg(long)]
+        mermaid: bool,
+        /// Collapse symbol nodes to containing file nodes when used with `--mermaid`.
+        #[arg(long)]
+        file_level: bool,
         /// Open the generated HTML explorer in your default browser.
         #[arg(long)]
         open: bool,
@@ -420,9 +426,89 @@ pub(crate) enum Command {
         /// Repository root path (defaults to current directory).
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        /// Pre-flight check a planned `from:to` dependency edge (repeatable, max 64).
+        #[arg(long = "check-edge")]
+        check_edge: Vec<String>,
+        /// Also check whether planned edges introduce a new circular import cycle.
+        #[arg(long)]
+        check_cycles: bool,
         /// Exit with non-zero status if any boundary violation is found (useful in CI).
         #[arg(long)]
         fail_on_violation: bool,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build a compact, token-budgeted pre-edit design brief (signatures, boundaries, impact, tests).
+    Plan {
+        /// Target symbol name or repo-relative file path.
+        target: String,
+        /// Repository root path (defaults to current directory).
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Maximum impact traversal hops (1..=3).
+        #[arg(long, default_value_t = 2)]
+        hops: u8,
+        /// Include test callers in impact results.
+        #[arg(long)]
+        include_tests: bool,
+        /// Hard token ceiling (128..=8000).
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show added, removed, or changed exported/public signatures relative to a git ref.
+    ApiDiff {
+        /// Git ref or range to compare against (e.g. `HEAD`, `main`, `git:HEAD~1`).
+        #[arg(default_value = "HEAD")]
+        git_ref: String,
+        /// Repository root path (defaults to current directory).
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        /// Hard token ceiling (128..=6000).
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cluster files into architectural communities using deterministic label propagation over imports.
+    Communities {
+        /// Repository root path (defaults to current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Minimum files per reported community.
+        #[arg(long, default_value_t = 2)]
+        min_size: usize,
+        /// Maximum communities to return.
+        #[arg(long, default_value_t = 20)]
+        max_communities: usize,
+        /// Hard token ceiling (128..=6000).
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
+        /// Output JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rank files by git commit churn x graph fan-in (or summarize blame ownership for one file).
+    Hotspots {
+        /// Repository root path (defaults to current directory).
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Maximum git commits to scan (1..=500).
+        #[arg(long, default_value_t = 200)]
+        max_commits: usize,
+        /// Optional repo-relative file path to show a compact blame ownership summary instead.
+        #[arg(long)]
+        blame: Option<String>,
+        /// Maximum rows to return.
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        /// Hard token ceiling (128..=6000).
+        #[arg(long, default_value_t = 1200)]
+        max_tokens: usize,
         /// Output JSON.
         #[arg(long)]
         json: bool,

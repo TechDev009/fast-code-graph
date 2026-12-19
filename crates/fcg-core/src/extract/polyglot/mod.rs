@@ -1,3 +1,4 @@
+mod fp_scripting;
 mod jvm_mobile;
 mod routes;
 mod scripting;
@@ -61,6 +62,10 @@ pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
         Lang::Zig => tree_sitter_zig::LANGUAGE.into(),
         Lang::Html => tree_sitter_html::LANGUAGE.into(),
         Lang::Css => tree_sitter_css::LANGUAGE.into(),
+        Lang::Scala => tree_sitter_scala::LANGUAGE.into(),
+        Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
+        Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
+        Lang::Haskell => tree_sitter_haskell::LANGUAGE.into(),
         _ => return None,
     })
 }
@@ -133,6 +138,10 @@ impl<'a> PolyCtx<'a> {
             Lang::Zig => self.walk_zig(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Html => self.walk_html(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Css => self.walk_css(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Scala => self.walk_scala(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Elixir => self.walk_elixir(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Lua => self.walk_lua(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Haskell => self.walk_haskell(node, enclosing_sym, parent_name, inherited_flags),
             _ => {}
         }
     }

@@ -14,41 +14,56 @@ pub enum LspLanguage {
     Go,
     C,
     Cpp,
+    ObjectiveC,
+    ObjectiveCpp,
     Java,
     Swift,
     Ruby,
     Zig,
     CSharp,
+    FSharp,
     Kotlin,
     Php,
     Html,
     Css,
     Bash,
+    Dart,
+    Elixir,
+    Scala,
+    Lua,
+    Haskell,
+    OCaml,
+    Clojure,
+    Elm,
+    Nix,
+    Gleam,
+    Erlang,
+    Perl,
+    Svelte,
+    Vue,
+    Terraform,
+    Solidity,
 }
 
 impl LspLanguage {
     /// All built-in languages supported by the registry.
-    pub const ALL: &'static [Self] = &[
-        Self::TypeScript,
+    /// Languages that share an existing server group (`clangd` or `typescript-language-server`).
+    pub const GROUP_ALIASES: &'static [Self] = &[
         Self::JavaScript,
-        Self::Rust,
-        Self::Python,
-        Self::Go,
         Self::C,
-        Self::Cpp,
-        Self::Java,
-        Self::Swift,
-        Self::Ruby,
-        Self::Zig,
-        Self::CSharp,
-        Self::Kotlin,
-        Self::Php,
-        Self::Html,
-        Self::Css,
-        Self::Bash,
+        Self::ObjectiveC,
+        Self::ObjectiveCpp,
     ];
 
-    /// Distinct language server groups (e.g. TS/JS share one server; C/C++ share `clangd`).
+    /// Iterator over every built-in language without duplicating the server group list.
+    pub fn iter_all() -> impl Iterator<Item = Self> {
+        Self::ALL_SERVER_GROUPS
+            .iter()
+            .chain(Self::GROUP_ALIASES.iter())
+            .copied()
+    }
+
+    /// Distinct language server groups (TS/JS share one server; C/C++/Obj-C/Obj-C++ share `clangd`).
     pub const ALL_SERVER_GROUPS: &'static [Self] = &[
         Self::TypeScript,
         Self::Rust,
@@ -60,11 +75,28 @@ impl LspLanguage {
         Self::Ruby,
         Self::Zig,
         Self::CSharp,
+        Self::FSharp,
         Self::Kotlin,
         Self::Php,
         Self::Html,
         Self::Css,
         Self::Bash,
+        Self::Dart,
+        Self::Elixir,
+        Self::Scala,
+        Self::Lua,
+        Self::Haskell,
+        Self::OCaml,
+        Self::Clojure,
+        Self::Elm,
+        Self::Nix,
+        Self::Gleam,
+        Self::Erlang,
+        Self::Perl,
+        Self::Svelte,
+        Self::Vue,
+        Self::Terraform,
+        Self::Solidity,
     ];
 
     /// Detects the LSP language from a file extension.
@@ -78,16 +110,35 @@ impl LspLanguage {
             "go" => Some(Self::Go),
             "c" | "h" => Some(Self::C),
             "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Some(Self::Cpp),
+            "m" => Some(Self::ObjectiveC),
+            "mm" => Some(Self::ObjectiveCpp),
             "java" => Some(Self::Java),
             "swift" => Some(Self::Swift),
             "rb" | "rake" | "gemspec" => Some(Self::Ruby),
             "zig" | "zon" => Some(Self::Zig),
             "cs" => Some(Self::CSharp),
+            "fs" | "fsi" | "fsx" => Some(Self::FSharp),
             "kt" | "kts" => Some(Self::Kotlin),
             "php" | "phtml" => Some(Self::Php),
             "html" | "htm" => Some(Self::Html),
             "css" | "scss" | "less" => Some(Self::Css),
             "sh" | "bash" | "zsh" => Some(Self::Bash),
+            "dart" => Some(Self::Dart),
+            "ex" | "exs" => Some(Self::Elixir),
+            "scala" | "sc" => Some(Self::Scala),
+            "lua" => Some(Self::Lua),
+            "hs" => Some(Self::Haskell),
+            "ml" | "mli" => Some(Self::OCaml),
+            "clj" | "cljs" | "cljc" => Some(Self::Clojure),
+            "elm" => Some(Self::Elm),
+            "nix" => Some(Self::Nix),
+            "gleam" => Some(Self::Gleam),
+            "erl" | "hrl" => Some(Self::Erlang),
+            "pl" | "pm" => Some(Self::Perl),
+            "svelte" => Some(Self::Svelte),
+            "vue" => Some(Self::Vue),
+            "tf" | "hcl" => Some(Self::Terraform),
+            "sol" => Some(Self::Solidity),
             _ => None,
         }
     }
@@ -102,16 +153,37 @@ impl LspLanguage {
             "go" | "golang" => Some(Self::Go),
             "c" => Some(Self::C),
             "cpp" | "c++" | "cxx" => Some(Self::Cpp),
+            "objc" | "objective-c" | "objectivec" => Some(Self::ObjectiveC),
+            "objcpp" | "objective-c++" | "objective-cpp" | "objectivecpp" => {
+                Some(Self::ObjectiveCpp)
+            }
             "java" => Some(Self::Java),
             "swift" => Some(Self::Swift),
             "rb" | "ruby" => Some(Self::Ruby),
             "zig" => Some(Self::Zig),
             "cs" | "c#" | "csharp" => Some(Self::CSharp),
+            "fs" | "f#" | "fsharp" => Some(Self::FSharp),
             "kt" | "kts" | "kotlin" => Some(Self::Kotlin),
             "php" => Some(Self::Php),
             "html" | "htm" => Some(Self::Html),
             "css" | "scss" | "less" => Some(Self::Css),
             "sh" | "bash" | "zsh" | "shell" => Some(Self::Bash),
+            "dart" => Some(Self::Dart),
+            "ex" | "elixir" => Some(Self::Elixir),
+            "scala" => Some(Self::Scala),
+            "lua" => Some(Self::Lua),
+            "hs" | "haskell" => Some(Self::Haskell),
+            "ml" | "ocaml" => Some(Self::OCaml),
+            "clj" | "clojure" => Some(Self::Clojure),
+            "elm" => Some(Self::Elm),
+            "nix" => Some(Self::Nix),
+            "gleam" => Some(Self::Gleam),
+            "erl" | "erlang" => Some(Self::Erlang),
+            "pl" | "perl" => Some(Self::Perl),
+            "svelte" => Some(Self::Svelte),
+            "vue" => Some(Self::Vue),
+            "tf" | "hcl" | "terraform" => Some(Self::Terraform),
+            "sol" | "solidity" => Some(Self::Solidity),
             _ => None,
         }
     }
@@ -126,16 +198,35 @@ impl LspLanguage {
             Self::Go => "go",
             Self::C => "c",
             Self::Cpp => "cpp",
+            Self::ObjectiveC => "objective-c",
+            Self::ObjectiveCpp => "objective-cpp",
             Self::Java => "java",
             Self::Swift => "swift",
             Self::Ruby => "ruby",
             Self::Zig => "zig",
             Self::CSharp => "csharp",
+            Self::FSharp => "fsharp",
             Self::Kotlin => "kotlin",
             Self::Php => "php",
             Self::Html => "html",
             Self::Css => "css",
             Self::Bash => "bash",
+            Self::Dart => "dart",
+            Self::Elixir => "elixir",
+            Self::Scala => "scala",
+            Self::Lua => "lua",
+            Self::Haskell => "haskell",
+            Self::OCaml => "ocaml",
+            Self::Clojure => "clojure",
+            Self::Elm => "elm",
+            Self::Nix => "nix",
+            Self::Gleam => "gleam",
+            Self::Erlang => "erlang",
+            Self::Perl => "perl",
+            Self::Svelte => "svelte",
+            Self::Vue => "vue",
+            Self::Terraform => "terraform",
+            Self::Solidity => "solidity",
         }
     }
 
@@ -156,11 +247,14 @@ impl LspLanguage {
             (Self::Go, _) => "go",
             (Self::C, _) => "c",
             (Self::Cpp, _) => "cpp",
+            (Self::ObjectiveC, _) => "objective-c",
+            (Self::ObjectiveCpp, _) => "objective-cpp",
             (Self::Java, _) => "java",
             (Self::Swift, _) => "swift",
             (Self::Ruby, _) => "ruby",
             (Self::Zig, _) => "zig",
             (Self::CSharp, _) => "csharp",
+            (Self::FSharp, _) => "fsharp",
             (Self::Kotlin, _) => "kotlin",
             (Self::Php, _) => "php",
             (Self::Html, _) => "html",
@@ -168,6 +262,22 @@ impl LspLanguage {
             (Self::Css, "less") => "less",
             (Self::Css, _) => "css",
             (Self::Bash, _) => "shellscript",
+            (Self::Dart, _) => "dart",
+            (Self::Elixir, _) => "elixir",
+            (Self::Scala, _) => "scala",
+            (Self::Lua, _) => "lua",
+            (Self::Haskell, _) => "haskell",
+            (Self::OCaml, _) => "ocaml",
+            (Self::Clojure, _) => "clojure",
+            (Self::Elm, _) => "elm",
+            (Self::Nix, _) => "nix",
+            (Self::Gleam, _) => "gleam",
+            (Self::Erlang, _) => "erlang",
+            (Self::Perl, _) => "perl",
+            (Self::Svelte, _) => "svelte",
+            (Self::Vue, _) => "vue",
+            (Self::Terraform, _) => "terraform",
+            (Self::Solidity, _) => "solidity",
         }
     }
 
@@ -176,7 +286,7 @@ impl LspLanguage {
     pub fn server_group(self) -> Self {
         match self {
             Self::JavaScript => Self::TypeScript,
-            Self::C => Self::Cpp,
+            Self::C | Self::ObjectiveC | Self::ObjectiveCpp => Self::Cpp,
             other => other,
         }
     }
@@ -188,17 +298,34 @@ impl LspLanguage {
             Self::Rust => "FCG_LSP_RUST_BIN",
             Self::Python => "FCG_LSP_PYTHON_BIN",
             Self::Go => "FCG_LSP_GO_BIN",
-            Self::C | Self::Cpp => "FCG_LSP_CPP_BIN",
+            Self::C | Self::Cpp | Self::ObjectiveC | Self::ObjectiveCpp => "FCG_LSP_CPP_BIN",
             Self::Java => "FCG_LSP_JAVA_BIN",
             Self::Swift => "FCG_LSP_SWIFT_BIN",
             Self::Ruby => "FCG_LSP_RUBY_BIN",
             Self::Zig => "FCG_LSP_ZIG_BIN",
             Self::CSharp => "FCG_LSP_CSHARP_BIN",
+            Self::FSharp => "FCG_LSP_FSHARP_BIN",
             Self::Kotlin => "FCG_LSP_KOTLIN_BIN",
             Self::Php => "FCG_LSP_PHP_BIN",
             Self::Html => "FCG_LSP_HTML_BIN",
             Self::Css => "FCG_LSP_CSS_BIN",
             Self::Bash => "FCG_LSP_BASH_BIN",
+            Self::Dart => "FCG_LSP_DART_BIN",
+            Self::Elixir => "FCG_LSP_ELIXIR_BIN",
+            Self::Scala => "FCG_LSP_SCALA_BIN",
+            Self::Lua => "FCG_LSP_LUA_BIN",
+            Self::Haskell => "FCG_LSP_HASKELL_BIN",
+            Self::OCaml => "FCG_LSP_OCAML_BIN",
+            Self::Clojure => "FCG_LSP_CLOJURE_BIN",
+            Self::Elm => "FCG_LSP_ELM_BIN",
+            Self::Nix => "FCG_LSP_NIX_BIN",
+            Self::Gleam => "FCG_LSP_GLEAM_BIN",
+            Self::Erlang => "FCG_LSP_ERLANG_BIN",
+            Self::Perl => "FCG_LSP_PERL_BIN",
+            Self::Svelte => "FCG_LSP_SVELTE_BIN",
+            Self::Vue => "FCG_LSP_VUE_BIN",
+            Self::Terraform => "FCG_LSP_TERRAFORM_BIN",
+            Self::Solidity => "FCG_LSP_SOLIDITY_BIN",
         }
     }
 }
@@ -282,15 +409,17 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             root_markers: vec!["go.work".into(), "go.mod".into()],
             install_hint: "go install golang.org/x/tools/gopls@latest".into(),
         },
-        LspLanguage::C | LspLanguage::Cpp => ServerSpec {
-            language: LspLanguage::Cpp,
-            server_name: "clangd".into(),
-            candidates: vec!["clangd".into()],
-            args: vec!["--background-index".into()],
-            env_allowlist: Vec::new(),
-            root_markers: vec!["compile_commands.json".into(), "CMakeLists.txt".into()],
-            install_hint: "brew install llvm".into(),
-        },
+        LspLanguage::C | LspLanguage::Cpp | LspLanguage::ObjectiveC | LspLanguage::ObjectiveCpp => {
+            ServerSpec {
+                language: LspLanguage::Cpp,
+                server_name: "clangd".into(),
+                candidates: vec!["clangd".into()],
+                args: vec!["--background-index".into()],
+                env_allowlist: Vec::new(),
+                root_markers: vec!["compile_commands.json".into(), "CMakeLists.txt".into()],
+                install_hint: "brew install llvm".into(),
+            }
+        }
         LspLanguage::Java => ServerSpec {
             language: LspLanguage::Java,
             server_name: "jdtls".into(),
@@ -351,8 +480,10 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             env_allowlist: vec!["DOTNET_ROOT".into(), "NUGET_PACKAGES".into()],
             root_markers: vec![
                 "global.json".into(),
+                "*.sln".into(),
                 "Directory.Build.props".into(),
                 "Directory.Packages.props".into(),
+                "*.csproj".into(),
             ],
             install_hint: "dotnet tool install --global csharp-ls".into(),
         },
@@ -401,6 +532,167 @@ pub fn builtin_spec(lang: LspLanguage) -> ServerSpec {
             env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
             root_markers: vec!["package.json".into()],
             install_hint: "npm i -g vscode-langservers-extracted".into(),
+        },
+        LspLanguage::FSharp => ServerSpec {
+            language: LspLanguage::FSharp,
+            server_name: "fsautocomplete".into(),
+            candidates: vec!["fsautocomplete".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["DOTNET_ROOT".into(), "NUGET_PACKAGES".into()],
+            root_markers: vec!["*.sln".into(), "*.fsproj".into()],
+            install_hint: "dotnet tool install --global fsautocomplete".into(),
+        },
+        LspLanguage::Dart => ServerSpec {
+            language: LspLanguage::Dart,
+            server_name: "dart-language-server".into(),
+            candidates: vec!["dart".into()],
+            args: vec!["language-server".into(), "--protocol=lsp".into()],
+            env_allowlist: vec!["PUB_CACHE".into()],
+            root_markers: vec!["pubspec.yaml".into()],
+            install_hint: "brew install dart-sdk".into(),
+        },
+        LspLanguage::Elixir => ServerSpec {
+            language: LspLanguage::Elixir,
+            server_name: "elixir-ls".into(),
+            candidates: vec!["elixir-ls".into(), "nextls".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["MIX_HOME".into(), "HEX_HOME".into()],
+            root_markers: vec!["mix.exs".into()],
+            install_hint: "brew install elixir-ls".into(),
+        },
+        LspLanguage::Scala => ServerSpec {
+            language: LspLanguage::Scala,
+            server_name: "metals".into(),
+            candidates: vec!["metals".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["JAVA_HOME".into(), "JDK_HOME".into()],
+            root_markers: vec!["build.sbt".into(), "build.sc".into(), "build.mill".into()],
+            install_hint: "cs install metals".into(),
+        },
+        LspLanguage::Lua => ServerSpec {
+            language: LspLanguage::Lua,
+            server_name: "lua-language-server".into(),
+            candidates: vec!["lua-language-server".into()],
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+            root_markers: vec![".luarc.json".into(), ".git".into()],
+            install_hint: "brew install lua-language-server".into(),
+        },
+        LspLanguage::Haskell => ServerSpec {
+            language: LspLanguage::Haskell,
+            server_name: "haskell-language-server".into(),
+            candidates: vec!["haskell-language-server-wrapper".into()],
+            args: vec!["--lsp".into()],
+            env_allowlist: vec!["STACK_ROOT".into(), "CABAL_DIR".into()],
+            root_markers: vec!["hie.yaml".into(), "stack.yaml".into(), "*.cabal".into()],
+            install_hint: "ghcup install hls".into(),
+        },
+        LspLanguage::OCaml => ServerSpec {
+            language: LspLanguage::OCaml,
+            server_name: "ocamllsp".into(),
+            candidates: vec!["ocamllsp".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["OPAMROOT".into()],
+            root_markers: vec!["dune-project".into(), "*.opam".into()],
+            install_hint: "opam install ocaml-lsp-server".into(),
+        },
+        LspLanguage::Clojure => ServerSpec {
+            language: LspLanguage::Clojure,
+            server_name: "clojure-lsp".into(),
+            candidates: vec!["clojure-lsp".into()],
+            args: Vec::new(),
+            env_allowlist: vec!["JAVA_HOME".into()],
+            root_markers: vec!["deps.edn".into(), "project.clj".into(), "bb.edn".into()],
+            install_hint: "brew install clojure-lsp/brew/clojure-lsp-native".into(),
+        },
+        LspLanguage::Elm => ServerSpec {
+            language: LspLanguage::Elm,
+            server_name: "elm-language-server".into(),
+            candidates: vec!["elm-language-server".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["ELM_HOME".into()],
+            root_markers: vec!["elm.json".into()],
+            install_hint: "npm i -g @elm-tooling/elm-language-server".into(),
+        },
+        LspLanguage::Nix => ServerSpec {
+            language: LspLanguage::Nix,
+            server_name: "nil".into(),
+            candidates: vec!["nil".into(), "nixd".into()],
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+            root_markers: vec!["flake.nix".into(), "default.nix".into()],
+            install_hint: "brew install nil".into(),
+        },
+        LspLanguage::Gleam => ServerSpec {
+            language: LspLanguage::Gleam,
+            server_name: "gleam".into(),
+            candidates: vec!["gleam".into()],
+            args: vec!["lsp".into()],
+            env_allowlist: Vec::new(),
+            root_markers: vec!["gleam.toml".into()],
+            install_hint: "brew install gleam".into(),
+        },
+        LspLanguage::Erlang => ServerSpec {
+            language: LspLanguage::Erlang,
+            server_name: "erlang_ls".into(),
+            candidates: vec!["erlang_ls".into(), "elp".into()],
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+            root_markers: vec!["rebar.config".into(), "erlang.mk".into()],
+            install_hint: "brew install erlang_ls".into(),
+        },
+        LspLanguage::Perl => ServerSpec {
+            language: LspLanguage::Perl,
+            server_name: "pls".into(),
+            candidates: vec!["pls".into(), "perlnavigator".into()],
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+            root_markers: vec!["cpanfile".into(), "Makefile.PL".into(), ".git".into()],
+            install_hint: "cpanm PLS".into(),
+        },
+        LspLanguage::Svelte => ServerSpec {
+            language: LspLanguage::Svelte,
+            server_name: "svelteserver".into(),
+            candidates: vec!["svelteserver".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
+            root_markers: vec!["svelte.config.js".into(), "package.json".into()],
+            install_hint: "npm i -g svelte-language-server".into(),
+        },
+        LspLanguage::Vue => ServerSpec {
+            language: LspLanguage::Vue,
+            server_name: "vue-language-server".into(),
+            candidates: vec!["vue-language-server".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
+            root_markers: vec![
+                "vite.config.ts".into(),
+                "nuxt.config.ts".into(),
+                "package.json".into(),
+            ],
+            install_hint: "npm i -g @vue/language-server".into(),
+        },
+        LspLanguage::Terraform => ServerSpec {
+            language: LspLanguage::Terraform,
+            server_name: "terraform-ls".into(),
+            candidates: vec!["terraform-ls".into()],
+            args: vec!["serve".into()],
+            env_allowlist: Vec::new(),
+            root_markers: vec!["*.tf".into(), ".terraform.lock.hcl".into()],
+            install_hint: "brew install hashicorp/tap/terraform-ls".into(),
+        },
+        LspLanguage::Solidity => ServerSpec {
+            language: LspLanguage::Solidity,
+            server_name: "solidity-language-server".into(),
+            candidates: vec!["nomicfoundation-solidity-language-server".into()],
+            args: vec!["--stdio".into()],
+            env_allowlist: vec!["NODE_PATH".into(), "NVM_DIR".into()],
+            root_markers: vec![
+                "hardhat.config.ts".into(),
+                "foundry.toml".into(),
+                "package.json".into(),
+            ],
+            install_hint: "npm i -g @nomicfoundation/solidity-language-server".into(),
         },
         LspLanguage::Bash => ServerSpec {
             language: LspLanguage::Bash,
@@ -558,10 +850,26 @@ pub fn build_safe_env(spec: &ServerSpec) -> Vec<(String, OsString)> {
     envs
 }
 
+fn dir_has_marker(dir: &Path, marker: &str) -> bool {
+    if let Some(suffix) = marker.strip_prefix('*') {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        return entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(suffix))
+        });
+    }
+    dir.join(marker).exists()
+}
+
 /// Walks upward from `file`'s parent to `canonical_root` (never above `canonical_root`)
 /// to locate the project root matching `markers`, checking higher-priority markers across
 /// the full ancestor chain before falling back to lower-priority markers (e.g. repo-root
-/// `tsconfig.json` wins over a sub-package `package.json`).
+/// `tsconfig.json` wins over a sub-package `package.json`). Supports leading `*` suffix
+/// patterns such as `*.sln` and `*.csproj`.
 pub fn detect_project_root(
     canonical_root: &Path,
     canonical_file: &Path,
@@ -573,7 +881,7 @@ pub fn detect_project_root(
             if !dir.starts_with(canonical_root) {
                 break;
             }
-            if dir.join(marker).exists() {
+            if dir_has_marker(dir, marker) {
                 return dir.to_path_buf();
             }
             if dir == canonical_root {
@@ -671,5 +979,69 @@ mod tests {
             .position(|m| m == "build.gradle" || m == "build.gradle.kts")
             .expect("build.gradle* marker");
         assert!(settings_idx < build_idx);
+    }
+
+    #[test]
+    fn detect_project_root_matches_csharp_sln_over_nested_csproj() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("App.sln"), "").unwrap();
+        let proj = root.path().join("src").join("Api");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("Api.csproj"), "<Project />").unwrap();
+        let file = proj.join("Program.cs");
+        std::fs::write(&file, "class Program {}\n").unwrap();
+
+        let root_canon = std::fs::canonicalize(root.path()).unwrap();
+        let file_canon = std::fs::canonicalize(&file).unwrap();
+        let spec = builtin_spec(LspLanguage::CSharp);
+        let found = detect_project_root(&root_canon, &file_canon, &spec.root_markers);
+        assert_eq!(found, root_canon);
+    }
+
+    #[test]
+    fn all_registry_languages_roundtrip_and_block_unsafe_env_vars() {
+        const FORBIDDEN: &[&str] = &[
+            "PYTHONPATH",
+            "PERL5OPT",
+            "RUBYOPT",
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+        ];
+        for lang in LspLanguage::iter_all() {
+            assert_eq!(LspLanguage::from_name(lang.as_str()), Some(lang));
+            let spec = builtin_spec(lang);
+            assert!(!spec.candidates.is_empty());
+            for key in &spec.env_allowlist {
+                assert!(
+                    !FORBIDDEN.iter().any(|f| f.eq_ignore_ascii_case(key)),
+                    "forbidden env var `{key}` in spec for {lang:?}"
+                );
+            }
+        }
+        assert_eq!(
+            LspLanguage::from_path(Path::new("App.m")),
+            Some(LspLanguage::ObjectiveC)
+        );
+        assert_eq!(
+            LspLanguage::from_path(Path::new("App.mm")),
+            Some(LspLanguage::ObjectiveCpp)
+        );
+        assert_eq!(
+            LspLanguage::from_path(Path::new("Main.fs")),
+            Some(LspLanguage::FSharp)
+        );
+        assert_eq!(
+            LspLanguage::from_path(Path::new("lib.ex")),
+            Some(LspLanguage::Elixir)
+        );
+        assert_eq!(
+            LspLanguage::from_path(Path::new("main.tf")),
+            Some(LspLanguage::Terraform)
+        );
+        assert_eq!(
+            LspLanguage::from_path(Path::new("Token.sol")),
+            Some(LspLanguage::Solidity)
+        );
     }
 }

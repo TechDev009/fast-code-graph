@@ -155,23 +155,9 @@ pub(crate) fn resolve_import_for_lang(
             resolver.resolve_ts_import(from_file, specifier)
         }
         Lang::Rust => resolver.resolve_rust_import(from_file, specifier),
-        Lang::Python
-        | Lang::Go
-        | Lang::Java
-        | Lang::C
-        | Lang::Cpp
-        | Lang::CSharp
-        | Lang::Ruby
-        | Lang::Php
-        | Lang::Bash
-        | Lang::Kotlin
-        | Lang::Swift
-        | Lang::Zig
-        | Lang::Html
-        | Lang::Css
-        | Lang::GenericCode
-        | Lang::Yaml
-        | Lang::Text => resolver.resolve_polyglot_import(lang, from_file, specifier),
+        l if l.is_polyglot_ast() || matches!(l, Lang::GenericCode | Lang::Yaml | Lang::Text) => {
+            resolver.resolve_polyglot_import(l, from_file, specifier)
+        }
         _ => None,
     }
 }

@@ -4,7 +4,7 @@ use clap::Subcommand;
 use fcg_core::{Engine, FcgError};
 use fcg_lsp::{
     format_diagnostics, format_locations, format_rename, format_status, format_symbols,
-    CallDirection, LspBroker, LspError,
+    CallDirection, LspBroker, LspError, TypeDirection,
 };
 
 #[derive(Debug, Subcommand)]
@@ -29,6 +29,23 @@ pub enum LspAction {
         #[arg(long, alias = "repo", default_value = ".")]
         path: PathBuf,
         #[arg(long, default_value_t = 25)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve `textDocument/implementation` targets at 1-indexed line/col.
+    Implementations {
+        /// Workspace-relative file path.
+        file: PathBuf,
+        /// 1-indexed line number.
+        #[arg(long)]
+        line: u32,
+        /// 1-indexed column number.
+        #[arg(long, default_value_t = 1)]
+        col: u32,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 50)]
         limit: usize,
         #[arg(long)]
         json: bool,
@@ -113,6 +130,26 @@ pub enum LspAction {
         #[arg(long)]
         json: bool,
     },
+    /// Query semantic type hierarchy (`supertypes` or `subtypes`) at 1-indexed line/col.
+    Types {
+        /// Workspace-relative file path.
+        file: PathBuf,
+        /// 1-indexed line number.
+        #[arg(long)]
+        line: u32,
+        /// 1-indexed column number.
+        #[arg(long, default_value_t = 1)]
+        col: u32,
+        /// Direction (`supertypes` or `subtypes`).
+        #[arg(long, default_value = "supertypes")]
+        direction: String,
+        #[arg(long, alias = "repo", default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Semantic cross-file rename via `textDocument/rename` (defaults to read-only diff preview).
     Rename {
         /// Workspace-relative file path.
@@ -176,6 +213,19 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
             let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let locs = broker.definition(&path, &file, line, col, limit)?;
             print_locations("definition", &file, line, col, &locs, json);
+            Ok(())
+        }
+        LspAction::Implementations {
+            file,
+            line,
+            col,
+            path,
+            limit,
+            json,
+        } => {
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let locs = broker.implementations(&path, &file, line, col, limit)?;
+            print_locations("implementations", &file, line, col, &locs, json);
             Ok(())
         }
         LspAction::References {
@@ -282,6 +332,43 @@ fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
                     println!(
                         "  {} {} {}:{}:{}{ext}",
                         edge.kind, edge.name, edge.path, edge.line, edge.col
+                    );
+                }
+            }
+            Ok(())
+        }
+        LspAction::Types {
+            file,
+            line,
+            col,
+            direction,
+            path,
+            limit,
+            json,
+        } => {
+            let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
+            let dir = TypeDirection::parse(&direction);
+            let items = broker.type_hierarchy(&path, &file, line, col, dir, limit)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&items).unwrap_or_default()
+                );
+            } else if items.is_empty() {
+                println!("types {}:{}:{}: 0 results", file.display(), line, col);
+            } else {
+                println!(
+                    "types {}:{}:{} ({}):",
+                    file.display(),
+                    line,
+                    col,
+                    items.len()
+                );
+                for item in &items {
+                    let ext = if item.external { " [external]" } else { "" };
+                    println!(
+                        "  {} {} {}:{}:{}{ext}",
+                        item.kind, item.name, item.path, item.line, item.col
                     );
                 }
             }

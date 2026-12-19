@@ -1,4 +1,5 @@
 pub mod generic;
+pub mod notebook;
 pub mod polyglot;
 pub mod rust;
 pub mod schemas_infra;
@@ -101,6 +102,18 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
     if !ast_eligible {
         return ParsedFile::empty(lang, bytes);
     }
+    if notebook::is_notebook_path(rel_path) {
+        return notebook::extract_notebook(bytes);
+    }
+    if web_sfc::is_astro_path(rel_path) {
+        let mut pf = web_sfc::extract_astro(bytes);
+        attach_frontend_page_route(rel_path, &mut pf);
+        return pf;
+    }
+
+    if lang.is_polyglot_ast() {
+        return polyglot::extract_polyglot(lang, bytes);
+    }
 
     match lang {
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
@@ -116,20 +129,6 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
             attach_frontend_page_route(rel_path, &mut pf);
             pf
         }
-        Lang::Python
-        | Lang::Go
-        | Lang::Java
-        | Lang::C
-        | Lang::Cpp
-        | Lang::CSharp
-        | Lang::Ruby
-        | Lang::Php
-        | Lang::Bash
-        | Lang::Kotlin
-        | Lang::Swift
-        | Lang::Zig
-        | Lang::Html
-        | Lang::Css => polyglot::extract_polyglot(lang, bytes),
         Lang::Markdown | Lang::Json | Lang::Toml => structured::extract_structured(lang, bytes),
         Lang::Yaml => {
             let mut pf = structured::extract_structured(lang, bytes);
@@ -164,6 +163,7 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
                 ParsedFile::empty(lang, bytes)
             }
         }
+        _ => ParsedFile::empty(lang, bytes),
     }
 }
 
