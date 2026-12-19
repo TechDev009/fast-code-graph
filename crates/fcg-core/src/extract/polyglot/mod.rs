@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use tree_sitter::{Language, Node, Parser};
 
+use super::shared::{AstCtx, ClassScope};
 use crate::ir::{
     compact_signature, Lang, ParsedFile, RawCall, RawImport, RawSymbol, RawTypeRef, SymbolKind,
     SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
@@ -36,9 +37,8 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
         lang,
         src: bytes,
         parsed: &mut parsed,
-        class_route_prefix: None,
+        class_scope: ClassScope::default(),
         var_types: HashMap::new(),
-        class_field_types: HashMap::new(),
         go_grpc_servers: HashMap::new(),
     };
     ctx.walk(tree.root_node(), None, None, 0);
@@ -69,25 +69,14 @@ pub(super) struct PolyCtx<'a> {
     pub(super) lang: Lang,
     pub(super) src: &'a [u8],
     pub(super) parsed: &'a mut ParsedFile,
-    pub(super) class_route_prefix: Option<String>,
+    pub(super) class_scope: ClassScope,
     pub(super) var_types: HashMap<String, String>,
-    pub(super) class_field_types: HashMap<String, String>,
     pub(super) go_grpc_servers: HashMap<String, String>,
 }
 
+super::shared::impl_ast_ctx!(PolyCtx, walk);
+
 impl<'a> PolyCtx<'a> {
-    pub(super) fn text(&self, node: Node<'_>) -> &'a str {
-        super::node_text(self.src, node)
-    }
-
-    pub(super) fn line_start(node: Node<'_>) -> u32 {
-        super::node_line_start(node)
-    }
-
-    pub(super) fn line_end(node: Node<'_>) -> u32 {
-        super::node_line_end(node)
-    }
-
     pub(super) fn sig_head(&self, node: Node<'_>) -> String {
         let raw = self.text(node);
         let cut = match self.lang {
@@ -145,19 +134,6 @@ impl<'a> PolyCtx<'a> {
             Lang::Html => self.walk_html(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Css => self.walk_css(node, enclosing_sym, parent_name, inherited_flags),
             _ => {}
-        }
-    }
-
-    pub(super) fn walk_children(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.walk(child, enclosing_sym, parent_name, inherited_flags);
         }
     }
 

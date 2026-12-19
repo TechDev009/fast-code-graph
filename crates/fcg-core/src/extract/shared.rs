@@ -1,4 +1,143 @@
+use std::collections::HashMap;
+
+use tree_sitter::Node;
+
 use crate::ir::{compact_signature, ParsedFile, RawCall, RawSymbol, SymbolKind, SYM_FLAG_EXPORTED};
+
+/// Shared AST context trait implemented by language extractors (`RustExtractCtx`, `PolyCtx`,
+/// `ExtractCtx`) so common node-inspection and symbol-push helpers live in one place.
+pub(crate) trait AstCtx<'a> {
+    fn src(&self) -> &'a [u8];
+    fn parsed_mut(&mut self) -> &mut ParsedFile;
+
+    fn text(&self, node: Node<'_>) -> &'a str {
+        super::node_text(self.src(), node)
+    }
+
+    fn line_start(node: Node<'_>) -> u32 {
+        super::node_line_start(node)
+    }
+
+    fn line_end(node: Node<'_>) -> u32 {
+        super::node_line_end(node)
+    }
+
+    fn sig_before_body(&self, node: Node<'_>) -> String {
+        super::sig_before_brace(self.src(), node)
+    }
+
+    fn push_symbol_with_sig(
+        &mut self,
+        name: String,
+        parent: Option<String>,
+        kind: SymbolKind,
+        node: Node<'_>,
+        signature: String,
+        flags: u8,
+    ) -> u32 {
+        super::push_raw_symbol(
+            self.parsed_mut(),
+            name,
+            parent,
+            kind,
+            node,
+            signature,
+            flags,
+        )
+    }
+
+    fn walk_node(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    );
+
+    fn walk_children(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        inherited_flags: u8,
+    ) {
+        for_each_child(node, |child| {
+            self.walk_node(child, enclosing_sym, parent_name, inherited_flags);
+        });
+    }
+}
+
+macro_rules! impl_ast_ctx {
+    ($ty:ident, $walk_method:ident) => {
+        impl<'a> $crate::extract::shared::AstCtx<'a> for $ty<'a> {
+            fn src(&self) -> &'a [u8] {
+                self.src
+            }
+
+            fn parsed_mut(&mut self) -> &mut $crate::ir::ParsedFile {
+                self.parsed
+            }
+
+            fn walk_node(
+                &mut self,
+                node: ::tree_sitter::Node<'_>,
+                enclosing_sym: Option<u32>,
+                parent_name: Option<&str>,
+                inherited_flags: u8,
+            ) {
+                self.$walk_method(node, enclosing_sym, parent_name, inherited_flags);
+            }
+        }
+    };
+}
+pub(crate) use impl_ast_ctx;
+
+/// Shared per-class state (controller route prefix + DI field types) used by class-based
+/// extractors (TypeScript/NestJS and Java/Spring).
+#[derive(Default)]
+pub(crate) struct ClassScope {
+    pub(crate) route_prefix: Option<String>,
+    pub(crate) field_types: HashMap<String, String>,
+}
+
+/// Iterate over direct children of `node` without repeating cursor boilerplate.
+pub(crate) fn for_each_child(node: Node<'_>, mut f: impl FnMut(Node<'_>)) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        f(child);
+    }
+}
+
+/// Extract typed parameter bindings (`name -> type`) from a function node's `parameters` list.
+pub(crate) fn record_param_types(
+    src: &[u8],
+    fn_node: Node<'_>,
+    param_kind: &str,
+    name_field: &str,
+    normalize_var: impl Fn(&str) -> String,
+    normalize_type: impl Fn(&str) -> String,
+    var_types: &mut HashMap<String, String>,
+) {
+    let Some(params) = fn_node.child_by_field_name("parameters") else {
+        return;
+    };
+    for_each_child(params, |child| {
+        if child.kind() != param_kind {
+            return;
+        }
+        let (Some(name_node), Some(ty_node)) = (
+            child.child_by_field_name(name_field),
+            child.child_by_field_name("type"),
+        ) else {
+            return;
+        };
+        let var = normalize_var(super::node_text(src, name_node));
+        let ty = normalize_type(super::node_text(src, ty_node));
+        if !var.is_empty() && !ty.is_empty() {
+            var_types.insert(var, ty);
+        }
+    });
+}
 
 /// Strip surrounding single, double, or backtick quotes from a string literal.
 pub(crate) fn unquote(s: &str) -> &str {

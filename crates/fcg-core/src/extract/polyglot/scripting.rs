@@ -2,7 +2,7 @@ use tree_sitter::Node;
 
 use crate::ir::{RawCall, RawImport, RawTypeRef, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 
-use super::super::shared::unquote;
+use super::super::shared::{unquote, AstCtx};
 use super::PolyCtx;
 
 impl<'a> PolyCtx<'a> {
@@ -158,19 +158,12 @@ impl<'a> PolyCtx<'a> {
             "method" | "singleton_method" => {
                 if let Some(n) = node.child_by_field_name("name") {
                     let name = self.text(n).to_owned();
-                    let kind = if parent_name.is_some() {
-                        SymbolKind::Method
-                    } else {
-                        SymbolKind::Function
-                    };
-                    let idx = self.push_symbol(
+                    self.push_fn_and_walk(
                         name,
-                        parent_name.map(str::to_owned),
-                        kind,
+                        parent_name,
                         node,
                         inherited_flags | SYM_FLAG_EXPORTED,
                     );
-                    self.walk_children(node, Some(idx), parent_name, inherited_flags);
                     return;
                 }
             }
@@ -250,19 +243,12 @@ impl<'a> PolyCtx<'a> {
             "function_definition" | "method_declaration" => {
                 if let Some(n) = node.child_by_field_name("name") {
                     let name = self.text(n).to_owned();
-                    let kind = if node.kind() == "method_declaration" {
-                        SymbolKind::Method
-                    } else {
-                        SymbolKind::Function
-                    };
-                    let idx = self.push_symbol(
+                    self.push_fn_and_walk(
                         name,
-                        parent_name.map(str::to_owned),
-                        kind,
+                        parent_name,
                         node,
                         inherited_flags | SYM_FLAG_EXPORTED,
                     );
-                    self.walk_children(node, Some(idx), parent_name, inherited_flags);
                     return;
                 }
             }

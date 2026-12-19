@@ -2,6 +2,7 @@ use tree_sitter::Node;
 
 use crate::ir::{compact_signature, RawCall, SymbolKind, SYM_FLAG_EXPORTED};
 
+use super::super::shared::AstCtx;
 use super::{extract_ts_type_name, join_route_path, ExtractCtx};
 
 impl<'a> ExtractCtx<'a> {
@@ -80,7 +81,7 @@ impl<'a> ExtractCtx<'a> {
         if decorators.is_empty() {
             return;
         }
-        let prefix = self.class_route_prefix.clone().unwrap_or_default();
+        let prefix = self.class_scope.route_prefix.clone().unwrap_or_default();
         let line = Self::line_start(method_node);
         for dec in decorators {
             let Some((dec_name, arg)) = self.parse_decorator(dec) else {
@@ -136,7 +137,7 @@ impl<'a> ExtractCtx<'a> {
                         .map(|t| extract_ts_type_name(self.text(t)))
                         .unwrap_or_default();
                     if !field_name.is_empty() && !ty.is_empty() {
-                        self.class_field_types.insert(field_name, ty.clone());
+                        self.class_scope.field_types.insert(field_name, ty.clone());
                         let raw = self.text(member);
                         if raw.contains("@Inject") || raw.contains("readonly ") {
                             self.parsed.calls.push(RawCall {
@@ -184,7 +185,7 @@ impl<'a> ExtractCtx<'a> {
                             || raw_param.contains("readonly ")
                             || raw_param.contains("@Inject");
                         if is_di_param {
-                            self.class_field_types.insert(field_name, ty.clone());
+                            self.class_scope.field_types.insert(field_name, ty.clone());
                             self.parsed.calls.push(RawCall {
                                 caller_sym_idx: Some(class_sym_idx),
                                 receiver: None,

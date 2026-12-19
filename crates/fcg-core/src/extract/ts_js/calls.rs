@@ -2,7 +2,7 @@ use tree_sitter::Node;
 
 use crate::ir::{compact_signature, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED};
 
-use super::super::shared::unquote;
+use super::super::shared::{unquote, AstCtx};
 use super::{
     is_http_route_method, is_ident_name, is_noisy_dom_event, is_tauri_wrapper_name,
     normalize_http_client_path, DeferredWrapperCall, ExtractCtx,
@@ -52,6 +52,72 @@ impl<'a> ExtractCtx<'a> {
         }
     }
 
+    fn record_tauri_invoke_call(
+        &mut self,
+        call_node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) -> bool {
+        let Some(cmd) = self.first_string_arg(call_node) else {
+            return false;
+        };
+        if is_ident_name(&cmd) {
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver: Some("__tauri__".to_owned()),
+                callee: cmd,
+                line,
+            });
+        }
+        true
+    }
+
+    fn record_nav_route_call(
+        &mut self,
+        call_node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        line: u32,
+    ) {
+        if let Some(raw_path) = self.first_route_arg(call_node) {
+            if let Some(nav_key) = crate::extract::normalize_nav_route(&raw_path) {
+                self.parsed.calls.push(RawCall {
+                    caller_sym_idx: enclosing_sym,
+                    receiver: None,
+                    callee: nav_key,
+                    line,
+                });
+            }
+        }
+    }
+
+    fn record_ident_callback_args(
+        &mut self,
+        call_node: Node<'_>,
+        caller_sym_idx: Option<u32>,
+        line_override: Option<u32>,
+    ) {
+        let Some(args) = call_node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut cursor = args.walk();
+        for arg in args.children(&mut cursor) {
+            if arg.kind() == "identifier" {
+                let name = self.text(arg);
+                if !matches!(
+                    name,
+                    "undefined" | "null" | "true" | "false" | "this" | "arguments"
+                ) {
+                    self.parsed.calls.push(RawCall {
+                        caller_sym_idx,
+                        receiver: None,
+                        callee: name.to_owned(),
+                        line: line_override.unwrap_or_else(|| Self::line_start(arg)),
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn handle_call(
         &mut self,
         node: Node<'_>,
@@ -82,35 +148,19 @@ impl<'a> ExtractCtx<'a> {
                     return None;
                 }
                 if matches!(callee.as_str(), "invoke" | "invokeWithTimeout") {
-                    if let Some(cmd) = self.first_string_arg(node) {
-                        if is_ident_name(&cmd) {
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: enclosing_sym,
-                                receiver: Some("__tauri__".to_owned()),
-                                callee: cmd,
-                                line,
-                            });
-                        }
-                    } else if let Some(fn_name) = parent_name {
-                        if let Some(arg0_ident) = self.first_ident_arg(node) {
-                            if let Some(pidx) =
-                                self.current_fn_params.iter().position(|p| p == &arg0_ident)
-                            {
-                                self.tauri_wrappers.insert(fn_name.to_owned(), pidx);
+                    if !self.record_tauri_invoke_call(node, enclosing_sym, line) {
+                        if let Some(fn_name) = parent_name {
+                            if let Some(arg0_ident) = self.first_ident_arg(node) {
+                                if let Some(pidx) =
+                                    self.current_fn_params.iter().position(|p| p == &arg0_ident)
+                                {
+                                    self.tauri_wrappers.insert(fn_name.to_owned(), pidx);
+                                }
                             }
                         }
                     }
                 } else if is_tauri_wrapper_name(&callee) {
-                    if let Some(cmd) = self.first_string_arg(node) {
-                        if is_ident_name(&cmd) {
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: enclosing_sym,
-                                receiver: Some("__tauri__".to_owned()),
-                                callee: cmd,
-                                line,
-                            });
-                        }
-                    }
+                    self.record_tauri_invoke_call(node, enclosing_sym, line);
                 } else if matches!(callee.as_str(), "addEventListener" | "dispatchEvent") {
                     if let Some(ridx) =
                         self.maybe_record_event_emitter(node, callee.as_str(), enclosing_sym, line)
@@ -140,16 +190,7 @@ impl<'a> ExtractCtx<'a> {
                     callee.as_str(),
                     "navigate" | "redirect" | "permanentRedirect" | "goto" | "navigateTo"
                 ) {
-                    if let Some(raw_path) = self.first_route_arg(node) {
-                        if let Some(nav_key) = crate::extract::normalize_nav_route(&raw_path) {
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: enclosing_sym,
-                                receiver: None,
-                                callee: nav_key,
-                                line,
-                            });
-                        }
-                    }
+                    self.record_nav_route_call(node, enclosing_sym, line);
                 }
                 if self.deferred_wrapper_calls.len() < 1_024
                     && !matches!(callee.as_str(), "invoke" | "invokeWithTimeout")
@@ -192,8 +233,9 @@ impl<'a> ExtractCtx<'a> {
                             .child_by_field_name("object")
                             .is_some_and(|inner| inner.kind() == "this");
                         if is_this {
-                            o.child_by_field_name("property")
-                                .and_then(|p| self.class_field_types.get(self.text(p)).cloned())
+                            o.child_by_field_name("property").and_then(|p| {
+                                self.class_scope.field_types.get(self.text(p)).cloned()
+                            })
                         } else {
                             None
                         }
@@ -203,17 +245,8 @@ impl<'a> ExtractCtx<'a> {
                 });
                 if let Some(prop) = func.child_by_field_name("property") {
                     let prop_name = self.text(prop);
-                    if prop_name == "invoke" {
-                        if let Some(cmd) = self.first_string_arg(node) {
-                            if is_ident_name(&cmd) {
-                                self.parsed.calls.push(RawCall {
-                                    caller_sym_idx: enclosing_sym,
-                                    receiver: Some("__tauri__".to_owned()),
-                                    callee: cmd,
-                                    line,
-                                });
-                            }
-                        }
+                    if prop_name == "invoke" || is_tauri_wrapper_name(prop_name) {
+                        self.record_tauri_invoke_call(node, enclosing_sym, line);
                     } else if matches!(prop_name, "emit" | "emitTo" | "listen" | "once") {
                         self.maybe_record_tauri_event(node, prop_name, enclosing_sym, line);
                         if matches!(prop_name, "emit" | "once") {
@@ -234,17 +267,6 @@ impl<'a> ExtractCtx<'a> {
                             self.maybe_record_event_emitter(node, prop_name, enclosing_sym, line)
                         {
                             route_enclosing = Some(ridx);
-                        }
-                    } else if is_tauri_wrapper_name(prop_name) {
-                        if let Some(cmd) = self.first_string_arg(node) {
-                            if is_ident_name(&cmd) {
-                                self.parsed.calls.push(RawCall {
-                                    caller_sym_idx: enclosing_sym,
-                                    receiver: Some("__tauri__".to_owned()),
-                                    callee: cmd,
-                                    line,
-                                });
-                            }
                         }
                     } else if prop_name == "publish" {
                         self.maybe_record_nifra_publish(node, enclosing_sym, line);
@@ -341,18 +363,7 @@ impl<'a> ExtractCtx<'a> {
                                 || lower.contains("location")
                         });
                         if recv_is_router {
-                            if let Some(raw_path) = self.first_route_arg(node) {
-                                if let Some(nav_key) =
-                                    crate::extract::normalize_nav_route(&raw_path)
-                                {
-                                    self.parsed.calls.push(RawCall {
-                                        caller_sym_idx: enclosing_sym,
-                                        receiver: None,
-                                        callee: nav_key,
-                                        line,
-                                    });
-                                }
-                            }
+                            self.record_nav_route_call(node, enclosing_sym, line);
                         }
                     }
                     if node.kind() == "call_expression"
@@ -392,25 +403,7 @@ impl<'a> ExtractCtx<'a> {
 
         // Also record bare identifier callback arguments (e.g. `.map(withToolMeta)`).
         if node.kind() == "call_expression" {
-            if let Some(args) = node.child_by_field_name("arguments") {
-                let mut cursor = args.walk();
-                for arg in args.children(&mut cursor) {
-                    if arg.kind() == "identifier" {
-                        let name = self.text(arg);
-                        if !matches!(
-                            name,
-                            "undefined" | "null" | "true" | "false" | "this" | "arguments"
-                        ) {
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: enclosing_sym,
-                                receiver: None,
-                                callee: name.to_owned(),
-                                line: Self::line_start(arg),
-                            });
-                        }
-                    }
-                }
-            }
+            self.record_ident_callback_args(node, enclosing_sym, None);
         }
         route_enclosing
     }
@@ -606,22 +599,7 @@ impl<'a> ExtractCtx<'a> {
                 compact_signature(&format!("TAURI_EVENT {ev}"), 150),
                 SYM_FLAG_EXPORTED,
             );
-            if let Some(args) = call_node.child_by_field_name("arguments") {
-                let mut cursor = args.walk();
-                for arg in args.children(&mut cursor) {
-                    if arg.kind() == "identifier" {
-                        let name = self.text(arg);
-                        if !matches!(name, "undefined" | "null" | "true" | "false") {
-                            self.parsed.calls.push(RawCall {
-                                caller_sym_idx: Some(route_idx),
-                                receiver: None,
-                                callee: name.to_owned(),
-                                line,
-                            });
-                        }
-                    }
-                }
-            }
+            self.record_ident_callback_args(call_node, Some(route_idx), Some(line));
         } else {
             self.parsed.calls.push(RawCall {
                 caller_sym_idx: enclosing_sym,

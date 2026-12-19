@@ -3,7 +3,7 @@ use std::path::Path;
 
 use roaring::RoaringBitmap;
 
-use crate::cas::{map_readonly, read_u32_le, IndexBacking};
+use crate::cas::{load_checked_u32_header, read_u32_le, IndexBacking};
 use crate::ids::FileId;
 use crate::FcgError;
 
@@ -195,18 +195,13 @@ impl TrigramIndex {
     }
 
     pub fn load(path: &Path) -> Result<Self, FcgError> {
-        let backing = map_readonly(path)?;
-        let bytes =
-            crate::cas::load_checked_header(&backing, HEADER_LEN, TRIGRAM_MAGIC, "trigram.idx")?;
-        let total_files = read_u32_le(bytes, 8)
-            .ok_or_else(|| FcgError::CorruptIndex("truncated trigram header".into()))?;
-        let count = read_u32_le(bytes, 12)
-            .ok_or_else(|| FcgError::CorruptIndex("truncated trigram count".into()))?;
+        let (backing, total_files, count) =
+            load_checked_u32_header(path, HEADER_LEN, TRIGRAM_MAGIC, "trigram.idx")?;
         let dir_end = (count as usize)
             .checked_mul(DIR_ENTRY_LEN)
             .and_then(|n| n.checked_add(HEADER_LEN))
             .ok_or_else(|| FcgError::CorruptIndex("trigram directory overflow".into()))?;
-        if dir_end > bytes.len() {
+        if dir_end > backing.len() {
             return Err(FcgError::CorruptIndex(
                 "trigram directory exceeds file length".into(),
             ));

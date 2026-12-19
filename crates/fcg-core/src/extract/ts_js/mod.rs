@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use tree_sitter::{Language, Node, Parser};
 
-use super::shared::unquote;
+use super::shared::{unquote, AstCtx, ClassScope};
 use crate::ir::{
     compact_signature, Lang, ParsedFile, RawImport, RawReexport, RawTypeRef, SymbolKind,
     SYM_FLAG_DEFAULT_EXPORT, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
@@ -38,9 +38,8 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
     let mut ctx = ExtractCtx {
         src: bytes,
         parsed: &mut parsed,
-        class_route_prefix: None,
+        class_scope: ClassScope::default(),
         var_types: HashMap::new(),
-        class_field_types: HashMap::new(),
         current_fn_params: Vec::new(),
         tauri_wrappers: HashMap::new(),
         deferred_wrapper_calls: Vec::new(),
@@ -63,29 +62,37 @@ pub(super) struct DeferredWrapperCall {
 pub(super) struct ExtractCtx<'a> {
     pub(super) src: &'a [u8],
     pub(super) parsed: &'a mut ParsedFile,
-    pub(super) class_route_prefix: Option<String>,
+    pub(super) class_scope: ClassScope,
     pub(super) var_types: HashMap<String, String>,
-    pub(super) class_field_types: HashMap<String, String>,
     pub(super) current_fn_params: Vec<String>,
     pub(super) tauri_wrappers: HashMap<String, usize>,
     pub(super) deferred_wrapper_calls: Vec<DeferredWrapperCall>,
     pub(super) file_middlewares: Vec<(String, String)>,
 }
 
+super::shared::impl_ast_ctx!(ExtractCtx, visit_node);
+
 impl<'a> ExtractCtx<'a> {
-    pub(super) fn text(&self, node: Node<'_>) -> &'a str {
-        super::node_text(self.src, node)
+    fn walk_scoped_fn_children(
+        &mut self,
+        fn_node: Node<'_>,
+        sym_idx: u32,
+        parent_name: Option<&str>,
+        flags: u8,
+    ) {
+        let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+        let saved_params = std::mem::take(&mut self.current_fn_params);
+        self.record_ts_param_types(fn_node);
+        self.walk_children(fn_node, Some(sym_idx), parent_name, flags);
+        self.current_fn_params = saved_params;
+        if let Some(prev) = saved_types {
+            self.var_types = prev;
+        } else {
+            self.var_types.clear();
+        }
     }
 
-    pub(super) fn line_start(node: Node<'_>) -> u32 {
-        super::node_line_start(node)
-    }
-
-    pub(super) fn sig_before_body(&self, node: Node<'_>) -> String {
-        super::sig_before_brace(self.src, node)
-    }
-
-    pub(super) fn walk_node(
+    pub(super) fn visit_node(
         &mut self,
         node: Node<'_>,
         enclosing_sym: Option<u32>,
@@ -112,16 +119,7 @@ impl<'a> ExtractCtx<'a> {
                         self.sig_before_body(node),
                         inherited_flags,
                     );
-                    let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
-                    let saved_params = std::mem::take(&mut self.current_fn_params);
-                    self.record_ts_param_types(node);
-                    self.walk_children(node, Some(sym_idx), Some(&name), inherited_flags);
-                    self.current_fn_params = saved_params;
-                    if let Some(prev) = saved_types {
-                        self.var_types = prev;
-                    } else {
-                        self.var_types.clear();
-                    }
+                    self.walk_scoped_fn_children(node, sym_idx, Some(&name), inherited_flags);
                     return;
                 }
             }
@@ -137,14 +135,12 @@ impl<'a> ExtractCtx<'a> {
                         inherited_flags,
                     );
                     self.extract_class_heritage(node, sym_idx);
-                    let prev_prefix = self.class_route_prefix.take();
-                    let prev_fields = std::mem::take(&mut self.class_field_types);
-                    self.class_route_prefix = self.extract_nestjs_controller_prefix(node);
+                    let prev_scope = std::mem::take(&mut self.class_scope);
+                    self.class_scope.route_prefix = self.extract_nestjs_controller_prefix(node);
                     // Pre-scan class fields & constructor DI (`@Inject`, `private readonly svc: BillingService`)
                     self.record_class_di_fields(node, sym_idx);
                     self.walk_children(node, Some(sym_idx), Some(&name), inherited_flags);
-                    self.class_route_prefix = prev_prefix;
-                    self.class_field_types = prev_fields;
+                    self.class_scope = prev_scope;
                     return;
                 }
             }
@@ -160,16 +156,7 @@ impl<'a> ExtractCtx<'a> {
                         inherited_flags,
                     );
                     self.maybe_record_nestjs_method_route(node, &name);
-                    let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
-                    let saved_params = std::mem::take(&mut self.current_fn_params);
-                    self.record_ts_param_types(node);
-                    self.walk_children(node, Some(sym_idx), parent_name, inherited_flags);
-                    self.current_fn_params = saved_params;
-                    if let Some(prev) = saved_types {
-                        self.var_types = prev;
-                    } else {
-                        self.var_types.clear();
-                    }
+                    self.walk_scoped_fn_children(node, sym_idx, parent_name, inherited_flags);
                     return;
                 }
             }
@@ -259,19 +246,6 @@ impl<'a> ExtractCtx<'a> {
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
     }
 
-    pub(super) fn walk_children(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.walk_node(child, enclosing_sym, parent_name, inherited_flags);
-        }
-    }
-
     pub(super) fn push_symbol(
         &mut self,
         name: String,
@@ -281,7 +255,7 @@ impl<'a> ExtractCtx<'a> {
         signature: String,
         flags: u8,
     ) -> u32 {
-        super::push_raw_symbol(self.parsed, name, parent, kind, node, signature, flags)
+        self.push_symbol_with_sig(name, parent, kind, node, signature, flags)
     }
 
     fn handle_export(

@@ -2,7 +2,9 @@ use tree_sitter::Node;
 
 use crate::ir::RawCall;
 
-use super::super::shared::{push_route_handler, push_route_symbol, unquote};
+use super::super::shared::{
+    push_route_handler, push_route_symbol, record_param_types, unquote, AstCtx,
+};
 use super::{simple_java_or_go_type, PolyCtx};
 
 impl<'a> PolyCtx<'a> {
@@ -326,7 +328,7 @@ impl<'a> PolyCtx<'a> {
                 };
                 if let Some(m) = http_method {
                     let sub = extract_annotation_path(raw).unwrap_or_default();
-                    let full = combine_route_paths(self.class_route_prefix.as_deref(), &sub);
+                    let full = combine_route_paths(self.class_scope.route_prefix.as_deref(), &sub);
                     if !full.is_empty() {
                         routes.push((m.to_owned(), full, Self::line_start(ann)));
                     }
@@ -371,28 +373,15 @@ impl<'a> PolyCtx<'a> {
     }
 
     pub(super) fn record_go_param_types(&mut self, fn_node: Node<'_>) {
-        let Some(params) = fn_node.child_by_field_name("parameters") else {
-            return;
-        };
-        let mut cursor = params.walk();
-        for child in params.children(&mut cursor) {
-            if child.kind() != "parameter_declaration" {
-                continue;
-            }
-            let Some(ty_node) = child.child_by_field_name("type") else {
-                continue;
-            };
-            let ty = simple_java_or_go_type(self.text(ty_node));
-            if ty.is_empty() {
-                continue;
-            }
-            if let Some(name_node) = child.child_by_field_name("name") {
-                let var = self.text(name_node).trim().to_owned();
-                if !var.is_empty() {
-                    self.var_types.insert(var, ty);
-                }
-            }
-        }
+        record_param_types(
+            self.src,
+            fn_node,
+            "parameter_declaration",
+            "name",
+            |raw| raw.trim().to_owned(),
+            simple_java_or_go_type,
+            &mut self.var_types,
+        );
     }
 
     pub(super) fn record_go_short_var_client(&mut self, node: Node<'_>) {
@@ -477,7 +466,7 @@ impl<'a> PolyCtx<'a> {
                     if let Some(name_node) = child.child_by_field_name("name") {
                         let field_name = self.text(name_node).trim().to_owned();
                         if !field_name.is_empty() {
-                            self.class_field_types.insert(field_name, ty.clone());
+                            self.class_scope.field_types.insert(field_name, ty.clone());
                             if is_di {
                                 self.parsed.calls.push(RawCall {
                                     caller_sym_idx: Some(class_sym_idx),
@@ -494,26 +483,15 @@ impl<'a> PolyCtx<'a> {
     }
 
     pub(super) fn record_java_param_types(&mut self, method_node: Node<'_>) {
-        let Some(params) = method_node.child_by_field_name("parameters") else {
-            return;
-        };
-        let mut cursor = params.walk();
-        for child in params.children(&mut cursor) {
-            if child.kind() != "formal_parameter" {
-                continue;
-            }
-            let (Some(ty_node), Some(name_node)) = (
-                child.child_by_field_name("type"),
-                child.child_by_field_name("name"),
-            ) else {
-                continue;
-            };
-            let ty = simple_java_or_go_type(self.text(ty_node));
-            let var = self.text(name_node).trim().to_owned();
-            if !ty.is_empty() && !var.is_empty() {
-                self.var_types.insert(var, ty);
-            }
-        }
+        record_param_types(
+            self.src,
+            method_node,
+            "formal_parameter",
+            "name",
+            |raw| raw.trim().to_owned(),
+            simple_java_or_go_type,
+            &mut self.var_types,
+        );
     }
 }
 

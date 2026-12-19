@@ -1,8 +1,8 @@
 use tree_sitter::Node;
 
-use crate::ir::{compact_signature, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED};
+use crate::ir::{compact_signature, RawCall, SymbolKind, SYM_FLAG_EXPORTED};
 
-use super::super::shared::unquote;
+use super::super::shared::{unquote, AstCtx};
 use super::PolyCtx;
 
 impl<'a> PolyCtx<'a> {
@@ -38,13 +38,7 @@ impl<'a> PolyCtx<'a> {
                         if let Some(arg) = parts.next() {
                             let spec = unquote(arg).to_owned();
                             if !spec.is_empty() {
-                                self.parsed.imports.push(RawImport {
-                                    specifier: spec,
-                                    names: Vec::new(),
-                                    namespace: None,
-                                    line: Self::line_start(node),
-                                    is_type_only: false,
-                                });
+                                self.push_import(spec, Vec::new(), None, node);
                             }
                         }
                         return;

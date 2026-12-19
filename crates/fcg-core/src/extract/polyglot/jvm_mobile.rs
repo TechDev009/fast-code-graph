@@ -2,6 +2,7 @@ use tree_sitter::Node;
 
 use crate::ir::{RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 
+use super::super::shared::AstCtx;
 use super::{first_identifier_text, visibility_export_flag, PolyCtx};
 
 impl<'a> PolyCtx<'a> {
@@ -37,13 +38,11 @@ impl<'a> PolyCtx<'a> {
                         node,
                         flags,
                     );
-                    let prev_prefix = self.class_route_prefix.take();
-                    let prev_fields = std::mem::take(&mut self.class_field_types);
-                    self.class_route_prefix = self.extract_spring_class_prefix(node);
+                    let prev_scope = std::mem::take(&mut self.class_scope);
+                    self.class_scope.route_prefix = self.extract_spring_class_prefix(node);
                     self.record_java_di_fields(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), flags);
-                    self.class_route_prefix = prev_prefix;
-                    self.class_field_types = prev_fields;
+                    self.class_scope = prev_scope;
                     return;
                 }
             }
@@ -113,7 +112,7 @@ impl<'a> PolyCtx<'a> {
                         let field = raw.strip_prefix("this.").unwrap_or(raw);
                         self.var_types
                             .get(field)
-                            .or_else(|| self.class_field_types.get(field))
+                            .or_else(|| self.class_scope.field_types.get(field))
                             .cloned()
                             .unwrap_or_else(|| raw.to_owned())
                     });

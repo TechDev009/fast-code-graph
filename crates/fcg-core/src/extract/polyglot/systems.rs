@@ -5,7 +5,7 @@ use crate::ir::{
     SYM_FLAG_IS_TEST,
 };
 
-use super::super::shared::unquote;
+use super::super::shared::{unquote, AstCtx};
 use super::{first_identifier_text, simple_java_or_go_type, PolyCtx};
 
 impl<'a> PolyCtx<'a> {
@@ -193,13 +193,7 @@ impl<'a> PolyCtx<'a> {
                         .trim_matches(|c| c == '<' || c == '>')
                         .to_owned();
                     if !spec.is_empty() {
-                        self.parsed.imports.push(RawImport {
-                            specifier: spec,
-                            names: Vec::new(),
-                            namespace: None,
-                            line: Self::line_start(node),
-                            is_type_only: false,
-                        });
+                        self.push_import(spec, Vec::new(), None, node);
                     }
                 }
                 return;

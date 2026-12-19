@@ -2,7 +2,7 @@ use tree_sitter::Node;
 
 use crate::ir::{compact_signature, RawCall, SymbolKind, SYM_FLAG_EXPORTED};
 
-use super::super::shared::unquote;
+use super::super::shared::{unquote, AstCtx};
 use super::ExtractCtx;
 
 impl<'a> ExtractCtx<'a> {
