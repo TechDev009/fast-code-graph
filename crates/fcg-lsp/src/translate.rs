@@ -454,6 +454,250 @@ fn symbol_kind_name(kind: u64) -> &'static str {
     }
 }
 
+/// Compact completion item returned by `textDocument/completion`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspCompletionItem {
+    pub label: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insert_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_text: Option<String>,
+}
+
+/// Parameter entry inside an `LspSignatureInfo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSignatureParameter {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+}
+
+/// Single overload signature returned by `textDocument/signatureHelp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSignatureInfo {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<LspSignatureParameter>,
+}
+
+/// Active signature help payload returned by `textDocument/signatureHelp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspSignatureHelp {
+    pub signatures: Vec<LspSignatureInfo>,
+    pub active_signature: usize,
+    pub active_parameter: usize,
+}
+
+fn completion_kind_name(kind: u64) -> &'static str {
+    match kind {
+        1 => "text",
+        2 => "method",
+        3 => "function",
+        4 => "constructor",
+        5 => "field",
+        6 => "variable",
+        7 => "class",
+        8 => "interface",
+        9 => "module",
+        10 => "property",
+        11 => "unit",
+        12 => "value",
+        13 => "enum",
+        14 => "keyword",
+        15 => "snippet",
+        16 => "color",
+        17 => "file",
+        18 => "reference",
+        19 => "folder",
+        20 => "enum_member",
+        21 => "constant",
+        22 => "struct",
+        23 => "event",
+        24 => "operator",
+        25 => "type_param",
+        _ => "text",
+    }
+}
+
+fn extract_markup_doc(val: Option<&Value>) -> Option<String> {
+    let raw = match val? {
+        Value::String(s) => s.as_str(),
+        Value::Object(map) => map.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    let clean = sanitize_text(raw.trim());
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Translates an LSP `CompletionItem[] | CompletionList | null` response into compact items.
+pub fn parse_completions(value: &Value, limit: usize) -> Vec<LspCompletionItem> {
+    let cap = limit.max(1);
+    let items: &[Value] = match value {
+        Value::Array(arr) => arr.as_slice(),
+        Value::Object(map) => map
+            .get("items")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        _ => return Vec::new(),
+    };
+
+    let mut out = Vec::with_capacity(items.len().min(cap));
+    for item in items {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(raw_label) = item.get("label").and_then(Value::as_str) else {
+            continue;
+        };
+        let label = sanitize_text(raw_label);
+        if label.is_empty() {
+            continue;
+        }
+        let kind_num = item.get("kind").and_then(Value::as_u64).unwrap_or(1);
+        let detail = item
+            .get("detail")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.trim().is_empty());
+        let documentation = extract_markup_doc(item.get("documentation"));
+        let insert_text = item
+            .get("textEdit")
+            .and_then(|te| te.get("newText"))
+            .and_then(Value::as_str)
+            .or_else(|| item.get("insertText").and_then(Value::as_str))
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty() && s != &label);
+        let sort_text = item
+            .get("sortText")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty());
+        let filter_text = item
+            .get("filterText")
+            .and_then(Value::as_str)
+            .map(sanitize_text)
+            .filter(|s| !s.is_empty() && s != &label);
+
+        out.push(LspCompletionItem {
+            label,
+            kind: completion_kind_name(kind_num).to_owned(),
+            detail,
+            documentation,
+            insert_text,
+            sort_text,
+            filter_text,
+        });
+    }
+    out
+}
+
+fn slice_utf16(text: &str, start_u16: usize, end_u16: usize) -> Option<String> {
+    if start_u16 >= end_u16 {
+        return None;
+    }
+    let mut byte_start = None;
+    let mut byte_end = None;
+    let mut u16_pos = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if u16_pos == start_u16 {
+            byte_start = Some(byte_idx);
+        }
+        u16_pos += ch.len_utf16();
+        if u16_pos == end_u16 {
+            byte_end = Some(byte_idx + ch.len_utf8());
+            break;
+        }
+    }
+    if byte_end.is_none() && u16_pos >= end_u16 {
+        byte_end = Some(text.len());
+    }
+    match (byte_start, byte_end) {
+        (Some(s), Some(e)) if s < e => Some(text[s..e].to_owned()),
+        _ => None,
+    }
+}
+
+/// Translates an LSP `SignatureHelp | null` response into a sanitized `LspSignatureHelp`.
+pub fn parse_signature_help(value: &Value) -> Option<LspSignatureHelp> {
+    if value.is_null() {
+        return None;
+    }
+    let raw_sigs = value.get("signatures").and_then(Value::as_array)?;
+    let mut signatures = Vec::new();
+    for sig in raw_sigs.iter().take(8) {
+        let Some(raw_label) = sig.get("label").and_then(Value::as_str) else {
+            continue;
+        };
+        let label = sanitize_text(raw_label);
+        if label.is_empty() {
+            continue;
+        }
+        let documentation = extract_markup_doc(sig.get("documentation"));
+        let mut parameters = Vec::new();
+        if let Some(raw_params) = sig.get("parameters").and_then(Value::as_array) {
+            for param in raw_params.iter().take(32) {
+                let param_label = match param.get("label") {
+                    Some(Value::String(s)) => Some(sanitize_text(s)),
+                    Some(Value::Array(pair)) if pair.len() == 2 => {
+                        let start = pair[0].as_u64().map(|n| n as usize);
+                        let end = pair[1].as_u64().map(|n| n as usize);
+                        match (start, end) {
+                            (Some(s), Some(e)) => {
+                                slice_utf16(raw_label, s, e).map(|p| sanitize_text(&p))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(pl) = param_label.filter(|s| !s.is_empty()) {
+                    parameters.push(LspSignatureParameter {
+                        label: pl,
+                        documentation: extract_markup_doc(param.get("documentation")),
+                    });
+                }
+            }
+        }
+        signatures.push(LspSignatureInfo {
+            label,
+            documentation,
+            parameters,
+        });
+    }
+    if signatures.is_empty() {
+        return None;
+    }
+    let active_signature = value
+        .get("activeSignature")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).min(signatures.len().saturating_sub(1)))
+        .unwrap_or(0);
+    let active_parameter = value
+        .get("activeParameter")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(0);
+    Some(LspSignatureHelp {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
+}
+
 /// Formats locations as compact, token-efficient lines.
 pub fn format_locations(header: &str, locs: &[LspLocation]) -> String {
     if locs.is_empty() {

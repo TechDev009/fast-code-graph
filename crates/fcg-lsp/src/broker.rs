@@ -13,8 +13,9 @@ use crate::registry::{
 use crate::rename::{plan_and_optionally_apply_workspace_edit, validate_new_name, LspRenameResult};
 use crate::security::{canonicalize_root, is_sensitive_rel_path, resolve_contained_file};
 use crate::translate::{
-    parse_call_hierarchy, parse_diagnostics, parse_document_symbols, parse_hover, parse_locations,
-    CallDirection, LspCallEdge, LspDiagnostic, LspHover, LspLocation, LspServerStatus,
+    parse_call_hierarchy, parse_completions, parse_diagnostics, parse_document_symbols,
+    parse_hover, parse_locations, parse_signature_help, CallDirection, LspCallEdge,
+    LspCompletionItem, LspDiagnostic, LspHover, LspLocation, LspServerStatus, LspSignatureHelp,
     LspStatusReport, LspSymbol,
 };
 
@@ -68,6 +69,8 @@ struct PreparedQuery {
     client: Arc<LspClient>,
     key: PoolKey,
     timeout: Duration,
+    doc_changed: bool,
+    prev_diag_gen: u64,
 }
 
 #[derive(Default)]
@@ -333,16 +336,54 @@ impl LspBroker {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default()
+        } else if q.doc_changed || q.prev_diag_gen == 0 {
+            q.client.wait_for_diagnostics_after(
+                &q.canonical_file,
+                q.prev_diag_gen,
+                Duration::from_millis(1800),
+            )
         } else {
-            let mut cached = q.client.cached_diagnostics(&q.canonical_file);
-            if cached.is_empty() {
-                std::thread::sleep(Duration::from_millis(120));
-                cached = q.client.cached_diagnostics(&q.canonical_file);
-            }
-            cached
+            q.client.cached_diagnostics(&q.canonical_file)
         };
 
         Ok(parse_diagnostics(&q.rel, &items, severity_filter, limit))
+    }
+
+    /// Resolves `textDocument/completion` at 1-indexed `(line, col)` with optional in-memory buffer.
+    pub fn completion(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<Vec<LspCompletionItem>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let params = position_params(&q.uri, line, col);
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/completion", params, q.timeout)
+        })?;
+        Ok(parse_completions(&raw, limit))
+    }
+
+    /// Resolves `textDocument/signatureHelp` at 1-indexed `(line, col)` with optional in-memory buffer.
+    pub fn signature_help(
+        &self,
+        root: &Path,
+        file: &Path,
+        line: u32,
+        col: u32,
+        text_override: Option<&str>,
+    ) -> Result<Option<LspSignatureHelp>, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, text_override)?;
+        let params = position_params(&q.uri, line, col);
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/signatureHelp", params, q.timeout)
+        })?;
+        Ok(parse_signature_help(&raw))
     }
 
     /// Returns document symbols (`textDocument/documentSymbol`) for `file`.
@@ -453,7 +494,8 @@ impl LspBroker {
             };
             (t, inner.config.readiness_timeout)
         };
-        let uri = client.ensure_document_synced_with_content(
+        let prev_diag_gen = client.diagnostics_generation(&canonical_file);
+        let (uri, doc_changed) = client.ensure_document_synced_with_content(
             &canonical_file,
             lang.lsp_language_id(&canonical_file),
             text_override,
@@ -471,6 +513,8 @@ impl LspBroker {
             client,
             key,
             timeout,
+            doc_changed,
+            prev_diag_gen,
         })
     }
 

@@ -86,6 +86,8 @@ fn handle_rpc(
                     "lsp/references",
                     "lsp/hover",
                     "lsp/diagnostics",
+                    "lsp/completion",
+                    "lsp/signature_help",
                     "lsp/symbols",
                     "lsp/call_hierarchy",
                     "lsp/renamePreview"
@@ -147,6 +149,31 @@ fn handle_rpc(
                 text_override,
             )?;
             Ok(serde_json::to_value(diags)?)
+        }
+        "lsp/completion" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let text_override = params.get("text").and_then(Value::as_str);
+            let limit = opt_usize(params, "limit", 60).min(200);
+            let items = broker.completion(
+                canonical_root,
+                Path::new(file),
+                line,
+                col,
+                limit,
+                text_override,
+            )?;
+            Ok(serde_json::to_value(items)?)
+        }
+        "lsp/signature_help" => {
+            let file = req_str(params, "path")?;
+            let line = req_u32(params, "line")?;
+            let col = req_u32(params, "col")?;
+            let text_override = params.get("text").and_then(Value::as_str);
+            let help =
+                broker.signature_help(canonical_root, Path::new(file), line, col, text_override)?;
+            Ok(serde_json::to_value(help)?)
         }
         "lsp/symbols" => {
             let file = req_str(params, "path")?;
