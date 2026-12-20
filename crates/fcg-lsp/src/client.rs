@@ -489,18 +489,6 @@ impl LspClient {
         Ok(())
     }
 
-    /// Ensures `canonical_path` is opened and up-to-date on the language server using
-    /// content hashing (`blake3`) so on-disk edits are reflected before querying.
-    pub fn ensure_document_synced(
-        &self,
-        canonical_path: &Path,
-        language_id: &str,
-    ) -> Result<String, LspError> {
-        let (uri, _) =
-            self.ensure_document_synced_with_content(canonical_path, language_id, None)?;
-        Ok(uri)
-    }
-
     /// Ensures `canonical_path` is opened and up-to-date on the language server, preferring
     /// an optional in-memory `text_override` buffer (never written to disk) when provided.
     /// Returns `(uri, doc_changed)` where `doc_changed` is `true` if `didOpen`/`didChange` was sent.
