@@ -281,6 +281,9 @@ pub(crate) enum Command {
         /// Opt-in flag to expose `fcg_edit_symbol` and `fcg_lsp_rename` (both default to preview-only).
         #[arg(long)]
         allow_edits: bool,
+        /// Opt-in flag to expose read-only `fcg_audit`, `fcg_clones`, and `fcg_query`.
+        #[arg(long)]
+        allow_analysis: bool,
     },
     /// AST-bounded symbolic code editor (`replace`, `insert-before`, `insert-after`, `delete`; preview-only by default).
     Edit {

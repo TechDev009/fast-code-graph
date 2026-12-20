@@ -40,6 +40,7 @@ fn fcg_edit_symbol_batch_ops_are_atomic_and_invalidate_slice_cache() {
     let opts = McpServeOptions {
         explore_only: false,
         allow_edits: true,
+        allow_analysis: false,
     };
 
     // Prime SliceSessionCache for both files.
@@ -195,6 +196,7 @@ fn fcg_edit_symbol_verify_lsp_gates_apply_consistently_and_schema_exposes_new_fi
     let opts = McpServeOptions {
         explore_only: false,
         allow_edits: true,
+        allow_analysis: false,
     };
     let rw_list = handle_request_with_options(
         &engine,

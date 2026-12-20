@@ -317,13 +317,15 @@ fn run_cli() -> ExitCode {
             path,
             explore_only,
             allow_edits,
+            allow_analysis,
         } => {
-            if explore_only || allow_edits {
+            if explore_only || allow_edits || allow_analysis {
                 fcg_mcp::serve_stdio_with_config(
                     &path,
                     fcg_mcp::McpServeOptions {
                         explore_only,
                         allow_edits,
+                        allow_analysis,
                     },
                 )
             } else {

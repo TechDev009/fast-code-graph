@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 use crate::McpServeOptions;
 
-fn read_only_annotations() -> Value {
+pub(crate) fn read_only_annotations() -> Value {
     json!({
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -138,6 +138,9 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
         if opts.allow_edits {
             tools.extend(opt_in_edit_tool_definitions());
         }
+        if opts.allow_analysis {
+            tools.extend(crate::analysis_tools::opt_in_analysis_tool_definitions());
+        }
         return Value::Array(tools);
     }
 
@@ -226,6 +229,11 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
     if opts.allow_edits {
         if let Some(arr) = tools.as_array_mut() {
             arr.extend(opt_in_edit_tool_definitions());
+        }
+    }
+    if opts.allow_analysis {
+        if let Some(arr) = tools.as_array_mut() {
+            arr.extend(crate::analysis_tools::opt_in_analysis_tool_definitions());
         }
     }
     tools

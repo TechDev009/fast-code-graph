@@ -25,6 +25,8 @@ pub struct McpServeOptions {
     pub explore_only: bool,
     /// Opt-in flag to expose `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
     pub allow_edits: bool,
+    /// Opt-in flag to expose read-only `fcg_audit`, `fcg_clones`, and `fcg_query`.
+    pub allow_analysis: bool,
 }
 
 /// Runs the JSON-RPC 2.0 MCP server over stdin/stdout (newline-delimited JSON) with a
@@ -38,6 +40,7 @@ pub fn serve_stdio(repo_root: &Path) -> Result<(), FcgError> {
         McpServeOptions {
             explore_only,
             allow_edits: false,
+            allow_analysis: false,
         },
     )
 }
@@ -49,6 +52,7 @@ pub fn serve_stdio_with_options(repo_root: &Path, explore_only: bool) -> Result<
         McpServeOptions {
             explore_only,
             allow_edits: false,
+            allow_analysis: false,
         },
     )
 }
@@ -195,6 +199,7 @@ pub(crate) fn handle_request(
         McpServeOptions {
             explore_only,
             allow_edits: false,
+            allow_analysis: false,
         },
         seen_slices,
         &lsp_broker,
@@ -227,7 +232,7 @@ pub(crate) fn handle_request_with_options(
         "tools/call" => handle_tool_call(
             engine,
             freshness,
-            opts.allow_edits,
+            opts,
             seen_slices,
             lsp_broker,
             req.get("params"),
