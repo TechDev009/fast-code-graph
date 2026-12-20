@@ -7,6 +7,7 @@ pub mod registry;
 pub mod rename;
 pub mod security;
 pub mod serve;
+pub mod speculative;
 pub mod translate;
 pub mod user_config;
 
@@ -15,6 +16,9 @@ pub use error::LspError;
 pub use registry::{LspLanguage, ServerSpec};
 pub use rename::{format_rename, LspFileRenamePlan, LspRenameResult};
 pub use serve::serve_stdio;
+pub use speculative::{
+    check_speculative_edits, compute_new_diagnostics, SpeculativeCheckReport, VirtualEdit,
+};
 pub use translate::{
     format_diagnostics, format_locations, format_status, format_symbols, CallDirection,
     LspCallEdge, LspCodeAction, LspCompletionItem, LspDiagnostic, LspHover, LspLocation,

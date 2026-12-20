@@ -1,6 +1,8 @@
 mod edit;
 mod install;
 mod lsp;
+mod semantic;
+mod semantic_args;
 mod ui;
 mod update;
 
@@ -303,6 +305,11 @@ fn run_cli() -> ExitCode {
             json,
         } => run_review(&path, cli.no_sync, &git_ref, hops, markdown, json),
         Command::Workspace { file, path, action } => run_workspace(file.as_deref(), &path, action),
+        Command::Enrich(args) => semantic::run_enrich(args, cli.no_sync),
+        Command::VerifyEdit(args) => semantic::run_verify_edit(args, cli.no_sync),
+        Command::Audit(args) => semantic::run_audit_cmd(args, cli.no_sync),
+        Command::Clones(args) => semantic::run_clones_cmd(args, cli.no_sync),
+        Command::Query(args) => semantic::run_query_cmd(args, cli.no_sync),
         Command::Mcp {
             path,
             explore_only,

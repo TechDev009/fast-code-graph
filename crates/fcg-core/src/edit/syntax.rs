@@ -4,18 +4,7 @@ type SyntaxRegression = (usize, usize, Option<(u32, u32)>);
 
 use crate::ir::Lang;
 
-pub(crate) fn check_syntax_regression(
-    lang: Lang,
-    old_bytes: &[u8],
-    new_bytes: &[u8],
-) -> Option<SyntaxRegression> {
-    let ts_lang = ts_language_for_syntax_gate(lang)?;
-    let (old_count, _) = count_syntax_errors(&ts_lang, old_bytes)?;
-    let (new_count, first_pos) = count_syntax_errors(&ts_lang, new_bytes)?;
-    Some((old_count, new_count, first_pos))
-}
-
-fn ts_language_for_syntax_gate(lang: Lang) -> Option<Language> {
+pub(crate) fn ts_language_for_lang(lang: Lang) -> Option<Language> {
     match lang {
         Lang::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
         Lang::TypeScript => Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
@@ -23,6 +12,17 @@ fn ts_language_for_syntax_gate(lang: Lang) -> Option<Language> {
         Lang::JavaScript => Some(tree_sitter_javascript::LANGUAGE.into()),
         other => crate::extract::polyglot::ts_language(other),
     }
+}
+
+pub(crate) fn check_syntax_regression(
+    lang: Lang,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+) -> Option<SyntaxRegression> {
+    let ts_lang = ts_language_for_lang(lang)?;
+    let (old_count, _) = count_syntax_errors(&ts_lang, old_bytes)?;
+    let (new_count, first_pos) = count_syntax_errors(&ts_lang, new_bytes)?;
+    Some((old_count, new_count, first_pos))
 }
 
 fn count_syntax_errors(ts_lang: &Language, bytes: &[u8]) -> Option<(usize, Option<(u32, u32)>)> {

@@ -10,17 +10,31 @@ use crate::resolve::WorkspaceResolver;
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::resolve::{
     camel_to_snake, file_stem, is_builtin_receiver, langs_compatible_for_heuristic,
-    resolve_exported_symbol, resolve_import_for_lang, same_parent_dir,
+    resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, same_parent_dir,
 };
 use super::types::{
     BuildSymbol, EdgeKind, PackedEdge, ReexportMap, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
-    EDGE_FLAG_IS_TEST, MAX_HEURISTIC_CANDIDATES, MAX_HEURISTIC_TARGETS,
+    EDGE_FLAG_IS_TEST, EDGE_FLAG_LSP_VERIFIED, MAX_HEURISTIC_CANDIDATES, MAX_HEURISTIC_TARGETS,
 };
 use super::CodeGraph;
+use crate::sem_cas::EdgeOverlayMap;
 
 impl CodeGraph {
     pub fn build(repo_root: &Path, parsed_files: &[(String, ParsedFile)]) -> Self {
+        Self::build_with_overlay(repo_root, parsed_files, &HashMap::new())
+    }
+
+    pub fn build_with_overlay(
+        repo_root: &Path,
+        parsed_files: &[(String, ParsedFile)],
+        edge_overlays: &EdgeOverlayMap,
+    ) -> Self {
         let files: Vec<String> = parsed_files.iter().map(|(p, _)| p.clone()).collect();
+        let file_id_by_rel: HashMap<&str, FileId> = files
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| (p.as_str(), FileId::from_index(idx)))
+            .collect();
         let file_langs: Vec<Lang> = parsed_files.iter().map(|(_, pf)| pf.lang).collect();
         let resolver = WorkspaceResolver::build(repo_root, &files);
 
@@ -366,6 +380,32 @@ impl CodeGraph {
                             }
                             continue;
                         }
+                    }
+                }
+
+                // Tier 1d: LSP-verified semantic edge overlay (from `cas-sem` via `fcg enrich`).
+                if let Some(records) = edge_overlays.get(rel_path) {
+                    if let Some(target_sym) = resolve_overlay_target(
+                        records,
+                        call.line,
+                        &call.callee,
+                        &file_id_by_rel,
+                        &local_to_global,
+                        &symbols,
+                    ) {
+                        if target_sym != caller_sym {
+                            raw_edges.push((
+                                caller_sym,
+                                PackedEdge {
+                                    target: target_sym,
+                                    line: call.line,
+                                    kind: edge_kind,
+                                    confidence: CONF_RESOLVED,
+                                    flags: edge_flags | EDGE_FLAG_LSP_VERIFIED,
+                                },
+                            ));
+                        }
+                        continue;
                     }
                 }
 

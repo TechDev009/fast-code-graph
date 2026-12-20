@@ -1,7 +1,9 @@
+pub mod analyze;
 pub mod api_diff;
 pub mod bm25;
 pub mod budget;
 pub mod cas;
+pub mod clones;
 pub mod config;
 pub mod conflicts;
 pub mod design;
@@ -19,11 +21,14 @@ pub mod overlap;
 pub mod refs;
 pub mod resolve;
 pub mod review;
+pub mod sem_cas;
 pub mod stats;
+pub mod struct_query;
 pub mod trigram;
 pub mod walker;
 pub mod workspace;
 
+mod ast_scan;
 mod engine;
 mod error;
 mod fs_guard;
