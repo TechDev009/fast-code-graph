@@ -428,11 +428,18 @@ pub(crate) fn query_targets_config(query: &str) -> bool {
 
 pub(crate) fn is_test_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
     lower.contains("/test/")
         || lower.contains("/tests/")
         || lower.contains("/__tests__/")
         || lower.starts_with("tests/")
         || lower.starts_with("test/")
+        || file_name == "tests.rs"
+        || file_name == "test.rs"
+        || (file_name.starts_with("tests_") && file_name.ends_with(".rs"))
+        || (file_name.starts_with("test_")
+            && (file_name.ends_with(".rs") || file_name.ends_with(".py")))
+        || file_name.ends_with("_tests.rs")
         || lower.ends_with("_test.rs")
         || lower.ends_with("_test.go")
         || lower.ends_with(".test.ts")

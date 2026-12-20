@@ -85,7 +85,7 @@ pub fn analyze_file_bytes(rel_path: &str, lang: Lang, bytes: &[u8]) -> FileSeman
         if is_catch_node(kind) {
             check_empty_catch(rel_path, node, bytes, &mut summary);
         } else if is_function_node(kind) {
-            analyze_function_body(rel_path, node, bytes, &mut summary);
+            analyze_function_body(rel_path, lang, node, bytes, &mut summary);
         }
         true
     });
@@ -154,6 +154,7 @@ fn check_empty_catch(
 
 fn analyze_function_body(
     rel_path: &str,
+    lang: Lang,
     fn_node: Node<'_>,
     bytes: &[u8],
     summary: &mut FileSemanticSummary,
@@ -243,11 +244,13 @@ fn analyze_function_body(
         // Pop locks whose scope closed on the same line (e.g. `{ let _g = m.lock(); }`).
         held_locks.retain(|(_, _, d)| *d <= brace_depth);
 
-        // 2. Track intra-procedural taint sources and local assignments.
-        let sanitized = SANITIZERS.iter().any(|s| trimmed.contains(s));
-        let has_source = TAINT_SOURCES.iter().any(|src| trimmed.contains(src));
-        let refs_tainted = tainted_vars.iter().any(|v| contains_ident(trimmed, v));
-        let assigned = extract_assigned_ident(trimmed);
+        // 2. Track intra-procedural taint sources and local assignments (ignoring quoted strings).
+        let code_owned = strip_quoted_strings(trimmed, lang);
+        let code = code_owned.as_str();
+        let sanitized = SANITIZERS.iter().any(|s| code.contains(s));
+        let has_source = TAINT_SOURCES.iter().any(|src| code.contains(src));
+        let refs_tainted = tainted_vars.iter().any(|v| contains_ident(code, v));
+        let assigned = extract_assigned_ident(code);
         if !sanitized && (has_source || refs_tainted) {
             if let Some(ref lhs) = assigned {
                 tainted_vars.insert(lhs.clone());
@@ -259,7 +262,7 @@ fn analyze_function_body(
             rel_path,
             &fn_name,
             line_no,
-            trimmed,
+            code,
             !sanitized && (has_source || refs_tainted),
             &mut summary.findings,
         );
@@ -275,7 +278,7 @@ fn analyze_function_body(
 
         // 3. Check dangerous sinks.
         for &sink in TAINT_SINKS {
-            if !trimmed.contains(sink) || sanitized {
+            if !code.contains(sink) || sanitized {
                 continue;
             }
             if has_source || refs_tainted {
@@ -296,7 +299,7 @@ fn analyze_function_body(
                         lsp_type: None,
                     });
                 }
-            } else if params.iter().any(|p| contains_ident(trimmed, p)) {
+            } else if params.iter().any(|p| contains_ident(code, p)) {
                 summary
                     .param_to_sink_funcs
                     .push((fn_name.clone(), line_no, sink.to_owned()));
@@ -305,7 +308,7 @@ fn analyze_function_body(
 
         // 4. Record calls forwarding tainted vars for interprocedural CSR propagation.
         if !sanitized && (has_source || refs_tainted) {
-            if let Some(callee) = extract_call_ident(trimmed) {
+            if let Some(callee) = extract_call_ident(code) {
                 if !TAINT_SINKS.contains(&callee.as_str()) {
                     summary
                         .tainted_calls
@@ -488,8 +491,59 @@ fn scan_line_brace_depths(line: &str, depth: &mut i32) -> i32 {
     min_depth
 }
 
+/// Replaces contents of quoted string literals with spaces so inline fixture strings do not
+/// trigger false-positive taint or sink matches. Preserves Rust lifetimes (`'a`) and JS template
+/// literals (`` `...${x}...` ``).
+fn strip_quoted_strings(line: &str, lang: Lang) -> String {
+    let strip_single = !matches!(lang, Lang::Rust);
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    let mut in_quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        if let Some(q) = in_quote {
+            if ch == '\\' {
+                let _ = chars.next();
+                out.push(' ');
+                continue;
+            }
+            if ch == q {
+                in_quote = None;
+                out.push(q);
+            } else {
+                out.push(' ');
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
+        if ch == '"' || (strip_single && ch == '\'') {
+            in_quote = Some(ch);
+            out.push(ch);
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quoted_fixture_strings_do_not_trigger_taint_findings() {
+        let src = r#"
+fn make_fixture() {
+    let _s = "export function alpha(req: any) { const x = req.query.cmd; eval(x); }";
+}
+"#;
+        let summary = analyze_file_bytes("src/fixture_helper.rs", Lang::Rust, src.as_bytes());
+        assert!(
+            summary.findings.is_empty(),
+            "quoted fixture string must not emit taint findings: {:?}",
+            summary.findings
+        );
+    }
+
     use super::*;
 
     #[test]
