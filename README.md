@@ -166,25 +166,25 @@ fcg ui . --target edit_batch --hops 2 --open    # 2-hop blast radius
   <img src="docs/assets/benchmark-charts.svg" alt="Benchmark charts: token savings, disk usage, and MCP schema overhead" width="100%" />
 </p>
 
-### Fresh Engine Benchmark (`v0.7.0`, commit `3ed5700`)
+### Fresh Engine Benchmark (`v0.7.0+`, commit `e92dad0`)
 
 Measured with `python3 scripts/bench_comprehensive.py --runs 5` on `fast-code-graph` (target `crates/fcg-core/src/edit/mod.rs#edit_batch`). Raw output: [`bench/COMPREHENSIVE.md`](bench/COMPREHENSIVE.md).
 
 | Metric | Median | Min | Output Tokens |
 | :--- | ---: | ---: | ---: |
-| Cold index | **127.19 ms** | — | — |
-| Warm sync (median of 3) | **14.01 ms** | — | — |
-| Disk size (`.git/fcg`) | **6.42 MB** | — | — |
-| MCP init (`6 tools / 1,198 schema tok`) | **3.76 ms** | — | — |
-| `fcg_find` | **0.11 ms** | 0.07 ms | 43 tok |
-| `fcg_impact` | **0.05 ms** | 0.04 ms | 124 tok |
-| `fcg_outline` | **0.06 ms** | 0.05 ms | 107 tok |
-| `fcg_slice` | **1.06 ms** | 0.87 ms | 24 tok\* |
-| `fcg_explore` | **1.22 ms** | 1.00 ms | 509 tok |
-| `fcg hotspots` | **120.63 ms** | — | 165 tok |
-| `fcg communities` | **44.11 ms** | — | 221 tok |
-| `fcg dead` | **26.43 ms** | — | 157 tok |
-| `fcg cycles` | **10.87 ms** | — | 281 tok |
+| Cold index | **153.81 ms** | — | — |
+| Warm sync (median of 3) | **24.88 ms** | — | — |
+| Disk size (`.git/fcg`) | **7.04 MB** | — | — |
+| MCP init (`6 tools / 1,198 schema tok`) | **3.79 ms** | — | — |
+| `fcg_find` | **0.16 ms** | 0.10 ms | 43 tok |
+| `fcg_impact` | **0.13 ms** | 0.10 ms | 247 tok |
+| `fcg_outline` | **0.14 ms** | 0.09 ms | 95 tok |
+| `fcg_slice` | **1.62 ms** | 1.57 ms | 24 tok\* |
+| `fcg_explore` | **1.90 ms** | 1.55 ms | 602 tok |
+| `fcg hotspots` | **41.71 ms** | — | 165 tok |
+| `fcg communities` | **11.17 ms** | — | 221 tok |
+| `fcg dead` | **28.85 ms** | — | 138 tok |
+| `fcg cycles` | **12.39 ms** | — | 289 tok |
 
 ### Fair Isolated MCP-to-MCP AI Eval (`gpt-6-luna`, `effort=medium`)
 
@@ -236,8 +236,8 @@ Feature, architecture, and rating comparison against the latest public releases 
 | Capability | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Runtime &amp; Storage** | Single Rust binary &middot; zero-copy `mmap` + `blake3` CAS | Python &middot; LSP backends (+ paid JetBrains plugin) | Single Rust binary &middot; shared index (+ optional Oxigraph) | Python &middot; SQLite (`graph.db`, schema v15) |
-| **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (~9,973 tok\*) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 10,833–11,314 tok\* |
-| **MCP Init Latency**\* | **3.76 ms** | 797.14 ms | 13.84–78.06 ms | 510.50–535.91 ms |
+| **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (9,973 tok) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 11,314 tok |
+| **MCP Init Latency** | **3.79 ms** | 1,321.87 ms | 13.84–78.06 ms\* | 1,286.10 ms |
 | **AST Languages** | 23 (+ SFCs, `.ipynb`, schemas/infra) | LSP-backed (40+ / 60+ listed) | 32 | **40+ formats** (incl. HTML, XSLT, Liquid, Helm, `.ipynb`) |
 | **Built-in LSP Bridge** | **36 languages** (32 server groups, opt-in) | Yes (primary, 40+ incl. `typescript_tsgo`, VB.NET) | Optional (`--lsp`: hover, def) | No |
 | **LSP Ops** | diagnostics, hover, def, refs, **impls**, **type/call hierarchy**, **code actions**, **format**, rename | def, refs, overview, rename, impls (some langs), type hierarchy (JetBrains only) | hover, go-to-definition | — |
@@ -256,7 +256,7 @@ Feature, architecture, and rating comparison against the latest public releases 
 | **JetBrains Plugin / REPL Mode / Memories** | No | **Yes** (paid JetBrains plugin w/ trial; free REPL + memories) | No | No |
 | **License** | **MIT** | GPL-3.0-or-later (MIT SolidLSP) | MIT OR Apache-2.0 | MIT |
 
-*\*MCP tool/schema and init figures reflect pinned local benchmark runs (`bench/`); feature rows are verified against upstream `v2.1.0`, `v1.9.0`, and `v2.4.0.1` README/manifests.*
+*\*`fcg`, Serena (`2.1.1.dev0`), and `code-review-graph` (`2.4.0.1`) MCP tool/schema and init figures were freshly measured on commit `e92dad0` (`bench/COMPREHENSIVE.md`). `narsil-mcp` is not installed locally and retains its pinned `v1.7.2` run (`bench/HEAD_TO_HEAD_FRESH.md`); feature rows are verified against upstream `v2.1.0`, `v1.9.0`, and `v2.4.0.1` README/manifests.*
 
 <details>
 <summary>Pinned head-to-head results (<code>bench/HEAD_TO_HEAD.md</code>, <code>scripts/bench_vs_serena.py</code>, <code>bench/vite_medium/AGENT_EVAL.md</code>)</summary>
