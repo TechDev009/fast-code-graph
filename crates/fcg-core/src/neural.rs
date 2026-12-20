@@ -36,18 +36,22 @@ pub fn embed_text(text: &str) -> [f32; EMBED_DIM] {
         }
         saw_feature = true;
         // Exact subtoken gets highest weight.
-        hash_add(&mut vec, raw_tok.as_bytes(), 1, 2.0);
+        hash_add(&mut vec, raw_tok.as_bytes(), b"token", 2.0);
         // Simple suffix stem adds morphological recall (`validation` ~ `validate`).
         let stem = simple_stem(&raw_tok);
         if stem != raw_tok && stem.len() >= 3 {
-            hash_add(&mut vec, stem.as_bytes(), 2, 1.5);
+            hash_add(&mut vec, stem.as_bytes(), b"stem", 1.5);
         }
         // Character 3-grams and 4-grams capture typos and abbreviations.
         let bytes = raw_tok.as_bytes();
         for n in [3usize, 4] {
             if bytes.len() >= n {
                 for w in bytes.windows(n) {
-                    hash_add(&mut vec, w, 3 + n as u8, 0.5);
+                    let domain = match n {
+                        3 => b"char-3gram".as_slice(),
+                        _ => b"char-4gram".as_slice(),
+                    };
+                    hash_add(&mut vec, w, domain, 0.5);
                 }
             }
         }
@@ -164,10 +168,10 @@ fn simple_stem(tok: &str) -> &str {
     tok
 }
 
-/// Signed FNV-1a feature hashing (reduces collisions vs unsigned hashing).
-fn hash_add(vec: &mut [f32; EMBED_DIM], bytes: &[u8], salt: u8, weight: f32) {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(salt);
-    for &b in bytes {
+/// Signed FNV-1a feature hashing with a prefix separating token feature families.
+fn hash_add(vec: &mut [f32; EMBED_DIM], bytes: &[u8], domain: &[u8], weight: f32) {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in domain.iter().chain(bytes.iter()) {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
