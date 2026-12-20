@@ -129,12 +129,29 @@ $ fcg lsp implementations src/traits.rs --line 18 --col 12
 $ fcg lsp types src/traits.rs --line 18 --col 12 --direction subtypes
 $ fcg lsp code-actions src/billing.ts --line 42 --col 14
 
-# Patch atomically with Tree-sitter syntax gate and re-check
-$ fcg edit replace src/billing.ts#chargeCard --body-file fix.ts --check --apply
+# Pre-flight speculative LSP typecheck (including 1-hop callers) before writing to disk
+$ fcg edit replace src/billing.ts#chargeCard --body-file fix.ts --verify-lsp --apply
 $ fcg lsp diagnostics src/billing.ts --severity error
 ```
 
-### 4. Interactive Offline Graph Explorer
+### 4. Static Semantic Analysis, Bug Audits & Structural Codemods
+
+```bash
+# Cache LSP-verified call edges in cas-sem/ and prune heuristic false positives
+$ fcg enrich .
+
+# Static taint, empty-catch, async-lock, and lock-cycle audit (36 ms on fcg)
+$ fcg audit .
+
+# Alpha-renamed AST clone / bug-variant detection (52 ms on fcg)
+$ fcg clones .
+
+# Structural AST metavariable search & syntax-gated codemods (36 ms on fcg)
+$ fcg query "Engine::open($R)" --path .
+$ fcg verify-edit src/billing.ts#chargeCard --body-file fix.ts --path .
+```
+
+### 5. Interactive Offline Graph Explorer
 
 ```bash
 fcg ui . --open                                 # Repository hubs
@@ -197,20 +214,49 @@ python3 bench/head_to_head.py
 
 ## Competitor Comparison
 
-Feature & architecture comparison against latest public releases of **Serena** (`oraios/serena`, v1.6–v1.7), **narsil-mcp** (`postrv/narsil-mcp`, v1.7.2), and **code-review-graph** (`tirth8205/code-review-graph`, v2.3.9):
+Feature, architecture, and rating comparison against the latest public releases of **Serena** (`oraios/serena`, `v2.1.0`), **narsil-mcp** (`postrv/narsil-mcp`, `v1.9.0`), and **code-review-graph** (`tirth8205/code-review-graph`, `v2.4.0.1`). Benchmark latency/schema figures below come from our pinned local runs (`bench/`).
 
-| Dimension | `fcg` (`v0.7.0`) | Serena (v1.6–v1.7) | `narsil-mcp` (v1.7.2) | `code-review-graph` (v2.3.9) |
+### Rating Matrix
+
+| Category | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Speed &amp; Overhead** *(init, query, schema tok)* | **9.5 / 10** | 5.5 / 10 | 7.5 / 10 | 4.0 / 10 |
+| **Architecture &amp; Graph Analysis** *(impact, hotspots, routes/events)* | **9.4 / 10** | 3.0 / 10 | 8.5 / 10 | 7.8 / 10 |
+| **Security, Isolation &amp; Worktree CAS** | **9.5 / 10** | 8.0 / 10 | 8.0 / 10 | 7.5 / 10 |
+| **Static Semantic Analysis** *(taint, clones, AST query, LSP edges)* | 8.6 / 10 | 5.0 / 10 | **9.2 / 10** | 5.5 / 10 |
+| **Neural / Conceptual Vector Search** *(embeddings)* | 4.0 / 10 | 4.0 / 10 | **9.0 / 10** | 7.5 / 10 |
+| **Editing &amp; Refactoring** *(atomic ops, codemods, pre-commit checks)* | **9.2 / 10** | 9.0 / 10 | 2.0 / 10 | 2.0 / 10 |
+| **Language Breadth** *(AST + LSP / practical coverage)* | 8.5 / 10 | 8.8 / 10 | 9.0 / 10 | **9.5 / 10** |
+| **Overall** *(unweighted mean of 7)* | **8.4 / 10** | 6.2 / 10 | 7.6 / 10 | 6.3 / 10 |
+
+*Unweighted arithmetic mean across all 7 categories (each row carries equal 1/7 weight, including optional neural vector search).*
+
+### Feature-by-Feature Matrix
+
+| Capability | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Runtime & Storage** | Single Rust binary &middot; zero-copy `mmap` + `blake3` CAS | Python &middot; LSP backends (+ optional JetBrains plugin) | Single Rust binary &middot; in-memory/disk index | Python &middot; SQLite (`graph.db`) |
-| **Default MCP Tools / Schema** | **6 tools / 1,198 tok** | 29 tools / 9,973 tok | 59–65 tools / 6,951–7,282 tok | 30 tools / 10,833–11,314 tok |
-| **MCP Init Latency** | **3.76 ms** | 797.14 ms | 13.84–78.06 ms | 510.50–535.91 ms |
-| **Full AST Languages** | **23** (+ Astro, Svelte, Vue, `.ipynb`, schemas/infra) | LSP-backed (30+) | 32 | 39 (56 extensions + `.ipynb`) |
-| **Built-in LSP Bridge** | **36 languages** (32 server groups, opt-in) | Yes (primary backend, incl. `typescript_tsgo`) | No | No |
-| **LSP Ops** | diagnostics, hover, def, refs, **impls**, **type/call hierarchy**, **code actions**, **format**, rename | def, refs, overview, rename, impls*, type hierarchy (JetBrains) | — | — |
-| **Hotspots & Communities** | **`fcg hotspots` + `--blame`**, **`fcg communities`** | No | Complexity / security taint | Leiden communities, risk scoring |
-| **Multi-Worktree Shared CAS** | **Yes (lock-free `blake3`)** | No | No | No |
-| **Atomic Symbolic Edits** | **Yes (Tree-sitter gated, rollback-safe)** | Yes (LSP / JetBrains) | No | No |
-| **Local-Only / Zero Telemetry** | **Yes (strict FD confinement)** | Yes | Yes (optional cloud embeddings) | Yes (optional cloud embeddings) |
+| **Runtime &amp; Storage** | Single Rust binary &middot; zero-copy `mmap` + `blake3` CAS | Python &middot; LSP backends (+ paid JetBrains plugin) | Single Rust binary &middot; shared index (+ optional Oxigraph) | Python &middot; SQLite (`graph.db`, schema v15) |
+| **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (~9,973 tok\*) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 10,833–11,314 tok\* |
+| **MCP Init Latency**\* | **3.76 ms** | 797.14 ms | 13.84–78.06 ms | 510.50–535.91 ms |
+| **AST Languages** | 23 (+ SFCs, `.ipynb`, schemas/infra) | LSP-backed (40+ / 60+ listed) | 32 | **40+ formats** (incl. HTML, XSLT, Liquid, Helm, `.ipynb`) |
+| **Built-in LSP Bridge** | **36 languages** (32 server groups, opt-in) | Yes (primary, 40+ incl. `typescript_tsgo`, VB.NET) | Optional (`--lsp`: hover, def) | No |
+| **LSP Ops** | diagnostics, hover, def, refs, **impls**, **type/call hierarchy**, **code actions**, **format**, rename | def, refs, overview, rename, impls (some langs), type hierarchy (JetBrains only) | hover, go-to-definition | — |
+| **Hybrid Search** *(symbol + BM25 + trigram)* | **Yes** | Symbol/regex only | Yes (BM25 + TF-IDF rank fusion) | Partial |
+| **LSP-Verified Call Edges** | **Yes** (`cas-sem/` sidecar) | Live LSP only | No | No |
+| **Canonical HTTP Routes &amp; Event Wiring** | **Yes** (Express, FastAPI, Flask, Axum, Actix, Rails, Tauri, polyglot events) | No | No | HTML / Helm links only |
+| **Taint &amp; Bug Analysis** | Yes (`fcg audit`, AST + CSR) | No | **Yes** (OWASP/CWE, typed DFG taint) | No |
+| **AST Clone / Bug-Variant Detection** | **Yes** (`fcg clones`, cached) | No | **Yes** (Type-3/4 semantic + TF-IDF) | No |
+| **Structural AST Query &amp; Codemods** | **Yes** (`fcg query`: `$VAR`, S-expr, `--where-type`) | No | AST chunks only | No |
+| **Atomic Symbolic Edits** | **Yes** (`replace`, `insert_before`, `insert_after`, `delete`, batch MCP `ops`) | **Yes** (LSP / JetBrains) | No | No |
+| **Fail-Closed Speculative LSP Gate** | **Yes** (`--verify-lsp` / `verifyLsp`, incl. 1-hop callers) | No | No | No |
+| **Hotspots, Communities, Cycles, Boundaries** | **Yes** (churn &times; fan-in + `--blame`, LP, Tarjan SCC) | No | Complexity / CFG / DFG | Optional `igraph` communities, diff risk score |
+| **Multi-Worktree Lock-Free CAS** | **Yes** (`blake3` + `cas-sem/`) | No | Per-working-tree owner (separate worktrees) | No (`serve --multi-repo` in v2.4) |
+| **Neural / Vector Embeddings** | No | No | **Yes** (Voyage, OpenAI, custom API, ONNX) | Opt-in local (`sentence-transformers`) &amp; cloud (Gemini) |
+| **SBOM / CBOM / Supply Chain** | No | No | **Yes** (SBOM 14 ecosystems, CBOM CycloneDX 1.6, PQC) | No |
+| **JetBrains Plugin / REPL Mode / Memories** | No | **Yes** (paid JetBrains plugin w/ trial; free REPL + memories) | No | No |
+| **License** | **MIT** | GPL-3.0-or-later (MIT SolidLSP) | MIT OR Apache-2.0 | MIT |
+
+*\*MCP tool/schema and init figures reflect pinned local benchmark runs (`bench/`); feature rows are verified against upstream `v2.1.0`, `v1.9.0`, and `v2.4.0.1` README/manifests.*
 
 <details>
 <summary>Pinned head-to-head results (<code>bench/HEAD_TO_HEAD.md</code>, <code>scripts/bench_vs_serena.py</code>, <code>bench/vite_medium/AGENT_EVAL.md</code>)</summary>
@@ -274,7 +320,7 @@ Fresh `fcg` CLI analysis on `nifra`: `hotspots` **87.36 ms / 199 tok**, `communi
 | `fcg_slice` | Exact line/symbol reader (`path:start-end`, `path#Symbol`, `Symbol`) with session dedup | `spans`, `contextLines`, `maxTokens`, `json` | 1,600 tok |
 | `fcg_status` | Worktree ID, CAS path, indexed file count, freshness, and disk usage | `json` | — |
 
-Pass `--explore-only` to expose only `fcg_explore`. Pass `--allow-edits` to opt into write/LSP tools (`fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`).
+Pass `--explore-only` to expose only `fcg_explore`. Pass `--allow-edits` to opt into write/LSP tools (`fcg_edit_symbol` with atomic multi-file `ops` &amp; fail-closed `verifyLsp`, `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`).
 
 <details>
 <summary>Full CLI command reference</summary>
@@ -306,7 +352,12 @@ fcg cycles --path [PATH] [--fail-on-cycle]         # Circular module import dete
 fcg boundaries --path [PATH] [--check-edge A B]    # Layer boundary checks via [[boundaries]]
 fcg workspace <sync|status|find|impact|trace|affected>
 fcg slice <SPAN...> --repo [PATH]                  # Exact line/symbol reader (FD-confined)
-fcg edit <replace|insert|delete|batch> ...         # Syntax-gated atomic symbolic edits
+fcg enrich [PATH]                                  # Cache LSP-verified call edges in cas-sem/
+fcg verify-edit <TARGET> --body ...                # Speculative in-memory LSP check (incl. callers)
+fcg audit [PATH]                                   # Static taint, empty-catch, async-lock & lock-cycle audit
+fcg clones [PATH]                                  # Alpha-renamed structural AST clone detection
+fcg query <PATTERN> [--rewrite TMPL] [--apply]     # Structural AST metavariable search & codemods
+fcg edit <replace|insert|delete|batch> [--verify-lsp] [--apply] # Syntax- & LSP-gated atomic symbolic edits
 fcg lsp <status|diagnostics|hover|definition|references|implementations|types|calls|symbols|code-actions|format|rename>
 fcg lsp serve [PATH]                               # Persistent JSON-RPC 2.0 stdio LSP broker
 fcg bench [PATH] --symbol <NAME>                   # Built-in reproducible benchmark

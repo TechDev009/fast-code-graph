@@ -22,7 +22,11 @@ pub(crate) const FCG_AGENT_RULE: &str = "\
 - **Design before editing (compact, read-only)**:
   - `fcg plan <target>` / `fcg ui --target <target> --mermaid --file-level`: pull reusable signatures, boundary status, blast radius, affected tests, or a compact Mermaid flowchart before writing code.
   - `fcg boundaries --check-edge <from:to> --check-cycles` / `fcg api-diff <git:ref>`: verify planned imports don't violate `[[boundaries]]` or introduce cycles, and flag exported signature drift before finishing.
-- **Use `fcg lsp` for compiler-grade semantics** (17 languages: TypeScript, JavaScript, Rust, Python, Go, C, C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS, Bash; custom servers via hardened `~/.config/fcg/lsp.toml`):
+- **Semantic analysis, bug audits & structural codemods**:
+  - `fcg audit [PATH]`: static taint, empty-catch, async-lock, and lock-cycle analysis over AST + CSR graph.
+  - `fcg clones [PATH]` / `fcg query <pattern> [--rewrite <tmpl>] [--apply]`: alpha-renamed AST clone detection and metavariable (`$VAR`) structural search/rewrites.
+  - `fcg enrich [PATH]` / `fcg verify-edit`: cache LSP-verified call edges in `cas-sem/` and run in-memory speculative LSP checks on proposed edits + 1-hop callers before touching disk.
+- **Use `fcg lsp` for compiler-grade semantics** (36 built-in languages; custom servers via hardened `~/.config/fcg/lsp.toml`):
   - `fcg lsp status .`: check which language servers are installed and running.
   - `fcg lsp diagnostics <file> [--severity error]` (`fcg_lsp_diagnostics` in MCP): run this **instead of** `cargo check` / `tsc` / `go build` / `pytest` to inspect compiler errors and warnings on the file you edited without flooding context with full build logs.
   - `fcg lsp hover <file> --line L --col C` / `fcg lsp definition <file> --line L --col C` (`fcg_lsp_definition`): inspect inferred types, signatures, and exact cross-module definitions at the diagnostic's line/col without reading dependency files.
@@ -30,13 +34,13 @@ pub(crate) const FCG_AGENT_RULE: &str = "\
   - `fcg lsp symbols <file>`: list compiler-resolved symbols in a file.
   - `fcg lsp rename <file> --line L --col C --new-name <name> [--apply]` (`fcg_lsp_rename`): atomic cross-file semantic rename with rollback (preview-only by default; pass `--apply` to commit).
 - **LSP-first fix loop (avoid noisy build-log loops)**:
-  1. After an edit, run `fcg lsp diagnostics <file> --severity error` (or `fcg edit ... --check --apply` for diff-filtered diagnostics in one step).
+  1. Before committing risky edits, pass `--verify-lsp` (or `verifyLsp: true` in MCP) to fail-closed on new LSP errors in memory before writing to disk.
   2. For any error, call `fcg lsp hover` or `fcg lsp definition` at its `line:col` to see the exact type/signature mismatch.
-  3. Apply the fix with `fcg edit replace <path#Symbol> --check --apply`, then confirm zero errors via `fcg lsp diagnostics <file>`. Save full shell builds/test suites for final verification.
+  3. Apply the fix with `fcg edit replace <path#Symbol> --verify-lsp --apply` (or `--check --apply`), then confirm zero errors via `fcg lsp diagnostics <file>`. Save full shell builds/test suites for final verification.
 - **Use `fcg edit` for AST-bounded symbolic edits** (tree-sitter syntax-gated, preview-only by default; pass `--apply` to write atomically):
-  - `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--body ...] [--expected-hash <blake3>] [--force] [--check] [--apply]`: single-symbol edits with reference-checked safe delete (`--force` to override) and diff-filtered LSP diagnostics (`--check`).
-  - `fcg edit --batch <file|-> [--check] [--apply]`: atomic multi-file symbolic edit transactions with all-or-nothing preflight and rollback.
-  - Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics` (default MCP schema remains 6 read-only tools).
+  - `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--body ...] [--expected-hash <blake3>] [--force] [--verify-lsp] [--check] [--apply]`: single-symbol edits with reference-checked safe delete (`--force`), pre-commit speculative LSP gate (`--verify-lsp`), and post-apply diff-filtered diagnostics (`--check`).
+  - `fcg edit batch <file|-> [--verify-lsp] [--check] [--apply]`: atomic multi-file symbolic edit transactions with all-or-nothing preflight and rollback.
+  - Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol` (supports single-symbol or atomic multi-file `ops` + `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics` (default MCP schema remains 6 read-only tools).
 - A grep hit never replaces `fcg impact` or `fcg lsp references` before changing or removing a symbol.
 <!-- fcg:end -->";
 
@@ -48,9 +52,10 @@ alwaysApply: true
 - If the project does not have an `fcg` index yet (or if `fcg status` / queries show empty or stale data), run `fcg index <repo>` first and then use `fcg` — don't rely on the user to index manually.
 - Always use `fcg` CLI first (or `fcg_*` MCP tools when configured) for code search, symbol lookup, compact outlines, slices, call graphs, blast radius, affected tests, and stats (`fcg find`, `fcg explore`, `fcg outline [--compact]`, `fcg slice`, `fcg impact`, `fcg trace`, `fcg affected`, `fcg stats`). Only fall back to `grep` / `rg` or full-file reads when `fcg` cannot cover the target (such as non-code config/logs or after an `fcg index <repo>` retry).
 - Design before editing: use `fcg plan <target>`, `fcg boundaries --check-edge <from:to> --check-cycles`, `fcg ui --target <target> --mermaid --file-level`, and `fcg api-diff <git:ref>`.
-- Use `fcg lsp` (17 languages: TS/JS, Rust, Python, Go, C/C++, Java, Kotlin, Swift, Ruby, Zig, C#, PHP, HTML, CSS, Bash; custom servers via `~/.config/fcg/lsp.toml`) for compiler-grade semantics and **LSP-first debugging**: run `fcg lsp diagnostics <file> --severity error` (or `fcg_lsp_diagnostics`) instead of noisy full builds (`cargo check`, `tsc`, `go build`), inspect type mismatches with `fcg lsp hover` / `definition` at `line:col`, and fix with `fcg edit replace <path#Symbol> --check --apply`. Reserve full shell builds/tests for final verification.
+- Semantic analysis & codemods: use `fcg audit`, `fcg clones`, `fcg query <pattern> [--rewrite <tmpl>]`, `fcg enrich`, and `fcg verify-edit` for static bug/taint checks, clone discovery, structural rewrites, and cached LSP call edges.
+- Use `fcg lsp` (36 built-in languages; custom servers via `~/.config/fcg/lsp.toml`) for compiler-grade semantics and **LSP-first debugging**: run `fcg lsp diagnostics <file> --severity error` (or `fcg_lsp_diagnostics`) instead of noisy full builds (`cargo check`, `tsc`, `go build`), inspect type mismatches with `fcg lsp hover` / `definition` at `line:col`, and fix with `fcg edit replace <path#Symbol> --verify-lsp --apply`. Reserve full shell builds/tests for final verification.
 - Other LSP commands: `fcg lsp status .`, `references`, `symbols`, `calls`, and `rename` (preview-only unless `--apply`, with rollback).
-- Use `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--force] [--check] [--apply]` and `fcg edit --batch <file|-> [--check] [--apply]` for AST-bounded, syntax-gated symbolic edits (reference-checked safe delete, diff-filtered LSP checks, atomic rollback). Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol`, `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`.
+- Use `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--force] [--verify-lsp] [--check] [--apply]` and `fcg edit batch <file|-> [--verify-lsp] [--check] [--apply]` for AST-bounded, syntax-gated symbolic edits (reference-checked safe delete, fail-closed speculative LSP gate, atomic rollback). Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol` (supports atomic multi-file `ops` + `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`.
 - Never replace `fcg impact` or `fcg lsp references` with a grep hit before changing or removing a symbol.
 ";
 

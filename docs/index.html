@@ -1199,63 +1199,244 @@
           </table>
         </div>
 
+        <div class="section-head" style="margin: 36px 0 18px;">
+          <div class="section-kicker">Competitor Comparison</div>
+          <h3 style="margin: 6px 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em;">Rating Matrix</h3>
+          <p class="section-lead" style="font-size: 14px;">
+            Scored against latest upstream releases: <strong>Serena</strong> (<code>v2.1.0</code>), <strong>narsil-mcp</strong> (<code>v1.9.0</code>), and <strong>code-review-graph</strong> (<code>v2.4.0.1</code>).
+          </p>
+        </div>
+
         <div class="table-wrap" style="margin-bottom: 24px;">
           <table>
             <thead>
               <tr>
-                <th>Dimension</th>
-                <th>fcg (v0.7.0)</th>
-                <th>Serena (v1.6&ndash;v1.7)</th>
-                <th>narsil-mcp (v1.7.2)</th>
-                <th>code-review-graph (v2.3.9)</th>
+                <th>Category</th>
+                <th class="num">fcg (v0.7.0+)</th>
+                <th class="num">Serena (v2.1.0)</th>
+                <th class="num">narsil-mcp (v1.9.0)</th>
+                <th class="num">code-review-graph (v2.4.0.1)</th>
               </tr>
             </thead>
             <tbody>
+              <tr>
+                <td>Speed &amp; Overhead (init, query, schema tok)</td>
+                <td class="num win">9.5 / 10</td>
+                <td class="num">5.5 / 10</td>
+                <td class="num">7.5 / 10</td>
+                <td class="num">4.0 / 10</td>
+              </tr>
+              <tr>
+                <td>Architecture &amp; Graph Analysis (impact, hotspots, routes)</td>
+                <td class="num win">9.4 / 10</td>
+                <td class="num">3.0 / 10</td>
+                <td class="num">8.5 / 10</td>
+                <td class="num">7.8 / 10</td>
+              </tr>
+              <tr>
+                <td>Security, Isolation &amp; Worktree CAS</td>
+                <td class="num win">9.5 / 10</td>
+                <td class="num">8.0 / 10</td>
+                <td class="num">8.0 / 10</td>
+                <td class="num">7.5 / 10</td>
+              </tr>
+              <tr>
+                <td>Static Semantic Analysis (taint, clones, query, LSP edges)</td>
+                <td class="num">8.6 / 10</td>
+                <td class="num">5.0 / 10</td>
+                <td class="num win">9.2 / 10</td>
+                <td class="num">5.5 / 10</td>
+              </tr>
+              <tr>
+                <td>Neural / Conceptual Vector Search (embeddings)</td>
+                <td class="num">4.0 / 10</td>
+                <td class="num">4.0 / 10</td>
+                <td class="num win">9.0 / 10</td>
+                <td class="num">7.5 / 10</td>
+              </tr>
+              <tr>
+                <td>Editing &amp; Refactoring (atomic ops, codemods, LSP gate)</td>
+                <td class="num win">9.2 / 10</td>
+                <td class="num">9.0 / 10</td>
+                <td class="num">2.0 / 10</td>
+                <td class="num">2.0 / 10</td>
+              </tr>
+              <tr>
+                <td>Language Breadth (AST + LSP / practical coverage)</td>
+                <td class="num">8.5 / 10</td>
+                <td class="num">8.8 / 10</td>
+                <td class="num">9.0 / 10</td>
+                <td class="num win">9.5 / 10</td>
+              </tr>
               <tr class="highlight-row">
-                <td>MCP Tools / Schema</td>
-                <td class="win">6 / 1,198 tok</td>
-                <td>29 / 9,973 tok</td>
-                <td>65 / 7,282 tok</td>
-                <td>30 / 10,833 tok</td>
-              </tr>
-              <tr>
-                <td>MCP Init Latency</td>
-                <td class="win">3.76 ms</td>
-                <td>797.14 ms</td>
-                <td>13.84 ms</td>
-                <td>510.50 ms</td>
-              </tr>
-              <tr>
-                <td>Full AST / LSP</td>
-                <td class="win">23 AST &middot; 36 LSP</td>
-                <td>LSP-only (30+)</td>
-                <td>32 AST &middot; No LSP</td>
-                <td>39 AST &middot; No LSP</td>
-              </tr>
-              <tr>
-                <td>Hotspots / Communities</td>
-                <td class="win">Built-in (blame + LP)</td>
-                <td>No</td>
-                <td>Complexity / taint</td>
-                <td>Leiden + risk scoring</td>
-              </tr>
-              <tr>
-                <td>Multi-Worktree CAS</td>
-                <td class="win">Yes (blake3, lock-free)</td>
-                <td>No</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Atomic Symbolic Edits</td>
-                <td class="win">Yes (syntax-gated)</td>
-                <td>Yes (LSP / JetBrains)</td>
-                <td>No</td>
-                <td>No</td>
+                <td><strong>Overall (unweighted mean of 7)</strong></td>
+                <td class="num win"><strong>8.4 / 10</strong></td>
+                <td class="num">6.2 / 10</td>
+                <td class="num">7.6 / 10</td>
+                <td class="num">6.3 / 10</td>
               </tr>
             </tbody>
           </table>
         </div>
+
+        <p style="margin: -14px 0 24px; font-size: 12px; color: var(--text-muted);">
+          Unweighted arithmetic mean across all 7 categories (each row carries equal 1/7 weight, including optional neural vector search).
+        </p>
+
+        <h3 style="margin: 28px 0 14px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em;">Feature-by-Feature Matrix</h3>
+
+        <div class="table-wrap" style="margin-bottom: 24px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>fcg (v0.7.0+)</th>
+                <th>Serena (v2.1.0)</th>
+                <th>narsil-mcp (v1.9.0)</th>
+                <th>code-review-graph (v2.4.0.1)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td>Runtime &amp; Storage</td>
+                <td class="win">Rust &middot; mmap + blake3 CAS</td>
+                <td>Python &middot; LSP (+ paid JetBrains)</td>
+                <td>Rust &middot; shared index (+ Oxigraph)</td>
+                <td>Python &middot; SQLite (schema v15)</td>
+              </tr>
+              <tr class="highlight-row">
+                <td>MCP Tools / Schema</td>
+                <td class="win">6 default / 1,198 tok</td>
+                <td>REPL (v2) or 29&ndash;50+ (~9,973 tok*)</td>
+                <td>95 catalog (65 / 7,282 tok*)</td>
+                <td>30 / 10,833&ndash;11,314 tok*</td>
+              </tr>
+              <tr>
+                <td>MCP Init Latency*</td>
+                <td class="win">3.76 ms</td>
+                <td>797.14 ms</td>
+                <td>13.84&ndash;78.06 ms</td>
+                <td>510.50&ndash;535.91 ms</td>
+              </tr>
+              <tr>
+                <td>AST Languages</td>
+                <td>23 (+ SFCs, .ipynb, schemas)</td>
+                <td>LSP-backed (40+ / 60+ listed)</td>
+                <td>32</td>
+                <td class="win">40+ formats (incl. HTML, XSLT, Liquid, Helm)</td>
+              </tr>
+              <tr>
+                <td>Built-in LSP Bridge</td>
+                <td class="win">36 langs (32 groups, opt-in)</td>
+                <td class="win">40+ (incl. tsgo, VB.NET)</td>
+                <td>Optional (--lsp: hover, def)</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Hybrid Search (symbol + BM25 + trigram)</td>
+                <td class="win">Yes</td>
+                <td>Symbol / regex only</td>
+                <td>Yes (BM25 + TF-IDF)</td>
+                <td>Partial</td>
+              </tr>
+              <tr>
+                <td>LSP-Verified Call Edges</td>
+                <td class="win">Yes (cas-sem/ sidecar)</td>
+                <td>Live LSP only</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>HTTP Routes &amp; Event Wiring</td>
+                <td class="win">Yes (6 frameworks, Tauri, events)</td>
+                <td>No</td>
+                <td>No</td>
+                <td>HTML / Helm links only</td>
+              </tr>
+              <tr>
+                <td>Taint &amp; Bug Analysis</td>
+                <td>Yes (fcg audit, AST + CSR)</td>
+                <td>No</td>
+                <td class="win">Yes (OWASP/CWE, typed DFG)</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>AST Clone Detection</td>
+                <td class="win">Yes (fcg clones, cached)</td>
+                <td>No</td>
+                <td class="win">Yes (Type-3/4 semantic + TF-IDF)</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Structural AST Query &amp; Codemods</td>
+                <td class="win">Yes ($VAR, S-expr, --where-type)</td>
+                <td>No</td>
+                <td>AST chunks only</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Atomic Symbolic Edits</td>
+                <td class="win">Yes (4 ops + batch MCP ops)</td>
+                <td class="win">Yes (LSP / JetBrains)</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Fail-Closed Speculative LSP Gate</td>
+                <td class="win">Yes (--verify-lsp + 1-hop callers)</td>
+                <td>No</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>Hotspots, Communities, Cycles</td>
+                <td class="win">Yes (blame + LP + Tarjan SCC)</td>
+                <td>No</td>
+                <td>Complexity / CFG / DFG</td>
+                <td>Optional igraph + risk score</td>
+              </tr>
+              <tr>
+                <td>Multi-Worktree Lock-Free CAS</td>
+                <td class="win">Yes (blake3 + cas-sem/)</td>
+                <td>No</td>
+                <td>Per-worktree owner (separate)</td>
+                <td>No (multi-repo stdio in v2.4)</td>
+              </tr>
+              <tr>
+                <td>Neural / Vector Embeddings</td>
+                <td>No</td>
+                <td>No</td>
+                <td class="win">Yes (Voyage, OpenAI, ONNX)</td>
+                <td>Opt-in local &amp; cloud (Gemini)</td>
+              </tr>
+              <tr>
+                <td>SBOM / CBOM / Supply Chain</td>
+                <td>No</td>
+                <td>No</td>
+                <td class="win">Yes (14 ecosystems, CDX 1.6, PQC)</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>JetBrains Plugin / REPL / Memories</td>
+                <td>No</td>
+                <td class="win">Yes (paid JetBrains + REPL + mem)</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td>License</td>
+                <td class="win">MIT</td>
+                <td>GPL-3.0-or-later (MIT SolidLSP)</td>
+                <td>MIT OR Apache-2.0</td>
+                <td>MIT</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p style="margin: -14px 0 24px; font-size: 12px; color: var(--text-muted);">
+          *MCP tool/schema and init figures reflect pinned local benchmark runs (<code>bench/</code>); feature rows are verified against upstream Serena <code>v2.1.0</code>, narsil-mcp <code>v1.9.0</code>, and code-review-graph <code>v2.4.0.1</code> README/manifests.
+        </p>
 
         <div class="table-wrap" style="margin-bottom: 24px;">
           <table>
