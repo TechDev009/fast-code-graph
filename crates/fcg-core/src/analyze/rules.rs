@@ -160,8 +160,9 @@ fn analyze_function_body(
     let fn_name = extract_fn_name(fn_node, bytes).unwrap_or_else(|| "<anonymous>".to_owned());
     let params = extract_param_names(fn_node, bytes);
     let mut tainted_vars: HashSet<String> = HashSet::new();
-    let mut locks_acquired: Vec<(String, u32)> = Vec::new();
-    let mut active_lock_line: Option<(String, u32)> = None;
+    // Stack of currently held locks: (lock_name, acquired_line, lexical_brace_depth).
+    let mut held_locks: Vec<(String, u32, i32)> = Vec::new();
+    let mut brace_depth: i32 = 0;
 
     let body_text = node_text(fn_node, bytes);
     let fn_start_line = u32::try_from(fn_node.start_position().row + 1).unwrap_or(1);
@@ -177,22 +178,42 @@ fn analyze_function_body(
             continue;
         }
 
-        // 1. Track lock acquisitions and lock-held-across-await.
+        let depth_before = brace_depth;
+        let min_depth = scan_line_brace_depths(trimmed, &mut brace_depth);
+        // Release any lock whose enclosing block closed before/on this line.
+        held_locks.retain(|(_, _, d)| *d <= min_depth);
+
+        // 1. Track scope-aware lock acquisitions and lock-held-across-await.
         if let Some(lock_name) = extract_lock_target(trimmed) {
-            if let Some((prev_lock, _)) = locks_acquired.last() {
+            if let Some((prev_lock, _, _)) = held_locks.last() {
                 if prev_lock != &lock_name {
                     summary
                         .lock_pairs
                         .push((prev_lock.clone(), lock_name.clone(), line_no));
                 }
             }
-            locks_acquired.push((lock_name.clone(), line_no));
-            active_lock_line = Some((lock_name, line_no));
+            // Temporary lock expressions without a binding drop at `;` (unless opening a block like `if let`).
+            let opens_block = brace_depth > depth_before;
+            let is_bound = trimmed.starts_with("let ")
+                || trimmed.starts_with("if let ")
+                || trimmed.starts_with("while let ")
+                || trimmed.starts_with("const ")
+                || trimmed.starts_with("var ")
+                || trimmed.contains(" = ")
+                || trimmed.contains(":=");
+            if is_bound || opens_block {
+                let lock_scope = if opens_block {
+                    brace_depth
+                } else {
+                    depth_before
+                };
+                held_locks.push((lock_name, line_no, lock_scope));
+            }
         }
         if trimmed.contains("drop(") || trimmed.contains(".unlock()") {
-            active_lock_line = None;
+            held_locks.pop();
         }
-        if let Some((ref lock_name, lock_line)) = active_lock_line {
+        if let Some((lock_name, lock_line, _)) = held_locks.last().cloned() {
             if (trimmed.contains(".await")
                 || trimmed.starts_with("await ")
                 || trimmed.contains(" await "))
@@ -214,9 +235,11 @@ fn analyze_function_body(
                     lsp_verified: false,
                     lsp_type: None,
                 });
-                active_lock_line = None;
+                held_locks.pop();
             }
         }
+        // Pop locks whose scope closed on the same line (e.g. `{ let _g = m.lock(); }`).
+        held_locks.retain(|(_, _, d)| *d <= brace_depth);
 
         // 2. Track intra-procedural taint sources and local assignments.
         let sanitized = SANITIZERS.iter().any(|s| trimmed.contains(s));
@@ -399,4 +422,84 @@ fn contains_ident(haystack: &str, ident: &str) -> bool {
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Updates `depth` across `line` while ignoring string/char literals and `//` comments,
+/// returning the minimum brace depth reached on the line.
+fn scan_line_brace_depths(line: &str, depth: &mut i32) -> i32 {
+    let bytes = line.as_bytes();
+    let mut min_depth = *depth;
+    let mut i = 0usize;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        if b == b'"' || (b == b'\'' && i + 2 < bytes.len() && bytes[i + 2] == b'\'') {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'{' {
+            *depth += 1;
+        } else if b == b'}' {
+            *depth = (*depth - 1).max(0);
+            min_depth = min_depth.min(*depth);
+        }
+        i += 1;
+    }
+    min_depth
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_sequential_locks_do_not_false_positive_while_nested_locks_do() {
+        let safe_src = r#"
+fn request(&self) {
+    {
+        let mut map = self.pending.lock().unwrap();
+        map.insert(1, 2);
+    }
+    {
+        let mut stdin = self.stdin.lock().unwrap();
+        write(&mut stdin);
+    }
+    if let Ok(mut map) = self.pending.lock() {
+        map.remove(&1);
+    }
+}
+"#;
+        let safe = analyze_file_bytes("src/client.rs", Lang::Rust, safe_src.as_bytes());
+        assert!(
+            safe.lock_pairs.is_empty(),
+            "sequential scoped locks must not record lock_pairs: {:?}",
+            safe.lock_pairs
+        );
+
+        let nested_src = r#"
+fn bad_order(&self) {
+    let _a = self.pending.lock().unwrap();
+    let _b = self.stdin.lock().unwrap();
+}
+"#;
+        let nested = analyze_file_bytes("src/bad.rs", Lang::Rust, nested_src.as_bytes());
+        assert_eq!(nested.lock_pairs.len(), 1);
+        assert_eq!(nested.lock_pairs[0].0, "self.pending");
+        assert_eq!(nested.lock_pairs[0].1, "self.stdin");
+    }
 }

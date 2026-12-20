@@ -4,6 +4,16 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+### Added
+- **LSP semantic overlay (`fcg enrich` + `cas-sem/`)**: cache compiler-verified call edges in a lock-free `blake3` sidecar (`cas-sem/`), upgrade heuristic edges, and prune false positives while automatically invalidating on file hash change.
+- **Speculative pre-commit LSP verification (`fcg verify-edit`, `--verify-lsp`, MCP `verifyLsp`)**: push proposed in-memory buffers + 1-hop callers to the LSP broker via `didChange` with an RAII `Drop` revert guard, blocking `--apply` / `apply: true` fail-closed on newly introduced errors before touching disk.
+- **Static semantic bug & clone analysis (`fcg audit`, `fcg clones`, `fcg query`)**: add AST + CSR taint analysis, empty-catch/async-lock/lock-cycle detection, alpha-renamed structural clone detection, and metavariable (`$VAR`) AST search and syntax-gated codemods.
+- **Framework-aware cross-boundary wiring**: normalize parameterized HTTP routes (`:id`, `{id}`, `<int:id>`, `[id]`, `${expr}` → `:*`) across languages and wire polyglot event-bus/pub-sub calls (`event:<topic>`) across Python, Go, Rust, and TS/JS.
+- **Transactional MCP batch editing**: extend opt-in `fcg_edit_symbol` (`--allow-edits`) with atomic multi-file `ops` (max 32 ops, syntax-gated with rollback and multi-file `SliceSessionCache` invalidation) while keeping the default MCP schema strictly 6 read-only tools.
+
+### Changed
+- **Refreshed docs & agent rules**: updated `README.md` workflows/CLI reference and `fcg install` steering rules (`FCG_AGENT_RULE` / `FCG_CURSOR_MDC`) for 36 LSP languages, semantic commands, `--verify-lsp`, and atomic MCP `ops`.
+
 ## [0.7.0] - 2026-12-20
 
 ### Added
