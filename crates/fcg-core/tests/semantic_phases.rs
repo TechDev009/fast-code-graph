@@ -330,3 +330,59 @@ fn phase5_struct_query_matches_metavars_and_applies_syntax_gated_rewrite() {
     let updated = fs::read_to_string(root.join("src/db.ts")).expect("read updated");
     assert!(updated.contains("pool.safeQuery(sql)"));
 }
+
+#[test]
+fn phase_a_framework_wiring_links_parameterized_http_routes_and_polyglot_events() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("web")).expect("mkdir web");
+    fs::create_dir_all(root.join("api")).expect("mkdir api");
+    fs::create_dir_all(root.join("worker")).expect("mkdir worker");
+
+    fs::write(
+        root.join("web/client.ts"),
+        "export async function loadUser(id: string) {\n  return fetch(`/api/users/${id}`);\n}\n",
+    )
+    .expect("write client.ts");
+    fs::write(
+        root.join("api/users.py"),
+        "@app.get('/api/users/{user_id}')\ndef get_user(user_id: str):\n    bus.publish('order.created', user_id)\n    return {'id': user_id}\n",
+    )
+    .expect("write users.py");
+    fs::write(
+        root.join("worker/events.go"),
+        "package worker\n\nfunc HandleOrderCreated(id string) {}\n\nfunc Register(bus Bus) {\n\tbus.Subscribe(\"order.created\", HandleOrderCreated)\n}\n",
+    )
+    .expect("write events.go");
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    // 1. Cross-language parameterized HTTP route: TS fetch(`/api/users/${id}`) -> Python FastAPI get_user
+    let (user_callers, _) = engine
+        .impact(
+            "get_user",
+            fcg_core::graph::ImpactDirection::Callers,
+            2,
+            false,
+        )
+        .expect("impact get_user");
+    assert!(
+        user_callers.iter().any(|h| h.symbol == "loadUser"),
+        "expected TS loadUser to impact Python get_user via normalized route; got: {user_callers:?}"
+    );
+
+    // 2. Polyglot event bus: Python bus.publish("order.created") -> Go bus.Subscribe("order.created", HandleOrderCreated)
+    let (event_callers, _) = engine
+        .impact(
+            "HandleOrderCreated",
+            fcg_core::graph::ImpactDirection::Callers,
+            2,
+            false,
+        )
+        .expect("impact HandleOrderCreated");
+    assert!(
+        event_callers.iter().any(|h| h.symbol == "get_user"),
+        "expected Python get_user to impact Go HandleOrderCreated via event:order.created; got: {event_callers:?}"
+    );
+}

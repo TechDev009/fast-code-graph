@@ -1,3 +1,4 @@
+pub(crate) mod framework;
 pub mod generic;
 pub mod notebook;
 pub mod polyglot;

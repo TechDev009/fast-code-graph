@@ -135,6 +135,15 @@ impl<'a> PolyCtx<'a> {
             "call" => {
                 self.maybe_record_django_route(node);
                 if let Some(func) = node.child_by_field_name("function") {
+                    let func_txt = self.text(func);
+                    let method_leaf = func_txt.rsplit('.').next().unwrap_or(func_txt).trim();
+                    crate::extract::framework::record_polyglot_event_call(
+                        self.src,
+                        node,
+                        method_leaf,
+                        enclosing_sym,
+                        self.parsed,
+                    );
                     self.record_generic_call(func, enclosing_sym, Self::line_start(node));
                 }
             }

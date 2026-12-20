@@ -67,7 +67,8 @@ impl<'a> RustExtractCtx<'a> {
                 if txt.contains("tauri::command") || txt.trim() == "#[command]" {
                     is_tauri_cmd = true;
                 }
-                if let Some((method, path)) = parse_rust_route_attr(txt) {
+                if let Some((method, path)) = crate::extract::framework::parse_rust_route_attr(txt)
+                {
                     routes.push((method, path));
                 }
                 prev = sib.prev_sibling();
@@ -437,6 +438,13 @@ impl<'a> RustExtractCtx<'a> {
                     } else if matches!(field_name, "emit" | "emit_to" | "listen" | "once") {
                         self.maybe_record_tauri_event(node, field_name, enclosing_sym, line);
                     }
+                    crate::extract::framework::record_polyglot_event_call(
+                        self.src,
+                        node,
+                        field_name,
+                        enclosing_sym,
+                        self.parsed,
+                    );
                     // Tonic gRPC client call: `billing_client.charge_card(req)` -> `grpc:BillingService.ChargeCard`
                     if let Some(ref recv_ty) = receiver {
                         if recv_ty.ends_with("Client")
@@ -610,30 +618,6 @@ impl<'a> RustExtractCtx<'a> {
             self.collect_axum_handlers(child, out);
         }
     }
-}
-
-fn parse_rust_route_attr(attr_text: &str) -> Option<(String, String)> {
-    let inner = attr_text
-        .trim()
-        .strip_prefix("#[")?
-        .strip_suffix(']')?
-        .trim();
-    let (head, rest) = inner.split_once('(')?;
-    let method_leaf = head.trim().rsplit("::").next().unwrap_or(head.trim());
-    if !matches!(
-        method_leaf,
-        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "route"
-    ) {
-        return None;
-    }
-    let quote_start = rest.find('"')?;
-    let after_open = &rest[quote_start + 1..];
-    let quote_end = after_open.find('"')?;
-    let path = &after_open[..quote_end];
-    if !path.starts_with('/') {
-        return None;
-    }
-    Some((method_leaf.to_ascii_uppercase(), path.to_owned()))
 }
 
 fn simple_type_name(raw: &str) -> String {

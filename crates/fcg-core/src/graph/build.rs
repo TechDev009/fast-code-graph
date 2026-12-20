@@ -9,7 +9,8 @@ use crate::resolve::WorkspaceResolver;
 
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::resolve::{
-    camel_to_snake, file_stem, is_builtin_receiver, langs_compatible_for_heuristic,
+    build_canonical_route_map, camel_to_snake, file_stem, is_builtin_receiver,
+    langs_compatible_for_heuristic, push_resolved_edges, resolve_canonical_route_targets,
     resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, same_parent_dir,
 };
 use super::types::{
@@ -104,6 +105,8 @@ impl CodeGraph {
             }
             local_to_global.push(local_map);
         }
+
+        let canonical_routes = build_canonical_route_map(&symbols);
 
         // Index trait/interface -> concrete implementor type names for static polymorphic dispatch.
         let mut implementors_by_base: HashMap<String, Vec<String>> = HashMap::new();
@@ -407,6 +410,21 @@ impl CodeGraph {
                         }
                         continue;
                     }
+                }
+
+                // Tier 1e: Canonical parameterized HTTP route matching (`/api/users/${id}` <-> `/api/users/{id}`).
+                if let Some(targets) =
+                    resolve_canonical_route_targets(&call.callee, &canonical_routes)
+                {
+                    push_resolved_edges(
+                        &mut raw_edges,
+                        caller_sym,
+                        targets,
+                        call.line,
+                        edge_kind,
+                        edge_flags,
+                    );
+                    continue;
                 }
 
                 if let Some(cands) = global_by_name.get(&call.callee) {
