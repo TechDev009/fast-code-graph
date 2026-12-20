@@ -72,6 +72,7 @@ pub struct FileSemanticSummary {
 /// Runs bounded Tree-sitter semantic analysis on a single source file.
 pub fn analyze_file_bytes(rel_path: &str, lang: Lang, bytes: &[u8]) -> FileSemanticSummary {
     let mut summary = FileSemanticSummary::default();
+    super::security::scan_hardcoded_secrets(rel_path, bytes, &mut summary.findings);
     let Some((_, tree)) = parse_tree(lang, bytes) else {
         return summary;
     };
@@ -160,6 +161,7 @@ fn analyze_function_body(
     let fn_name = extract_fn_name(fn_node, bytes).unwrap_or_else(|| "<anonymous>".to_owned());
     let params = extract_param_names(fn_node, bytes);
     let mut tainted_vars: HashSet<String> = HashSet::new();
+    let mut sql_vars: HashSet<String> = HashSet::new();
     // Stack of currently held locks: (lock_name, acquired_line, lexical_brace_depth).
     let mut held_locks: Vec<(String, u32, i32)> = Vec::new();
     let mut brace_depth: i32 = 0;
@@ -245,11 +247,31 @@ fn analyze_function_body(
         let sanitized = SANITIZERS.iter().any(|s| trimmed.contains(s));
         let has_source = TAINT_SOURCES.iter().any(|src| trimmed.contains(src));
         let refs_tainted = tainted_vars.iter().any(|v| contains_ident(trimmed, v));
+        let assigned = extract_assigned_ident(trimmed);
         if !sanitized && (has_source || refs_tainted) {
-            if let Some(lhs) = extract_assigned_ident(trimmed) {
-                tainted_vars.insert(lhs);
+            if let Some(ref lhs) = assigned {
+                tainted_vars.insert(lhs.clone());
             }
         }
+
+        // 2b. High-signal path traversal (`FCG-TAINT-003`) and interpolated SQL (`FCG-SQL-001`).
+        super::security::check_path_traversal_line(
+            rel_path,
+            &fn_name,
+            line_no,
+            trimmed,
+            !sanitized && (has_source || refs_tainted),
+            &mut summary.findings,
+        );
+        super::security::check_sql_injection_line(
+            rel_path,
+            &fn_name,
+            line_no,
+            trimmed,
+            assigned.as_deref(),
+            &mut sql_vars,
+            &mut summary.findings,
+        );
 
         // 3. Check dangerous sinks.
         for &sink in TAINT_SINKS {
@@ -375,7 +397,10 @@ fn extract_assigned_ident(line: &str) -> Option<String> {
         return None;
     }
     let ident = lhs.split(':').next()?.trim().trim_start_matches('*');
-    if ident.len() >= 2 && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if !ident.is_empty()
+        && ident != "_"
+        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         Some(ident.to_owned())
     } else {
         None
@@ -400,7 +425,7 @@ fn extract_call_ident(line: &str) -> Option<String> {
     }
 }
 
-fn contains_ident(haystack: &str, ident: &str) -> bool {
+pub(super) fn contains_ident(haystack: &str, ident: &str) -> bool {
     let bytes = haystack.as_bytes();
     let needle = ident.as_bytes();
     if needle.is_empty() || needle.len() > bytes.len() {

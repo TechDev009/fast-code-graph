@@ -1,6 +1,7 @@
 //! Hybrid AST + CSR graph semantic bug & taint analysis engine (`fcg audit`).
 
 mod rules;
+mod security;
 
 use std::collections::{HashMap, HashSet};
 
