@@ -43,7 +43,7 @@ cargo build --release
 ## Workspace Layout
 
 - `crates/fcg-core`: Lock-free CAS storage, git worktree isolation, `.fcg.toml` rules, Tree-sitter + structured + generic extractors, CSR graph builder, Roaring trigram index, and token-budgeted formatters.
-- `crates/fcg-mcp`: Pure-Rust JSON-RPC 2.0 MCP `stdio` server exposing `fcg_find`, `fcg_outline`, `fcg_impact`, `fcg_slice`, and `fcg_status`.
+- `crates/fcg-mcp`: Pure-Rust JSON-RPC 2.0 MCP `stdio` server exposing 4 default read-only tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`).
 - `crates/fcg-cli`: CLI binary (`fcg`).
 - `docs/`: Architecture Decision Records (ADRs) and execution plan.
 

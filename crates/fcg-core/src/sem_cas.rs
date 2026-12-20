@@ -19,7 +19,7 @@ const SEM_MAGIC: &[u8; 8] = b"FCGSEM01";
 const MAX_SEM_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 
 pub const NS_LSP_EDGES: &str = "lsp-edges-v1";
-pub const NS_FUNC_SUMMARY: &str = "func-summary-v4";
+pub const NS_FUNC_SUMMARY: &str = "func-summary-v5";
 pub const NS_AST_CLONES: &str = "ast-clones-v1";
 
 /// Compiler-verified call edge target resolved via `fcg-lsp` (`textDocument/definition`).

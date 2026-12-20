@@ -60,7 +60,7 @@ fn default_mode_keeps_six_tools_and_rejects_analysis_calls() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 6, "default tools/list must stay strictly 6");
+    assert_eq!(tools.len(), 4, "default tools/list must stay strictly 4");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for hidden in ["fcg_audit", "fcg_clones", "fcg_query"] {
         assert!(
@@ -99,7 +99,7 @@ fn allow_analysis_exposes_three_read_only_budgeted_tools_with_freshness() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 9, "6 default + 3 analysis tools");
+    assert_eq!(tools.len(), 7, "4 default + 3 analysis tools");
 
     // Verify read-only annotations and that fcg_query never exposes rewrite/apply.
     for name in ["fcg_audit", "fcg_clones", "fcg_query"] {

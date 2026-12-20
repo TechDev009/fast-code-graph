@@ -28,7 +28,7 @@ AI coding agents burn tens of thousands of tokens grepping raw text, reading ful
 
 | Context Token Reduction | Warm Impact Latency | vs. Serena MCP (4-Step Loop) | Default MCP Schema | Cold Index / Disk |
 | :---: | :---: | :---: | :---: | :---: |
-| **-96.1%** (147k &rarr; 5.7k tok) | **0.05 ms** (`fcg_impact`) | **212&times; init &middot; 52,115&times; refs** | **6 tools / 1,198 tok** | **127.2 ms / 4.43 MB** |
+| **-96.1%** (147k &rarr; 5.7k tok) | **0.05 ms** (`fcg_impact`) | **212&times; init &middot; 52,115&times; refs** | **4 tools / ~900 tok** | **127.2 ms / 4.43 MB** |
 
 <p align="center">
   <img src="docs/assets/workflow-compare.svg" alt="Workflow comparison: without fcg vs with fcg" width="100%" />
@@ -44,7 +44,7 @@ brew install TechDev009/tap/fcg
 fcg install --all
 ```
 
-Once configured, `fcg mcp` initializes in **3.76 ms**, keeps indexes fresh on every file save and `git checkout`, and exposes only 6 compact default tools. Steering rules automatically teach your agent to navigate via the graph and use the **LSP-first error fix loop** instead of verbose full builds.
+Once configured, `fcg mcp` initializes in **3.76 ms**, keeps indexes fresh on every file save and `git checkout`, and exposes only 4 compact default tools. Steering rules automatically teach your agent to navigate via the graph and use the **LSP-first error fix loop** instead of verbose full builds.
 
 <details>
 <summary>Alternative installation methods (Cargo, Prebuilt Binaries, Source, Uninstall)</summary>
@@ -258,7 +258,7 @@ Feature, architecture, and rating comparison against the latest public releases 
 | Capability | `fcg` (`v0.8.0`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Runtime &amp; Storage** | Single Rust binary &middot; zero-copy `mmap` + `blake3` CAS | Python &middot; LSP backends (+ paid JetBrains plugin) | Single Rust binary &middot; shared index (+ optional Oxigraph) | Python &middot; SQLite (`graph.db`, schema v15) |
-| **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (9,973 tok) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 11,314 tok |
+| **MCP Tool Surface / Schema** | **4 default / ~900 tok** (`--allow-edits` / `--allow-analysis` opt-in) | Single REPL tool (v2) or 29–50+ classic (9,973 tok) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 11,314 tok |
 | **MCP Init Latency** | **3.79 ms** | 1,321.87 ms | 13.84–78.06 ms\* | 1,286.10 ms |
 | **AST Languages** | 23 (+ SFCs, `.ipynb`, schemas/infra) | LSP-backed (40+ / 60+ listed) | 32 | **40+ formats** (incl. HTML, XSLT, Liquid, Helm, `.ipynb`) |
 | **Built-in LSP Bridge** | **36 languages** (32 server groups, opt-in) | Yes (primary, 40+ incl. `typescript_tsgo`, VB.NET) | Optional (`--lsp`: hover, def) | No |
@@ -331,18 +331,16 @@ Fresh `fcg` CLI analysis on `nifra`: `hotspots` **87.36 ms / 199 tok**, `communi
 
 ## CLI & MCP Reference
 
-### Default MCP Tools (6 tools &middot; 1,198 tok)
+### Default MCP Tools (4 tools &middot; ~900 tok)
 
 | Tool | Purpose | Key Parameters | Default Budget |
 | :--- | :--- | :--- | ---: |
 | `fcg_explore` | Single-call exploration: ranked entry points, session-deduped slices, and graph context | `query`, `pathPrefix`, `maxEntries`, `hops`, `includeTests`, `maxTokens`, `json` | 3,000 tok |
-| `fcg_find` | Hybrid O(log N) symbol + BM25 + trigram full-text search | `query`, `kind`, `pathPrefix`, `maxTokens`, `json` | 1,200 tok |
-| `fcg_outline` | Compact file skeletons (signatures & line ranges) for 1–10 files | `paths`, `depth`, `maxTokens`, `json` | 1,500 tok |
-| `fcg_impact` | Ranked blast radius for symbol, file, or `git:<ref>` | `target`, `direction`, `hops`, `includeTests`, `bundle`, `maxTokens`, `json` | 1,200 tok |
-| `fcg_slice` | Exact line/symbol reader (`path:start-end`, `path#Symbol`, `Symbol`) with session dedup | `spans`, `contextLines`, `maxTokens`, `json` | 1,600 tok |
-| `fcg_status` | Worktree ID, CAS path, indexed file count, freshness, and disk usage | `json` | — |
+| `fcg_find` | Hybrid O(log N) symbol + BM25 + trigram full-text search (`kind="refs"` for field refs) | `query`, `kind`, `pathPrefix`, `maxTokens`, `json` | 1,200 tok |
+| `fcg_impact` | Ranked blast radius for symbol, file, `git:<ref>`, or `overlap:all` | `target`, `direction`, `hops`, `includeTests`, `bundle`, `maxTokens`, `json` | 1,200 tok |
+| `fcg_slice` | Exact line/symbol reader (`path:start-end`, `path#Symbol`, `Symbol`, `outline[:2]:<path>`, `conflicts:<path>`, `diff[:<ref>]:<path>`) with session dedup | `spans`, `contextLines`, `maxTokens`, `json` | 1,600 tok |
 
-Pass `--explore-only` to expose only `fcg_explore`. Opt-in flags keep the default 6-tool schema (`1,198 tok`) minimal:
+Pass `--explore-only` to expose only `fcg_explore`. Opt-in flags keep the default 4-tool schema (`~900 tok`) minimal (every JSON response includes `freshness` metadata):
 - `--allow-edits`: expose `fcg_edit_symbol` (with atomic multi-file `ops` &amp; fail-closed `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
 - `--allow-analysis`: expose read-only, token-budgeted `fcg_audit`, `fcg_clones`, and `fcg_query` (never exposes `--rewrite`/`--apply`).
 

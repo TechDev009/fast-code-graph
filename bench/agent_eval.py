@@ -296,10 +296,10 @@ def run_gemini_suite(
                 task["prompt"], repo, model, allow_fcg_mcp=False, blocker_dir=blocker_dir
             )
 
-            # Arm 2: fcg Full (all 6 tools, `fcg` CLI blocked so MCP is used cleanly)
+            # Arm 2: fcg Full (all 4 default tools, `fcg` CLI blocked so MCP is used cleanly)
             write_gemini_mcp_config(settings_path, existing, fcg_bin, repo, explore_only=False)
             fcg_prompt = (
-                "Use the `fcg_*` MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`, `fcg_outline`) "
+                "Use the `fcg_*` MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice` incl. `outline:<path>`) "
                 "instead of reading full files. " + task["prompt"]
             )
             fcg_res = run_gemini_once(
@@ -548,7 +548,7 @@ def run_opencode_suite(
                 config_path, existing, fcg_bin, repo, enabled=True, explore_only=False
             )
             fcg_prompt = (
-                "Use the `fcg` MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`, `fcg_outline`) "
+                "Use the `fcg` MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice` incl. `outline:<path>`) "
                 "instead of reading full files. " + task["prompt"]
             )
             fcg_res = run_opencode_once(
@@ -859,7 +859,7 @@ def run_codex_suite(
 
             # Arm 2: fcg Full (all 6 MCP tools)
             fcg_prompt = (
-                "Use the `fcg` MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`, `fcg_outline`) "
+                "Use the `fcg` MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice` incl. `outline:<path>`) "
                 "instead of reading full files or running shell grep. " + task["prompt"]
             )
             fcg_res = run_codex_once(

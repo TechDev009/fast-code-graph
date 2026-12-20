@@ -119,7 +119,7 @@ def bench_fcg(env: dict[str, str]) -> dict:
 
         ov_resp, ov_ms = c.request(
             "tools/call",
-            {"name": "fcg_outline", "arguments": {"paths": [TARGET_FILE]}},
+            {"name": "fcg_slice", "arguments": {"spans": [f"outline:{TARGET_FILE}"]}},
         )
         ov_tok = est_tokens(extract_text(ov_resp))
 

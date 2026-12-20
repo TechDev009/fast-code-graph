@@ -9,6 +9,9 @@ keywords.workspace = true
 categories.workspace = true
 description = "Core content-addressed, worktree-aware code graph and full-text indexing engine."
 
+[features]
+neural = []
+
 [dependencies]
 blake3.workspace = true
 globset.workspace = true
