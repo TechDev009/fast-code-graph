@@ -1,4 +1,5 @@
 mod edit;
+mod edit_lsp;
 mod install;
 mod lsp;
 mod semantic;

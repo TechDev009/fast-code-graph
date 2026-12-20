@@ -27,20 +27,37 @@ fn opt_in_edit_tool_definitions() -> [Value; 4] {
     [
         json!({
             "name": "fcg_edit_symbol",
-            "description": "AST-bounded symbolic edit (replace, insert_before, insert_after, delete) for `path#Symbol` or unique `Symbol` with tree-sitter syntax gate and blake3 stale-hash guard. Defaults to read-only diff preview (`apply: false`).",
+            "description": "AST-bounded symbolic edit (replace, insert_before, insert_after, delete) for `path#Symbol` or atomic multi-file `ops` batch with tree-sitter syntax gate, blake3 stale-hash guard, and optional speculative LSP pre-flight (`verifyLsp`). Defaults to read-only diff preview (`apply: false`).",
             "annotations": edit_ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "Target symbol (`path#Symbol` or unique `Symbol`)." },
+                    "target": { "type": "string", "description": "Target symbol (`path#Symbol` or unique `Symbol`) for single edit." },
                     "op": { "type": "string", "enum": ["replace", "insert_before", "insert_after", "delete"] },
                     "body": { "type": "string", "description": "Replacement or inserted source text (required except for delete)." },
                     "expectedHash": { "type": "string", "description": "Optional blake3 file hash guard." },
-                    "force": { "type": "boolean", "default": false, "description": "Allow delete even when incoming graph references exist." },
+                    "ops": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "description": "Atomic multi-file batch of `{target, op, body?, expectedHash?, force?}` operations (alternative to single target/op).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "target": { "type": "string" },
+                                "op": { "type": "string", "enum": ["replace", "insert_before", "insert_after", "delete"] },
+                                "body": { "type": "string" },
+                                "expectedHash": { "type": "string" },
+                                "force": { "type": "boolean", "default": false }
+                            },
+                            "required": ["target", "op"]
+                        }
+                    },
+                    "verifyLsp": { "type": "boolean", "default": false, "description": "Run in-memory speculative LSP typechecking before writing; blocks apply on new compiler errors unless forceVerify=true." },
+                    "forceVerify": { "type": "boolean", "default": false, "description": "Apply even when verifyLsp reports new errors. Independent of `force`." },
+                    "force": { "type": "boolean", "default": false, "description": "Allow delete even when incoming graph references exist (does not override verifyLsp)." },
                     "apply": { "type": "boolean", "default": false, "description": "Write atomically to disk when true; preview diff only when false." },
                     "json": { "type": "boolean", "default": false }
-                },
-                "required": ["target", "op"]
+                }
             }
         }),
         json!({

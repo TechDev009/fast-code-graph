@@ -243,3 +243,62 @@ pub(crate) fn resolve_overlay_target(
         .copied()
         .find(|&sid| symbols[sid.index()].name == rec.callee)
 }
+
+/// Maps normalized HTTP route paths (e.g. `/api/users/:*`) to their `SymbolKind::Route` IDs
+/// so frontend `fetch("/api/users/${id}")` calls link across languages to `:id` / `{id}` / `<int:id>` routes.
+pub(crate) fn build_canonical_route_map(symbols: &[BuildSymbol]) -> HashMap<String, Vec<SymbolId>> {
+    let mut map: HashMap<String, Vec<SymbolId>> = HashMap::new();
+    for sym in symbols {
+        if sym.kind == crate::ir::SymbolKind::Route && sym.name.starts_with('/') {
+            if let Some(norm) = crate::extract::framework::normalize_http_route(&sym.name) {
+                map.entry(norm).or_default().push(sym.id);
+            }
+        }
+    }
+    map
+}
+
+pub(crate) fn resolve_canonical_route_targets<'a>(
+    callee: &str,
+    canonical_routes: &'a HashMap<String, Vec<SymbolId>>,
+) -> Option<&'a [SymbolId]> {
+    if !callee.starts_with('/') {
+        return None;
+    }
+    let norm = crate::extract::framework::normalize_http_route(callee)?;
+    canonical_routes
+        .get(&norm)
+        .filter(|v| !v.is_empty() && v.len() <= super::types::MAX_HEURISTIC_TARGETS)
+        .map(Vec::as_slice)
+}
+
+pub(crate) fn push_resolved_edges(
+    raw_edges: &mut Vec<(SymbolId, super::types::PackedEdge)>,
+    caller: SymbolId,
+    targets: &[SymbolId],
+    line: u32,
+    kind: super::types::EdgeKind,
+    flags: u16,
+) {
+    // A call site carries no HTTP method, so several routes sharing one path (GET/POST/...) are a
+    // guess, not a resolution.
+    let confidence = if targets.len() == 1 {
+        super::types::CONF_RESOLVED
+    } else {
+        super::types::CONF_HEURISTIC
+    };
+    for &target in targets {
+        if target != caller {
+            raw_edges.push((
+                caller,
+                super::types::PackedEdge {
+                    target,
+                    line,
+                    kind,
+                    confidence,
+                    flags,
+                },
+            ));
+        }
+    }
+}

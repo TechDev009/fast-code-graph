@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,8 @@ use crate::translate::LspDiagnostic;
 pub const MAX_SPECULATIVE_EDITS: usize = 16;
 pub const MAX_SPECULATIVE_CALLERS: usize = 16;
 const MAX_DIAGS_PER_FILE: usize = 64;
+/// Total time all caller files share to republish diagnostics after the virtual edits land.
+const CALLER_FRESHNESS_BUDGET: Duration = Duration::from_millis(2500);
 
 /// Proposed in-memory buffer for a single workspace file.
 #[derive(Debug, Clone)]
@@ -36,6 +39,59 @@ pub struct SpeculativeCheckReport {
     pub proposed_errors: usize,
     pub new_errors: Vec<LspDiagnostic>,
     pub files_checked: Vec<String>,
+    /// Edited files the server never answered for; an empty diagnostic list proves nothing, so
+    /// any entry fails the gate.
+    #[serde(default)]
+    pub unanalyzed_edits: Vec<String>,
+    /// Caller files whose diagnostics did not refresh after the edit, so a clean read may be
+    /// stale. Informational: reported, but does not fail the gate.
+    #[serde(default)]
+    pub unverified_callers: Vec<String>,
+}
+
+impl SpeculativeCheckReport {
+    fn build(
+        baseline: &[LspDiagnostic],
+        proposed: &[LspDiagnostic],
+        files_checked: Vec<String>,
+        unanalyzed_edits: Vec<String>,
+        unverified_callers: Vec<String>,
+    ) -> Self {
+        let new_errors = compute_new_diagnostics(baseline, proposed);
+        Self {
+            passed: new_errors.is_empty() && unanalyzed_edits.is_empty(),
+            baseline_errors: baseline.len(),
+            proposed_errors: proposed.len(),
+            new_errors,
+            files_checked,
+            unanalyzed_edits,
+            unverified_callers,
+        }
+    }
+
+    /// Human-readable caveats a reader must see next to a PASSED/FAILED verdict.
+    pub fn caveats(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.unanalyzed_edits.is_empty() {
+            out.push(format!(
+                "NOT ANALYZED (server gave no answer, so this is not a pass): {}",
+                self.unanalyzed_edits.join(", ")
+            ));
+        }
+        if !self.unverified_callers.is_empty() {
+            out.push(format!(
+                "callers not re-checked after the edit (diagnostics may be stale): {}",
+                self.unverified_callers.join(", ")
+            ));
+        }
+        out
+    }
+
+    /// Whether this report must stop an apply. Only `force_verify` overrides it; the unrelated
+    /// safe-delete `force` flag must never reach here.
+    pub fn blocks_apply(&self, apply: bool, force_verify: bool) -> bool {
+        apply && !force_verify && !self.passed
+    }
 }
 
 /// RAII guard that reverts every speculatively modified LSP buffer back to its on-disk
@@ -142,14 +198,23 @@ pub fn check_speculative_edits(
         }
     }
 
+    // Remember how fresh each caller's diagnostics were before any virtual edit.
+    let caller_gens: Vec<Option<u64>> = validated_callers
+        .iter()
+        .map(|(canon, _)| broker.diagnostics_generation(&canonical_root, canon).ok())
+        .collect();
+
     // 2. Push proposed buffers with RAII revert guard and collect proposed errors.
     let mut guard = RevertGuard::new(broker, &canonical_root);
     let mut proposed: Vec<LspDiagnostic> = Vec::new();
     let mut files_checked: Vec<String> = Vec::new();
 
+    let mut unanalyzed_edits: Vec<String> = Vec::new();
+    let mut unverified_callers: Vec<String> = Vec::new();
+
     for (canon, rel, text) in &validated_edits {
         guard.record(canon.clone());
-        let diags = broker.diagnostics_with_text(
+        let (diags, answered) = broker.diagnostics_with_text_checked(
             &canonical_root,
             canon,
             Some("error"),
@@ -158,32 +223,48 @@ pub fn check_speculative_edits(
         )?;
         proposed.extend(diags);
         files_checked.push(rel.clone());
+        if !answered {
+            unanalyzed_edits.push(rel.clone());
+        }
     }
 
-    for (canon, rel) in &validated_callers {
-        if let Ok(diags) = broker.diagnostics_with_text(
+    // Callers must be re-read after the edit lands, not served from the pre-edit cache.
+    let deadline = Instant::now() + CALLER_FRESHNESS_BUDGET;
+    for ((canon, rel), since_gen) in validated_callers.iter().zip(caller_gens) {
+        let Some(since_gen) = since_gen else {
+            unverified_callers.push(rel.clone());
+            continue;
+        };
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match broker.diagnostics_since(
             &canonical_root,
             canon,
+            since_gen,
             Some("error"),
             MAX_DIAGS_PER_FILE,
-            None,
+            wait,
         ) {
-            proposed.extend(diags);
-            files_checked.push(rel.clone());
+            Ok((diags, fresh)) => {
+                proposed.extend(diags);
+                files_checked.push(rel.clone());
+                if !fresh {
+                    unverified_callers.push(rel.clone());
+                }
+            }
+            Err(_) => unverified_callers.push(rel.clone()),
         }
     }
 
     // Drop guard explicitly to restore LSP buffers before returning.
     drop(guard);
 
-    let new_errors = compute_new_diagnostics(&baseline, &proposed);
-    Ok(SpeculativeCheckReport {
-        passed: new_errors.is_empty(),
-        baseline_errors: baseline.len(),
-        proposed_errors: proposed.len(),
-        new_errors,
+    Ok(SpeculativeCheckReport::build(
+        &baseline,
+        &proposed,
         files_checked,
-    })
+        unanalyzed_edits,
+        unverified_callers,
+    ))
 }
 
 /// Computes newly introduced diagnostics by subtracting `baseline` multiset counts
@@ -251,6 +332,58 @@ mod tests {
         let added = compute_new_diagnostics(&baseline, &proposed);
         assert_eq!(added.len(), 1);
         assert_eq!(added[0].code.as_deref(), Some("E0308"));
+    }
+
+    #[test]
+    fn unanswered_edits_fail_the_gate_but_unverified_callers_do_not() {
+        let e = |m: &str| sample_diag("src/lib.rs", 1, Some("E1"), m);
+
+        let silent = SpeculativeCheckReport::build(
+            &[],
+            &[],
+            vec!["a.rs".into()],
+            vec!["a.rs".into()],
+            vec![],
+        );
+        assert!(!silent.passed, "no answer for an edited file is not a pass");
+        assert!(silent.new_errors.is_empty());
+        assert!(silent.blocks_apply(true, false));
+
+        let stale_caller = SpeculativeCheckReport::build(
+            &[],
+            &[],
+            vec!["a.rs".into()],
+            vec![],
+            vec!["b.rs".into()],
+        );
+        assert!(
+            stale_caller.passed,
+            "unverified callers are reported, not blocking"
+        );
+        assert_eq!(stale_caller.unverified_callers, ["b.rs"]);
+
+        let broken = SpeculativeCheckReport::build(&[], &[e("boom")], vec![], vec![], vec![]);
+        assert!(!broken.passed);
+    }
+
+    #[test]
+    fn only_force_verify_overrides_a_failed_gate() {
+        let report = |passed| SpeculativeCheckReport {
+            passed,
+            baseline_errors: 0,
+            proposed_errors: usize::from(!passed),
+            new_errors: Vec::new(),
+            files_checked: Vec::new(),
+            unanalyzed_edits: Vec::new(),
+            unverified_callers: Vec::new(),
+        };
+        assert!(report(false).blocks_apply(true, false));
+        assert!(!report(false).blocks_apply(true, true));
+        assert!(
+            !report(false).blocks_apply(false, false),
+            "previews never block"
+        );
+        assert!(!report(true).blocks_apply(true, false));
     }
 
     #[test]

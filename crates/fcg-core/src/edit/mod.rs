@@ -1,6 +1,7 @@
 mod fs;
 mod patch;
 pub(crate) mod syntax;
+mod validate;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs as std_fs;
@@ -8,16 +9,17 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{CodeGraph, EdgeKind};
 use crate::ids::SymbolId;
 use crate::ir::Lang;
-use crate::{
-    is_safe_rel_path, read_bounded_bytes, resolve_slice_symbols, walker, Engine, FcgError,
-};
+use crate::{read_bounded_bytes, walker, Engine, FcgError};
 
-use self::fs::{is_sensitive_edit_path, write_file_atomic};
+use self::fs::write_file_atomic;
 use self::patch::{apply_batch_file_edits, apply_line_span_edit};
 use self::syntax::check_syntax_regression;
+use self::validate::{
+    check_expected_hash, check_non_overlapping_ops, check_safe_delete, collect_caller_files,
+    resolve_edit_target, validate_op_body,
+};
 
 pub const MAX_BATCH_OPS: usize = 32;
 
@@ -128,7 +130,7 @@ pub struct BatchEditResult {
 
 pub(crate) struct ResolvedTarget {
     pub(crate) rel_path: String,
-    sym_name: String,
+    pub(crate) sym_name: String,
     pub(crate) sym_id: SymbolId,
     pub(crate) line_start: u32,
     pub(crate) line_end: u32,
@@ -152,6 +154,14 @@ pub struct StagedEditPreview {
     pub proposed_text: String,
     pub caller_files: Vec<String>,
     pub result: SymbolEditResult,
+}
+
+/// In-memory preview of a multi-file batch edit plus deduplicated 1-hop caller files.
+#[derive(Debug, Clone)]
+pub struct StagedBatchPreview {
+    pub files: Vec<(String, String)>,
+    pub caller_files: Vec<String>,
+    pub result: BatchEditResult,
 }
 
 impl Engine {
@@ -213,20 +223,8 @@ impl Engine {
             &patched_bytes,
         )?;
 
-        let (callers, _) = graph.impact(
-            &[target.sym_id],
-            crate::graph::ImpactDirection::Callers,
-            1,
-            false,
-        );
-        let mut caller_files: Vec<String> = callers
-            .into_iter()
-            .filter(|c| c.file_path != target.rel_path)
-            .map(|c| c.file_path)
-            .collect();
-        caller_files.sort();
-        caller_files.dedup();
-        caller_files.truncate(16);
+        let excluded = HashSet::from([target.rel_path.as_str()]);
+        let caller_files = collect_caller_files(&graph, &[target.sym_id], &excluded);
 
         let new_hash = blake3::hash(&patched_bytes).to_hex().to_string();
         let result = SymbolEditResult {
@@ -255,6 +253,53 @@ impl Engine {
     /// Executes a declarative multi-file symbolic edit transaction with all-or-nothing
     /// preflight validation, syntax gating, safe-delete checks, and rollback on write failure.
     pub fn edit_batch(&self, req: BatchEditRequest) -> Result<BatchEditResult, FcgError> {
+        let (staged, caller_files) = self.stage_batch_edits(&req)?;
+        let _ = caller_files;
+        if req.apply {
+            let mut written: Vec<usize> = Vec::with_capacity(staged.len());
+            for (idx, item) in staged.iter().enumerate() {
+                if let Err(err) = write_file_atomic(&item.canon_file, &item.patched_bytes) {
+                    for prev_idx in written.into_iter().rev() {
+                        let prev = &staged[prev_idx];
+                        let _ = write_file_atomic(&prev.canon_file, &prev.orig_bytes);
+                    }
+                    return Err(err);
+                }
+                written.push(idx);
+            }
+            let _ = self.sync();
+        }
+        Ok(build_batch_result(staged, req.apply, req.ops.len()))
+    }
+
+    /// Computes syntax-gated in-memory buffers and 1-hop caller files for a batch without touching disk.
+    pub fn preview_batch_buffers(
+        &self,
+        mut req: BatchEditRequest,
+    ) -> Result<StagedBatchPreview, FcgError> {
+        req.apply = false;
+        let (staged, caller_files) = self.stage_batch_edits(&req)?;
+        let files: Vec<(String, String)> = staged
+            .iter()
+            .map(|s| {
+                (
+                    s.rel_path.clone(),
+                    String::from_utf8_lossy(&s.patched_bytes).into_owned(),
+                )
+            })
+            .collect();
+        let result = build_batch_result(staged, false, req.ops.len());
+        Ok(StagedBatchPreview {
+            files,
+            caller_files,
+            result,
+        })
+    }
+
+    fn stage_batch_edits(
+        &self,
+        req: &BatchEditRequest,
+    ) -> Result<(Vec<StagedFileEdit>, Vec<String>), FcgError> {
         if req.ops.is_empty() {
             return Err(FcgError::InvalidInput("batch `ops` cannot be empty".into()));
         }
@@ -268,6 +313,7 @@ impl Engine {
         let graph = self.load_graph()?;
         let mut by_file: BTreeMap<String, Vec<(ResolvedTarget, &BatchEditOp, &str)>> =
             BTreeMap::new();
+        let mut edited_sym_ids: Vec<SymbolId> = Vec::with_capacity(req.ops.len());
 
         for item in &req.ops {
             let target = resolve_edit_target(&graph, &item.target)?;
@@ -275,11 +321,15 @@ impl Engine {
             if item.op == SymbolEditOp::Delete && !item.force {
                 check_safe_delete(&graph, target.sym_id, &target.rel_path, &target.sym_name)?;
             }
+            edited_sym_ids.push(target.sym_id);
             by_file
                 .entry(target.rel_path.clone())
                 .or_default()
                 .push((target, item, body_text));
         }
+
+        let edited_paths: HashSet<&str> = by_file.keys().map(String::as_str).collect();
+        let caller_files = collect_caller_files(&graph, &edited_sym_ids, &edited_paths);
 
         let canon_root = std_fs::canonicalize(&self.paths.repo_root)?;
         let readable = walker::readable_paths_with_config(
@@ -320,38 +370,7 @@ impl Engine {
                 diff,
             });
         }
-
-        if req.apply {
-            let mut written: Vec<usize> = Vec::with_capacity(staged.len());
-            for (idx, item) in staged.iter().enumerate() {
-                if let Err(err) = write_file_atomic(&item.canon_file, &item.patched_bytes) {
-                    for prev_idx in written.into_iter().rev() {
-                        let prev = &staged[prev_idx];
-                        let _ = write_file_atomic(&prev.canon_file, &prev.orig_bytes);
-                    }
-                    return Err(err);
-                }
-                written.push(idx);
-            }
-            let _ = self.sync();
-        }
-
-        let files = staged
-            .into_iter()
-            .map(|s| BatchEditFileResult {
-                path: s.rel_path,
-                ops_count: s.ops_count,
-                old_hash: s.old_hash,
-                new_hash: s.new_hash,
-                diff: s.diff,
-            })
-            .collect();
-
-        Ok(BatchEditResult {
-            applied: req.apply,
-            total_ops: req.ops.len(),
-            files,
-        })
+        Ok((staged, caller_files))
     }
 
     fn load_confined_edit_file(
@@ -417,143 +436,26 @@ impl Engine {
     }
 }
 
-fn validate_op_body(op: SymbolEditOp, body: Option<&str>) -> Result<&str, FcgError> {
-    match op {
-        SymbolEditOp::Delete => Ok(""),
-        SymbolEditOp::Replace | SymbolEditOp::InsertBefore | SymbolEditOp::InsertAfter => body
-            .ok_or_else(|| {
-                FcgError::InvalidInput(format!(
-                    "`body` is required for `{}` operation",
-                    op.as_str()
-                ))
-            }),
+fn build_batch_result(
+    staged: Vec<StagedFileEdit>,
+    applied: bool,
+    total_ops: usize,
+) -> BatchEditResult {
+    let files = staged
+        .into_iter()
+        .map(|s| BatchEditFileResult {
+            path: s.rel_path,
+            ops_count: s.ops_count,
+            old_hash: s.old_hash,
+            new_hash: s.new_hash,
+            diff: s.diff,
+        })
+        .collect();
+    BatchEditResult {
+        applied,
+        total_ops,
+        files,
     }
-}
-
-fn resolve_edit_target(graph: &CodeGraph, raw_target: &str) -> Result<ResolvedTarget, FcgError> {
-    let (rel_raw, sym_raw) = raw_target.rsplit_once('#').ok_or_else(|| {
-        FcgError::InvalidInput(
-            "target must be in `path#SymbolName` (or `path#Parent::method`) format".into(),
-        )
-    })?;
-    let rel_path = rel_raw.trim().trim_start_matches("./").replace('\\', "/");
-    let sym_name = sym_raw.trim();
-    if sym_name.is_empty() || !is_safe_rel_path(&rel_path) {
-        return Err(FcgError::InvalidInput(format!(
-            "invalid edit target: {raw_target}"
-        )));
-    }
-    if is_sensitive_edit_path(&rel_path) {
-        return Err(FcgError::InvalidInput(format!(
-            "refusing to edit sensitive path: {rel_path}"
-        )));
-    }
-    if graph.file_id_by_path(&rel_path).is_none() {
-        return Err(FcgError::InvalidInput(format!(
-            "file is not indexed: {rel_path}"
-        )));
-    }
-    let matches = resolve_slice_symbols(graph, Some(&rel_path), sym_name, 8);
-    let sym = match matches.as_slice() {
-        [] => {
-            return Err(FcgError::InvalidInput(format!(
-                "symbol `{sym_name}` not found in `{rel_path}`"
-            )));
-        }
-        [single] => *single,
-        many => {
-            let locs: Vec<String> = many
-                .iter()
-                .map(|s| match s.parent {
-                    Some(p) => format!("{p}::{} (L{}-{})", s.name, s.line_start, s.line_end),
-                    None => format!("{} (L{}-{})", s.name, s.line_start, s.line_end),
-                })
-                .collect();
-            return Err(FcgError::InvalidInput(format!(
-                "ambiguous symbol `{sym_name}` in `{rel_path}` ({}); qualify with Parent::name",
-                locs.join(", ")
-            )));
-        }
-    };
-    Ok(ResolvedTarget {
-        rel_path,
-        sym_name: sym_name.to_owned(),
-        sym_id: sym.id,
-        line_start: sym.line_start,
-        line_end: sym.line_end,
-    })
-}
-
-fn check_expected_hash(
-    rel_path: &str,
-    expected: Option<&str>,
-    actual: &str,
-) -> Result<(), FcgError> {
-    if let Some(exp) = expected {
-        if !exp.trim().eq_ignore_ascii_case(actual) {
-            return Err(FcgError::InvalidInput(format!(
-                "stale file hash for `{rel_path}`: expected {}, found {actual}",
-                exp.trim()
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn check_safe_delete(
-    graph: &CodeGraph,
-    sym_id: SymbolId,
-    rel_path: &str,
-    sym_name: &str,
-) -> Result<(), FcgError> {
-    const MAX_LISTED: usize = 10;
-    let mut total = 0usize;
-    let mut callers: Vec<String> = Vec::new();
-    for edge in graph.incoming_edges(sym_id) {
-        if edge.target == sym_id || edge.kind == EdgeKind::Contains {
-            continue;
-        }
-        total += 1;
-        if callers.len() < MAX_LISTED {
-            if let Some(caller) = graph.symbol(edge.target) {
-                let caller_file = graph.file_path(caller.file_id).unwrap_or("?");
-                let line = if edge.line > 0 {
-                    edge.line
-                } else {
-                    caller.line_start
-                };
-                callers.push(format!("{caller_file}:{line} ({})", caller.name));
-            }
-        }
-    }
-    if total == 0 {
-        return Ok(());
-    }
-    let extra = total.saturating_sub(callers.len());
-    let mut list = callers.join(", ");
-    if extra > 0 {
-        list.push_str(&format!(", ... +{extra} more"));
-    }
-    Err(FcgError::InvalidInput(format!(
-        "safe-delete blocked for `{rel_path}#{sym_name}`: {total} incoming reference(s) ({list}); pass --force to delete anyway"
-    )))
-}
-
-fn check_non_overlapping_ops(
-    rel_path: &str,
-    ops: &[(ResolvedTarget, &BatchEditOp, &str)],
-) -> Result<(), FcgError> {
-    for pair in ops.windows(2) {
-        let (a, _, _) = &pair[0];
-        let (b, _, _) = &pair[1];
-        if a.line_end >= b.line_start {
-            return Err(FcgError::InvalidInput(format!(
-                "overlapping batch edit spans in `{rel_path}`: {} (L{}-{}) and {} (L{}-{})",
-                a.sym_name, a.line_start, a.line_end, b.sym_name, b.line_start, b.line_end
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

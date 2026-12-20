@@ -127,6 +127,15 @@ impl<'a> PolyCtx<'a> {
                 self.maybe_record_go_route(node);
                 if let Some(func) = node.child_by_field_name("function") {
                     let line = Self::line_start(node);
+                    let func_txt = self.text(func);
+                    let method_leaf = func_txt.rsplit('.').next().unwrap_or(func_txt).trim();
+                    crate::extract::framework::record_polyglot_event_call(
+                        self.src,
+                        node,
+                        method_leaf,
+                        enclosing_sym,
+                        self.parsed,
+                    );
                     self.maybe_record_go_grpc_client_call(func, enclosing_sym, line);
                     self.record_generic_call(func, enclosing_sym, line);
                 }

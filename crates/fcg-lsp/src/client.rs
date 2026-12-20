@@ -593,9 +593,21 @@ impl LspClient {
         prev_gen: u64,
         timeout: Duration,
     ) -> Vec<Value> {
+        self.wait_for_diagnostics_after_checked(canonical_path, prev_gen, timeout)
+            .0
+    }
+
+    /// Like [`Self::wait_for_diagnostics_after`], also reporting whether a notification newer than
+    /// `prev_gen` actually arrived. An empty list with `false` means "no answer", not "no errors".
+    pub fn wait_for_diagnostics_after_checked(
+        &self,
+        canonical_path: &Path,
+        prev_gen: u64,
+        timeout: Duration,
+    ) -> (Vec<Value>, bool) {
         let (lock, cvar) = &*self.diagnostics;
         let Ok(mut store) = lock.lock() else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let deadline = Instant::now() + timeout;
         while store.generation(canonical_path) <= prev_gen && !self.closed.load(Ordering::SeqCst) {
@@ -610,10 +622,11 @@ impl LspClient {
                         break;
                     }
                 }
-                Err(_) => return Vec::new(),
+                Err(_) => return (Vec::new(), false),
             }
         }
-        store.get(canonical_path)
+        let fresh = store.generation(canonical_path) > prev_gen;
+        (store.get(canonical_path), fresh)
     }
 
     /// Returns cached `publishDiagnostics` items for `canonical_path`.

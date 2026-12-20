@@ -344,28 +344,80 @@ impl LspBroker {
         limit: usize,
         text_override: Option<&str>,
     ) -> Result<Vec<LspDiagnostic>, LspError> {
+        self.diagnostics_with_text_checked(root, file, severity_filter, limit, text_override)
+            .map(|(diags, _)| diags)
+    }
+
+    /// Like [`Self::diagnostics_with_text`], also reporting whether the server actually answered
+    /// for this document version. `false` means the wait timed out, so an empty list proves nothing.
+    pub fn diagnostics_with_text_checked(
+        &self,
+        root: &Path,
+        file: &Path,
+        severity_filter: Option<&str>,
+        limit: usize,
+        text_override: Option<&str>,
+    ) -> Result<(Vec<LspDiagnostic>, bool), LspError> {
         let q = self.prepare_file_query_with_text(root, file, true, text_override)?;
-        let items: Vec<Value> = if q.client.supports_pull_diagnostics() {
-            let params = json!({ "textDocument": { "uri": q.uri } });
-            let raw = self.run_guarded(&q.key, || {
-                q.client
-                    .request("textDocument/diagnostic", params, q.timeout)
-            })?;
-            raw.get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
+        let (items, answered): (Vec<Value>, bool) = if q.client.supports_pull_diagnostics() {
+            (self.pull_diagnostic_items(&q)?, true)
         } else if q.doc_changed || q.prev_diag_gen == 0 {
-            q.client.wait_for_diagnostics_after(
+            q.client.wait_for_diagnostics_after_checked(
                 &q.canonical_file,
                 q.prev_diag_gen,
                 Duration::from_millis(1800),
             )
         } else {
-            q.client.cached_diagnostics(&q.canonical_file)
+            (q.client.cached_diagnostics(&q.canonical_file), true)
         };
+        Ok((
+            parse_diagnostics(&q.rel, &items, severity_filter, limit),
+            answered,
+        ))
+    }
 
-        Ok(parse_diagnostics(&q.rel, &items, severity_filter, limit))
+    /// Generation of the last diagnostics notification seen for `file`; pair with
+    /// [`Self::diagnostics_since`] to tell a fresh answer from a cached one.
+    pub fn diagnostics_generation(&self, root: &Path, file: &Path) -> Result<u64, LspError> {
+        let q = self.prepare_file_query_with_text(root, file, false, None)?;
+        Ok(q.client.diagnostics_generation(&q.canonical_file))
+    }
+
+    /// Diagnostics for `file` that are newer than `since_gen`, waiting up to `wait` for the server
+    /// to republish. The flag is `false` when only older, cached diagnostics were available.
+    pub fn diagnostics_since(
+        &self,
+        root: &Path,
+        file: &Path,
+        since_gen: u64,
+        severity_filter: Option<&str>,
+        limit: usize,
+        wait: Duration,
+    ) -> Result<(Vec<LspDiagnostic>, bool), LspError> {
+        let q = self.prepare_file_query_with_text(root, file, true, None)?;
+        let (items, fresh): (Vec<Value>, bool) = if q.client.supports_pull_diagnostics() {
+            (self.pull_diagnostic_items(&q)?, true)
+        } else {
+            q.client
+                .wait_for_diagnostics_after_checked(&q.canonical_file, since_gen, wait)
+        };
+        Ok((
+            parse_diagnostics(&q.rel, &items, severity_filter, limit),
+            fresh,
+        ))
+    }
+
+    fn pull_diagnostic_items(&self, q: &PreparedQuery) -> Result<Vec<Value>, LspError> {
+        let params = json!({ "textDocument": { "uri": q.uri } });
+        let raw = self.run_guarded(&q.key, || {
+            q.client
+                .request("textDocument/diagnostic", params.clone(), q.timeout)
+        })?;
+        Ok(raw
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// Resolves `textDocument/completion` at 1-indexed `(line, col)` with optional in-memory buffer.
