@@ -11,6 +11,7 @@ pub struct StoragePaths {
     pub worktree_id: String,
     pub git_dir: Option<PathBuf>,
     pub cas_dir: PathBuf,
+    pub sem_cas_dir: PathBuf,
     pub worktree_dir: PathBuf,
     pub manifest_path: PathBuf,
     pub graph_csr_path: PathBuf,
@@ -252,6 +253,7 @@ pub fn resolve_storage_paths(
     };
 
     let cas_dir = base_dir.join("cas");
+    let sem_cas_dir = base_dir.join("cas-sem");
     let worktree_dir = base_dir.join("worktrees").join(&worktree_id);
     let manifest_path = worktree_dir.join("manifest.bin");
     let graph_csr_path = worktree_dir.join("graph.csr");
@@ -264,6 +266,7 @@ pub fn resolve_storage_paths(
         worktree_id,
         git_dir,
         cas_dir,
+        sem_cas_dir,
         worktree_dir,
         manifest_path,
         graph_csr_path,

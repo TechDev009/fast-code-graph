@@ -1,0 +1,402 @@
+//! Iterative, depth-bounded Tree-sitter AST rules for `fcg audit`.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use tree_sitter::Node;
+
+use crate::ast_scan::{parse_tree, walk_ast};
+use crate::ir::Lang;
+
+use super::{AuditCategory, AuditFinding, AuditSeverity};
+
+const MAX_FINDINGS_PER_FILE: usize = 64;
+
+const TAINT_SOURCES: &[&str] = &[
+    "req.query",
+    "req.body",
+    "req.params",
+    "req.headers",
+    "request.query",
+    "request.body",
+    "request.args",
+    "request.form",
+    "request.json",
+    "process.argv",
+    "sys.argv",
+    "env::var",
+    "os.getenv",
+    "searchParams.get",
+];
+
+const TAINT_SINKS: &[&str] = &[
+    "eval",
+    "exec",
+    "execSync",
+    "spawnSync",
+    "Command::new",
+    "os.system",
+    "subprocess.run",
+    "subprocess.Popen",
+    "dangerouslySetInnerHTML",
+    "innerHTML",
+    "queryRaw",
+    "executeRaw",
+];
+
+const SANITIZERS: &[&str] = &[
+    "escape",
+    "sanitize",
+    "encode",
+    "parseInt",
+    "Number(",
+    "validate",
+    "canonicalize",
+    "resolve_contained",
+    "is_safe",
+    "shell_escape",
+];
+
+/// Cached per-file semantic summary stored in `cas-sem` (`NS_FUNC_SUMMARY`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FileSemanticSummary {
+    pub findings: Vec<AuditFinding>,
+    /// Ordered lock pairs `(lock_a, lock_b, line)` acquired within the same function.
+    pub lock_pairs: Vec<(String, String, u32)>,
+    /// Functions whose parameter directly reaches a dangerous sink: `(func_name, line, sink)`.
+    pub param_to_sink_funcs: Vec<(String, u32, String)>,
+    /// Calls passing a tainted identifier to another function: `(line, caller_sym, callee_name)`.
+    pub tainted_calls: Vec<(u32, String, String)>,
+}
+
+/// Runs bounded Tree-sitter semantic analysis on a single source file.
+pub fn analyze_file_bytes(rel_path: &str, lang: Lang, bytes: &[u8]) -> FileSemanticSummary {
+    let mut summary = FileSemanticSummary::default();
+    let Some((_, tree)) = parse_tree(lang, bytes) else {
+        return summary;
+    };
+
+    walk_ast(tree.root_node(), |node| {
+        if summary.findings.len() >= MAX_FINDINGS_PER_FILE {
+            return false;
+        }
+        let kind = node.kind();
+        if is_catch_node(kind) {
+            check_empty_catch(rel_path, node, bytes, &mut summary);
+        } else if is_function_node(kind) {
+            analyze_function_body(rel_path, node, bytes, &mut summary);
+        }
+        true
+    });
+
+    summary
+}
+
+fn is_catch_node(kind: &str) -> bool {
+    matches!(
+        kind,
+        "catch_clause" | "except_clause" | "rescue" | "catch_block"
+    )
+}
+
+fn is_function_node(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_item"
+            | "function_declaration"
+            | "method_definition"
+            | "function_definition"
+            | "arrow_function"
+            | "method_declaration"
+    )
+}
+
+fn check_empty_catch(
+    rel_path: &str,
+    catch_node: Node<'_>,
+    bytes: &[u8],
+    summary: &mut FileSemanticSummary,
+) {
+    let mut cursor = catch_node.walk();
+    for child in catch_node.children(&mut cursor) {
+        if matches!(
+            child.kind(),
+            "statement_block" | "block" | "compound_statement"
+        ) {
+            let mut inner = child.walk();
+            let has_code = child.named_children(&mut inner).any(|n| {
+                !matches!(
+                    n.kind(),
+                    "comment" | "line_comment" | "block_comment" | "pass_statement"
+                )
+            });
+            if !has_code {
+                let pos = catch_node.start_position();
+                summary.findings.push(AuditFinding {
+                    rule_id: "FCG-ERR-001".to_owned(),
+                    severity: AuditSeverity::Medium,
+                    category: AuditCategory::ErrorHandling,
+                    file_path: rel_path.to_owned(),
+                    line: u32::try_from(pos.row + 1).unwrap_or(u32::MAX),
+                    col: u32::try_from(pos.column + 1).unwrap_or(u32::MAX),
+                    symbol: node_snippet(catch_node, bytes, 48),
+                    message: "empty catch/except block silently swallows errors".to_owned(),
+                    trace: Vec::new(),
+                    lsp_verified: false,
+                    lsp_type: None,
+                });
+            }
+            return;
+        }
+    }
+}
+
+fn analyze_function_body(
+    rel_path: &str,
+    fn_node: Node<'_>,
+    bytes: &[u8],
+    summary: &mut FileSemanticSummary,
+) {
+    let fn_name = extract_fn_name(fn_node, bytes).unwrap_or_else(|| "<anonymous>".to_owned());
+    let params = extract_param_names(fn_node, bytes);
+    let mut tainted_vars: HashSet<String> = HashSet::new();
+    let mut locks_acquired: Vec<(String, u32)> = Vec::new();
+    let mut active_lock_line: Option<(String, u32)> = None;
+
+    let body_text = node_text(fn_node, bytes);
+    let fn_start_line = u32::try_from(fn_node.start_position().row + 1).unwrap_or(1);
+
+    for (offset, raw_line) in body_text.lines().enumerate() {
+        let line_no = fn_start_line.saturating_add(u32::try_from(offset).unwrap_or(0));
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('*')
+        {
+            continue;
+        }
+
+        // 1. Track lock acquisitions and lock-held-across-await.
+        if let Some(lock_name) = extract_lock_target(trimmed) {
+            if let Some((prev_lock, _)) = locks_acquired.last() {
+                if prev_lock != &lock_name {
+                    summary
+                        .lock_pairs
+                        .push((prev_lock.clone(), lock_name.clone(), line_no));
+                }
+            }
+            locks_acquired.push((lock_name.clone(), line_no));
+            active_lock_line = Some((lock_name, line_no));
+        }
+        if trimmed.contains("drop(") || trimmed.contains(".unlock()") {
+            active_lock_line = None;
+        }
+        if let Some((ref lock_name, lock_line)) = active_lock_line {
+            if (trimmed.contains(".await")
+                || trimmed.starts_with("await ")
+                || trimmed.contains(" await "))
+                && line_no > lock_line
+                && summary.findings.len() < MAX_FINDINGS_PER_FILE
+            {
+                summary.findings.push(AuditFinding {
+                    rule_id: "FCG-ASYNC-001".to_owned(),
+                    severity: AuditSeverity::High,
+                    category: AuditCategory::Concurrency,
+                    file_path: rel_path.to_owned(),
+                    line: line_no,
+                    col: 1,
+                    symbol: fn_name.clone(),
+                    message: format!(
+                        "lock `{lock_name}` acquired at L{lock_line} appears held across an `await` point"
+                    ),
+                    trace: Vec::new(),
+                    lsp_verified: false,
+                    lsp_type: None,
+                });
+                active_lock_line = None;
+            }
+        }
+
+        // 2. Track intra-procedural taint sources and local assignments.
+        let sanitized = SANITIZERS.iter().any(|s| trimmed.contains(s));
+        let has_source = TAINT_SOURCES.iter().any(|src| trimmed.contains(src));
+        let refs_tainted = tainted_vars.iter().any(|v| contains_ident(trimmed, v));
+        if !sanitized && (has_source || refs_tainted) {
+            if let Some(lhs) = extract_assigned_ident(trimmed) {
+                tainted_vars.insert(lhs);
+            }
+        }
+
+        // 3. Check dangerous sinks.
+        for &sink in TAINT_SINKS {
+            if !trimmed.contains(sink) || sanitized {
+                continue;
+            }
+            if has_source || refs_tainted {
+                if summary.findings.len() < MAX_FINDINGS_PER_FILE {
+                    summary.findings.push(AuditFinding {
+                        rule_id: "FCG-TAINT-001".to_owned(),
+                        severity: AuditSeverity::High,
+                        category: AuditCategory::Taint,
+                        file_path: rel_path.to_owned(),
+                        line: line_no,
+                        col: 1,
+                        symbol: fn_name.clone(),
+                        message: format!(
+                            "untrusted input reaches dangerous sink `{sink}` without sanitization"
+                        ),
+                        trace: Vec::new(),
+                        lsp_verified: false,
+                        lsp_type: None,
+                    });
+                }
+            } else if params.iter().any(|p| contains_ident(trimmed, p)) {
+                summary
+                    .param_to_sink_funcs
+                    .push((fn_name.clone(), line_no, sink.to_owned()));
+            }
+        }
+
+        // 4. Record calls forwarding tainted vars for interprocedural CSR propagation.
+        if !sanitized && (has_source || refs_tainted) {
+            if let Some(callee) = extract_call_ident(trimmed) {
+                if !TAINT_SINKS.contains(&callee.as_str()) {
+                    summary
+                        .tainted_calls
+                        .push((line_no, fn_name.clone(), callee));
+                }
+            }
+        }
+    }
+}
+
+fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> &'a str {
+    node.utf8_text(bytes).unwrap_or("")
+}
+
+fn node_snippet(node: Node<'_>, bytes: &[u8], max_chars: usize) -> String {
+    node_text(node, bytes)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn extract_fn_name(fn_node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    if let Some(name_node) = fn_node.child_by_field_name("name") {
+        let txt = node_text(name_node, bytes).trim();
+        if !txt.is_empty() {
+            return Some(txt.to_owned());
+        }
+    }
+    None
+}
+
+fn extract_param_names(fn_node: Node<'_>, bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(params) = fn_node.child_by_field_name("parameters") else {
+        return out;
+    };
+    let mut stack = vec![params];
+    while let Some(n) = stack.pop() {
+        if matches!(
+            n.kind(),
+            "identifier" | "shorthand_property_identifier_pattern"
+        ) {
+            let name = node_text(n, bytes).trim();
+            if name.len() >= 2 && !matches!(name, "self" | "this" | "ctx") {
+                out.push(name.to_owned());
+            }
+            continue;
+        }
+        let mut cursor = n.walk();
+        for child in n.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    out
+}
+
+fn extract_lock_target(line: &str) -> Option<String> {
+    for suffix in [".lock(", ".write(", ".read(", ".acquire("] {
+        if let Some(pos) = line.find(suffix) {
+            let before = &line[..pos];
+            let ident: String = before
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if !ident.is_empty() {
+                return Some(ident);
+            }
+        }
+    }
+    None
+}
+
+fn extract_assigned_ident(line: &str) -> Option<String> {
+    let stripped = line
+        .trim_start_matches("let mut ")
+        .trim_start_matches("let ")
+        .trim_start_matches("const ")
+        .trim_start_matches("var ");
+    let (lhs, _) = stripped.split_once('=')?;
+    if lhs.ends_with('!') || lhs.ends_with('<') || lhs.ends_with('>') {
+        return None;
+    }
+    let ident = lhs.split(':').next()?.trim().trim_start_matches('*');
+    if ident.len() >= 2 && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        Some(ident.to_owned())
+    } else {
+        None
+    }
+}
+
+fn extract_call_ident(line: &str) -> Option<String> {
+    let paren = line.find('(')?;
+    let before = &line[..paren];
+    let ident: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if ident.len() >= 2 && !matches!(ident.as_str(), "if" | "for" | "while" | "match" | "return") {
+        Some(ident)
+    } else {
+        None
+    }
+}
+
+fn contains_ident(haystack: &str, ident: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let needle = ident.as_bytes();
+    if needle.is_empty() || needle.len() > bytes.len() {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(ident) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let left_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let right_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}

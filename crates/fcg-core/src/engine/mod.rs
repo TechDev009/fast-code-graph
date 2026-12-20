@@ -20,7 +20,7 @@ use crate::fs_guard::file_stamp;
 use crate::git_worktree::{detect_repo_root, resolve_storage_paths, StoragePaths};
 use crate::graph::CodeGraph;
 use crate::trigram::TrigramIndex;
-use crate::types::{CleanStats, IndexStatus, LoadedSnapshot, Snapshot};
+use crate::types::{CleanStats, IndexStatus, LoadedSnapshot, Snapshot, SyncStats};
 
 pub struct Engine {
     pub(crate) config: FcgConfig,
@@ -239,6 +239,114 @@ impl Engine {
         })
     }
 
+    /// Returns a handle to the shared lock-free semantic sidecar CAS (`<common_dir>/cas-sem/`).
+    pub fn sem_cas(&self) -> crate::sem_cas::SemCasStore {
+        crate::sem_cas::SemCasStore::new(self.paths.sem_cas_dir.clone())
+    }
+
+    /// Forces `graph.csr` to rebuild on the next sync (e.g. after persisting new LSP edge overlays).
+    pub fn force_rebuild_graph(&self) -> Result<SyncStats, FcgError> {
+        if let Some(dir) = self.paths.manifest_path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(self.pending_marker(), b"")?;
+        self.sync()
+    }
+
+    /// Manifest content hashes of indexed non-binary files, keyed by repo-relative path.
+    pub fn indexed_file_hashes(
+        &self,
+    ) -> Result<std::collections::HashMap<String, [u8; 32]>, FcgError> {
+        let manifest = self.manifest.load()?;
+        Ok(manifest
+            .entries
+            .iter()
+            .filter(|(_, e)| (e.flags & FLAG_BINARY) == 0)
+            .map(|(p, e)| (p.clone(), e.hash))
+            .collect())
+    }
+
+    /// Lists top heuristic call sites (`CONF_HEURISTIC`) ranked by candidate fan-out for `fcg enrich`.
+    pub fn heuristic_call_sites(
+        &self,
+        target_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::graph::HeuristicCallSite>, FcgError> {
+        use std::collections::HashMap;
+        let graph = self.load_graph()?;
+        let manifest = self.manifest.load()?;
+        let hash_by_path: HashMap<&str, [u8; 32]> = manifest
+            .entries
+            .iter()
+            .filter(|(_, e)| (e.flags & FLAG_BINARY) == 0)
+            .map(|(p, e)| (p.as_str(), e.hash))
+            .collect();
+
+        struct CallSiteAgg {
+            caller_symbol: String,
+            file_hash: [u8; 32],
+            candidate_count: usize,
+        }
+        let mut grouped: HashMap<(String, u32, String), CallSiteAgg> = HashMap::new();
+        for sym in graph.symbols_iter() {
+            let Some(file_path) = graph.file_path(sym.file_id) else {
+                continue;
+            };
+            if let Some(filter) = target_filter {
+                if !file_path.contains(filter) && !sym.name.eq_ignore_ascii_case(filter) {
+                    continue;
+                }
+            }
+            let Some(&file_hash) = hash_by_path.get(file_path) else {
+                continue;
+            };
+            for edge in graph.outgoing_edges(sym.id) {
+                if edge.confidence != crate::graph::CONF_HEURISTIC
+                    || !matches!(
+                        edge.kind,
+                        crate::graph::EdgeKind::Calls | crate::graph::EdgeKind::TestedBy
+                    )
+                {
+                    continue;
+                }
+                let Some(callee_sym) = graph.symbol(edge.target) else {
+                    continue;
+                };
+                let key = (file_path.to_owned(), edge.line, callee_sym.name.to_owned());
+                grouped
+                    .entry(key)
+                    .and_modify(|entry| entry.candidate_count += 1)
+                    .or_insert_with(|| CallSiteAgg {
+                        caller_symbol: sym.name.to_owned(),
+                        file_hash,
+                        candidate_count: 1,
+                    });
+            }
+        }
+
+        let mut sites: Vec<crate::graph::HeuristicCallSite> = grouped
+            .into_iter()
+            .map(
+                |((file_path, line, callee_name), agg)| crate::graph::HeuristicCallSite {
+                    file_path,
+                    file_hash: agg.file_hash,
+                    caller_symbol: agg.caller_symbol,
+                    callee_name,
+                    line,
+                    candidate_count: agg.candidate_count,
+                },
+            )
+            .collect();
+        sites.sort_by(|a, b| {
+            b.candidate_count
+                .cmp(&a.candidate_count)
+                .then_with(|| a.file_path.cmp(&b.file_path))
+                .then_with(|| a.line.cmp(&b.line))
+        });
+        sites.truncate(limit.clamp(1, 256));
+        Ok(sites)
+    }
+
     /// Removes cached index artifacts for this worktree (and optionally the shared CAS store).
     pub fn clean(&self, include_cas: bool) -> Result<CleanStats, FcgError> {
         let _sync_guard = self.sync_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,6 +368,10 @@ impl Engine {
         let mut removed_cas = false;
         if include_cas && self.paths.cas_dir.is_dir() {
             CasStore::purge(&self.paths.cas_dir)?;
+            removed_cas = true;
+        }
+        if include_cas && self.paths.sem_cas_dir.is_dir() {
+            crate::sem_cas::SemCasStore::purge(&self.paths.sem_cas_dir)?;
             removed_cas = true;
         }
         if let Ok(mut guard) = self.cache.write() {

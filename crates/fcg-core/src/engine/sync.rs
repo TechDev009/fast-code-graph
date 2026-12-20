@@ -409,15 +409,21 @@ impl Engine {
             let mut file_tris: Vec<(FileId, Vec<u32>)> =
                 Vec::with_capacity(indexed_non_binary.len());
 
+            let mut file_hashes: Vec<(String, [u8; 32])> =
+                Vec::with_capacity(indexed_non_binary.len());
             for (rel_path, entry) in indexed_non_binary.iter().map(|e| (&e.0, &e.1)) {
                 if let Some((pf, tris)) = blobs.get(&entry.hash) {
                     let idx = parsed_files.len();
                     parsed_files.push((rel_path.clone(), pf.clone()));
                     file_tris.push((FileId::from_index(idx), tris.clone()));
+                    file_hashes.push((rel_path.clone(), entry.hash));
                 }
             }
 
-            let graph = CodeGraph::build(&self.paths.repo_root, &parsed_files);
+            let sem_cas = crate::sem_cas::SemCasStore::new(self.paths.sem_cas_dir.clone());
+            let edge_overlays = sem_cas.load_edge_overlays(&file_hashes);
+            let graph =
+                CodeGraph::build_with_overlay(&self.paths.repo_root, &parsed_files, &edge_overlays);
             let tri_refs: Vec<(FileId, &[u32])> = file_tris
                 .iter()
                 .map(|(fid, v)| (*fid, v.as_slice()))

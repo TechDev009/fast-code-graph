@@ -8,7 +8,8 @@
       {"tool": "find", "args": ["CasStore"]}
     ],
     "baseline_grep": "resolve_storage_paths",
-    "must_contain": ["git_worktree.rs", "cas.rs", "resolve_storage_paths"]
+    "must_contain": ["git_worktree.rs", "cas.rs", "resolve_storage_paths"],
+    "answer": "resolve_storage_paths derives the worktree ID, places shared CAS under the git common directory, and keeps manifest/CSR/trigram/BM25 files under worktrees/<id>; CasStore stores content-addressed parsed blobs in the shared CAS. [crates/fcg-core/src/git_worktree.rs:223-259] [crates/fcg-core/src/cas.rs:68-85]"
   },
   {
     "id": "T02_slice_security",
@@ -19,7 +20,8 @@
       {"tool": "impact", "args": ["read_confined_text", "--hops", "1"]}
     ],
     "baseline_grep": "read_confined_text",
-    "must_contain": ["crates/fcg-core/src/fs_guard.rs", "canonicalize", "max_bytes"]
+    "must_contain": ["crates/fcg-core/src/fs_guard.rs", "canonicalize", "max_bytes"],
+    "answer": "The reader rejects unsafe relative paths and paths absent from the walker-derived readable set (excluding ignored/secrets); it canonicalizes then requires the target remain under repo_root, and reads only a regular file capped at max_bytes, preventing symlink escape and oversized-file OOM. [crates/fcg-core/src/fs_guard.rs:22-38] [crates/fcg-core/src/fs_guard.rs:60-74] [crates/fcg-core/src/fs_guard.rs:125-143]"
   },
   {
     "id": "T03_git_ref_hardening",
@@ -30,7 +32,8 @@
       {"tool": "slice", "args": ["git_changed_files"]}
     ],
     "baseline_grep": "is_safe_git_ref",
-    "must_contain": ["crates/fcg-core/src/lib.rs", "is_safe_git_ref", "-z"]
+    "must_contain": ["crates/fcg-core/src/git.rs", "is_safe_git_ref", "-z"],
+    "answer": "Refs are length/character/shape checked (including safe range endpoints) before git diff; diff uses --name-only -z and NUL splitting so Unicode and spaced filenames remain intact. [crates/fcg-core/src/git.rs:8-37] [crates/fcg-core/src/git.rs:57-102]"
   },
   {
     "id": "T04_mcp_line_and_token_caps",
@@ -41,7 +44,8 @@
       {"tool": "slice", "args": ["read_bounded_line"]}
     ],
     "baseline_grep": "MAX_RPC_LINE_BYTES",
-    "must_contain": ["crates/fcg-mcp/src/lib.rs", "MAX_RPC_LINE_BYTES", "read_bounded_line"]
+    "must_contain": ["crates/fcg-mcp/src/server.rs", "MAX_RPC_LINE_BYTES", "read_bounded_line"],
+    "answer": "The stdio server caps each JSON-RPC line at 4 MiB; read_bounded_line discards oversized frames. Tool output budgeting uses a hard byte ceiling derived from the token limit and truncates/enforces the cap. [crates/fcg-mcp/src/server.rs:18] [crates/fcg-mcp/src/server.rs:84-90] [crates/fcg-mcp/src/server.rs:124-157] [crates/fcg-core/src/budget.rs:6-31]"
   },
   {
     "id": "T05_barrel_reexports",
@@ -52,7 +56,8 @@
       {"tool": "impact", "args": ["resolve_exported_symbol", "--hops", "1"]}
     ],
     "baseline_grep": "resolve_exported_symbol",
-    "must_contain": ["crates/fcg-core/src/graph.rs", "resolve_exported_symbol", "depth > 8"]
+    "must_contain": ["crates/fcg-core/src/graph/resolve.rs", "resolve_exported_symbol", "depth > 8"],
+    "answer": "The resolver looks up direct exports, follows named re-export aliases using the original name, and follows export-star entries with the requested name. It stops recursion once depth exceeds 8, bounding cycles. [crates/fcg-core/src/graph/resolve.rs:165-197]"
   },
   {
     "id": "T06_incremental_sync_pipeline",
@@ -62,7 +67,8 @@
       {"tool": "slice", "args": ["sync_locked"]}
     ],
     "baseline_grep": "sync_locked",
-    "must_contain": ["crates/fcg-core/src/lib.rs", "sync_locked", "blake3"]
+    "must_contain": ["crates/fcg-core/src/engine/sync.rs", "sync_locked", "blake3"],
+    "answer": "sync_locked reuses manifest entries when mtime, size, AST eligibility and CAS presence match; changed files are read, BLAKE3-keyed and parsed only on CAS miss. It loads cached blobs to rebuild the graph, trigram and BM25 indexes when needed. [crates/fcg-core/src/engine/sync.rs:232-265] [crates/fcg-core/src/engine/sync.rs:310-329] [crates/fcg-core/src/engine/sync.rs:372-438]"
   },
   {
     "id": "T07_nextjs_app_router_bridge",
@@ -73,7 +79,8 @@
       {"tool": "impact", "args": ["attach_nextjs_app_route", "--hops", "1"]}
     ],
     "baseline_grep": "attach_nextjs_app_route",
-    "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "attach_nextjs_app_route"]
+    "must_contain": ["crates/fcg-core/src/extract/ts_js/nextjs.rs", "attach_nextjs_app_route"],
+    "answer": "For app/route.{ts,tsx,js,mjs}, it builds the URL from filesystem segments, drops parenthesized route groups, and emits a route plus edges to exported GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS handlers. Frontend fetch calls are normalized into route-path call targets for cross-file route matching. [crates/fcg-core/src/extract/ts_js/nextjs.rs:3-67]"
   },
   {
     "id": "T08_nifra_typed_client_bridge",
@@ -83,7 +90,8 @@
       {"tool": "slice", "args": ["maybe_record_nifra_client_call"]}
     ],
     "baseline_grep": "maybe_record_nifra_client_call",
-    "must_contain": ["crates/fcg-core/src/extract/ts_js.rs", "maybe_record_nifra_client_call"]
+    "must_contain": ["crates/fcg-core/src/extract/ts_js/rpc.rs", "maybe_record_nifra_client_call"],
+    "answer": "It walks the chained member/call expression (including object argument keys such as id), accepts client roots like api/client or names ending in them, reverses the collected segments into a /path, and records that as a call target for graph linking to route symbols across files. [crates/fcg-core/src/extract/ts_js/rpc.rs:225-327]"
   },
   {
     "id": "T09_laravel_route_patterns",
@@ -93,7 +101,8 @@
       {"tool": "slice", "args": ["parse_laravel_route"]}
     ],
     "baseline_grep": "parse_laravel_route",
-    "must_contain": ["crates/fcg-core/src/extract/polyglot.rs", "parse_laravel_route", "::class"]
+    "must_contain": ["crates/fcg-core/src/extract/polyglot/routes.rs", "parse_laravel_route", "::class"],
+    "answer": "It recognizes Route::get/post/put/patch/delete/any/match and normalizes the route path. Controller registration supports [Controller::class, 'action'] and 'Controller@action'. [crates/fcg-core/src/extract/polyglot/routes.rs:560-621]"
   },
   {
     "id": "T10_rust_wrapper_type_dispatch",
@@ -103,7 +112,8 @@
       {"tool": "slice", "args": ["unwrap_rust_type_name"]}
     ],
     "baseline_grep": "unwrap_rust_type_name",
-    "must_contain": ["crates/fcg-core/src/extract/rust.rs", "unwrap_rust_type_name", "Arc"]
+    "must_contain": ["crates/fcg-core/src/extract/rust.rs", "unwrap_rust_type_name", "Arc"],
+    "answer": "It repeatedly strips references, mut, dyn/impl, and recognized single-parameter wrappers (Arc, Rc, Box, Mutex, RwLock, RefCell, Option, Pin), then reduces to the simple leaf type name. [crates/fcg-core/src/extract/rust.rs:639-679]"
   },
   {
     "id": "T11_affected_test_selection",
@@ -114,7 +124,8 @@
       {"tool": "slice", "args": ["affected_tests"]}
     ],
     "baseline_grep": "input_truncated",
-    "must_contain": ["crates/fcg-core/src/lib.rs", "crates/fcg-core/src/graph.rs", "input_truncated"]
+    "must_contain": ["crates/fcg-core/src/engine/graph_ops.rs", "crates/fcg-core/src/graph/impact.rs", "input_truncated"],
+    "answer": "affected resolves changed paths/git refs, then walks reverse graph edges transitively (up to 16 hops) and groups direct versus transitive tests. It reports input_truncated and reasons when more than 4,096 targets or 8 distinct git refs exceed limits; test traversal also marks result truncation on its own caps. [crates/fcg-core/src/engine/graph_ops.rs:136-190] [crates/fcg-core/src/graph/impact.rs:92-117] [crates/fcg-core/src/graph/impact.rs:150-162]"
   },
   {
     "id": "T12_noncode_workspace_and_vscode",
@@ -125,6 +136,7 @@
       {"tool": "find", "args": ["fcg.mcpServerProvider", "--kind", "text"]}
     ],
     "baseline_grep": "fcg.mcpServerProvider",
-    "must_contain": ["Cargo.toml", "1.91", "editors/vscode/package.json", "fcg.mcpServerProvider"]
+    "must_contain": ["Cargo.toml", "1.91", "editors/vscode/package.json", "fcg.mcpServerProvider"],
+    "answer": "The workspace minimum Rust version is 1.91, and the VS Code MCP provider ID is fcg.mcpServerProvider. [Cargo.toml:14] [editors/vscode/package.json:33-37]"
   }
 ]

@@ -61,3 +61,19 @@ default_slice_tokens = 1200
 default_explore_tokens = 650
 # Exclude TESTED_BY edges and test-only callers from fcg_impact unless explicitly requested.
 include_tests_by_default = false
+
+# Crate layering mirrors Cargo: core and lsp are leaves, mcp sits above both, cli on top.
+[[boundaries]]
+name = "core-is-a-leaf"
+from = ["crates/fcg-core/**"]
+deny = ["crates/fcg-lsp/**", "crates/fcg-mcp/**", "crates/fcg-cli/**"]
+
+[[boundaries]]
+name = "lsp-is-a-leaf"
+from = ["crates/fcg-lsp/**"]
+deny = ["crates/fcg-core/**", "crates/fcg-mcp/**", "crates/fcg-cli/**"]
+
+[[boundaries]]
+name = "mcp-not-above-cli"
+from = ["crates/fcg-mcp/**"]
+deny = ["crates/fcg-cli/**"]

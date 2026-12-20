@@ -104,10 +104,6 @@ impl CasStore {
                 if has_magic(&final_path, BLOB_MAGIC) {
                     return Ok(());
                 }
-                if let Some(parent) = final_path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let tmp_path = unique_tmp_path(&final_path);
                 let rec = CasBlobRecord {
                     size: blob.size,
                     flags: blob.flags,
@@ -116,21 +112,7 @@ impl CasStore {
                 };
                 let encoded = postcard::to_allocvec(&rec)
                     .map_err(|e| FcgError::CorruptIndex(format!("cas encode: {e}")))?;
-                {
-                    let file = File::create(&tmp_path)?;
-                    let mut w = BufWriter::new(file);
-                    w.write_all(BLOB_MAGIC)?;
-                    w.write_all(&encoded)?;
-                    w.flush()?;
-                }
-                // On POSIX, rename over an existing identical CAS blob is atomic and lock-free.
-                if let Err(err) = fs::rename(&tmp_path, &final_path) {
-                    let _ = fs::remove_file(&tmp_path);
-                    if !final_path.is_file() {
-                        return Err(err.into());
-                    }
-                }
-                Ok(())
+                write_magic_blob(&final_path, BLOB_MAGIC, &encoded)
             })
     }
 
@@ -167,24 +149,7 @@ impl CasStore {
 
     /// Deletes only shard files this store writes, so a misplaced store cannot take other data.
     pub fn purge(root: &Path) -> Result<(), FcgError> {
-        for shard in fs::read_dir(root)?.flatten() {
-            let name = shard.file_name();
-            let is_shard = name
-                .to_str()
-                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()));
-            if !is_shard || !shard.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            for entry in fs::read_dir(shard.path())?.flatten() {
-                let file = entry.file_name();
-                if file.to_str().is_some_and(|n| n.contains(".blob")) {
-                    fs::remove_file(entry.path())?;
-                }
-            }
-            let _ = fs::remove_dir(shard.path());
-        }
-        let _ = fs::remove_dir(root);
-        Ok(())
+        purge_shards(root, ".blob")
     }
 
     pub fn stats(&self) -> (u64, u64) {
@@ -415,7 +380,55 @@ fn has_magic(path: &Path, magic: &[u8; 8]) -> bool {
     file.read_exact(&mut header).is_ok() && &header == magic
 }
 
-fn hex_encode(bytes: &[u8; 32]) -> String {
+/// Writes `magic || encoded` to a unique temp file and renames it into place. A losing racer is fine
+/// because entries are content-addressed: the winner already stored identical bytes.
+pub(crate) fn write_magic_blob(
+    final_path: &Path,
+    magic: &[u8; 8],
+    encoded: &[u8],
+) -> Result<(), FcgError> {
+    if let Some(parent) = final_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_path = unique_tmp_path(final_path);
+    {
+        let file = File::create(&tmp_path)?;
+        let mut w = BufWriter::new(file);
+        w.write_all(magic)?;
+        w.write_all(encoded)?;
+        w.flush()?;
+    }
+    if let Err(err) = fs::rename(&tmp_path, final_path) {
+        let _ = fs::remove_file(&tmp_path);
+        if !final_path.is_file() {
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+
+/// Deletes only `<2-hex-shard>/*<ext>` files under `root`, so a misplaced store cannot take other data.
+pub(crate) fn purge_shards(root: &Path, ext: &str) -> Result<(), FcgError> {
+    for shard in fs::read_dir(root)?.flatten() {
+        let name = shard.file_name();
+        let is_shard = name
+            .to_str()
+            .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !is_shard || !shard.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        for entry in fs::read_dir(shard.path())?.flatten() {
+            if entry.file_name().to_str().is_some_and(|n| n.contains(ext)) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        let _ = fs::remove_dir(shard.path());
+    }
+    let _ = fs::remove_dir(root);
+    Ok(())
+}
+
+pub(crate) fn hex_encode(bytes: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
     for &b in bytes {

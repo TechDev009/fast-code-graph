@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use crate::{edit, lsp};
+use crate::{edit, lsp, semantic_args};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -542,6 +542,16 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: WorkspaceAction,
     },
+    /// Lazily resolve ambiguous heuristic call edges via LSP and cache them in `cas-sem`.
+    Enrich(semantic_args::EnrichArgs),
+    /// Speculatively verify a symbolic edit in-memory via LSP diagnostics before touching disk.
+    VerifyEdit(semantic_args::VerifyEditArgs),
+    /// Run hybrid AST + CSR graph (+ optional LSP) semantic bug, taint, and concurrency audit.
+    Audit(semantic_args::AuditArgs),
+    /// Find alpha-renamed AST structural clones and bug variants across the repository.
+    Clones(semantic_args::ClonesArgs),
+    /// Type-aware structural AST pattern search and syntax-gated atomic codemods.
+    Query(semantic_args::QueryArgs),
 }
 
 #[derive(Subcommand, Debug)]

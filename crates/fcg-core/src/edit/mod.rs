@@ -1,6 +1,6 @@
 mod fs;
 mod patch;
-mod syntax;
+pub(crate) mod syntax;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs as std_fs;
@@ -145,9 +145,41 @@ struct StagedFileEdit {
     diff: String,
 }
 
+/// In-memory preview of a symbolic edit plus its 1-hop caller files for speculative LSP checks.
+#[derive(Debug, Clone)]
+pub struct StagedEditPreview {
+    pub rel_path: String,
+    pub proposed_text: String,
+    pub caller_files: Vec<String>,
+    pub result: SymbolEditResult,
+}
+
 impl Engine {
     /// Performs a tree-sitter symbolic edit (preview by default, atomic write when `req.apply`).
     pub fn edit_symbol(&self, req: SymbolEditRequest<'_>) -> Result<SymbolEditResult, FcgError> {
+        let (canon_file, patched_bytes, preview) = self.stage_single_symbol_edit(&req)?;
+        if req.apply {
+            write_file_atomic(&canon_file, &patched_bytes)?;
+            let _ = self.sync();
+        }
+        Ok(preview.result)
+    }
+
+    /// Computes a syntax-gated in-memory buffer and 1-hop caller file list without touching disk.
+    pub fn preview_edit_buffer(
+        &self,
+        req: SymbolEditRequest<'_>,
+    ) -> Result<StagedEditPreview, FcgError> {
+        let mut preview_req = req;
+        preview_req.apply = false;
+        let (_, _, preview) = self.stage_single_symbol_edit(&preview_req)?;
+        Ok(preview)
+    }
+
+    fn stage_single_symbol_edit(
+        &self,
+        req: &SymbolEditRequest<'_>,
+    ) -> Result<(PathBuf, Vec<u8>, StagedEditPreview), FcgError> {
         let graph = self.load_graph()?;
         let target = resolve_edit_target(&graph, req.target)?;
         let body_text = validate_op_body(req.op, req.body)?;
@@ -173,22 +205,32 @@ impl Engine {
             req.op,
             body_text,
         )?;
-        let patched_bytes = patched_text.as_bytes();
+        let patched_bytes = patched_text.as_bytes().to_vec();
         self.check_patched_bounds_and_syntax(
             &target.rel_path,
             &target.sym_name,
             &orig_bytes,
-            patched_bytes,
+            &patched_bytes,
         )?;
 
-        let new_hash = blake3::hash(patched_bytes).to_hex().to_string();
-        if req.apply {
-            write_file_atomic(&canon_file, patched_bytes)?;
-            let _ = self.sync();
-        }
+        let (callers, _) = graph.impact(
+            &[target.sym_id],
+            crate::graph::ImpactDirection::Callers,
+            1,
+            false,
+        );
+        let mut caller_files: Vec<String> = callers
+            .into_iter()
+            .filter(|c| c.file_path != target.rel_path)
+            .map(|c| c.file_path)
+            .collect();
+        caller_files.sort();
+        caller_files.dedup();
+        caller_files.truncate(16);
 
-        Ok(SymbolEditResult {
-            path: target.rel_path,
+        let new_hash = blake3::hash(&patched_bytes).to_hex().to_string();
+        let result = SymbolEditResult {
+            path: target.rel_path.clone(),
             symbol: target.sym_name,
             op: req.op.as_str().to_owned(),
             applied: req.apply,
@@ -197,7 +239,17 @@ impl Engine {
             old_hash,
             new_hash,
             diff,
-        })
+        };
+        Ok((
+            canon_file,
+            patched_bytes,
+            StagedEditPreview {
+                rel_path: target.rel_path,
+                proposed_text: patched_text,
+                caller_files,
+                result,
+            },
+        ))
     }
 
     /// Executes a declarative multi-file symbolic edit transaction with all-or-nothing
