@@ -49,6 +49,9 @@ fn format_lsp_verify_summary(rep: &fcg_lsp::SpeculativeCheckReport) -> String {
         rep.baseline_errors,
         rep.files_checked.len()
     );
+    for caveat in rep.caveats() {
+        out.push_str(&format!("\n  {caveat}"));
+    }
     for d in rep.new_errors.iter().take(12) {
         let code = d
             .code

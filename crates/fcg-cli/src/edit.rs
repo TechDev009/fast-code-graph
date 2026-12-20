@@ -501,6 +501,9 @@ fn emit_edit_output(
                 rep.baseline_errors,
                 rep.files_checked.len()
             );
+            for caveat in rep.caveats() {
+                println!("  {caveat}");
+            }
         }
         if let Some(diags) = diagnostics {
             print!("{}", format_check_diagnostics(diags));
