@@ -169,7 +169,7 @@ steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       fetch-depth: 0
-  - uses: TechDev009/fast-code-graph/.github/actions/fcg-pr-gate@v0.7.0
+  - uses: TechDev009/fast-code-graph/.github/actions/fcg-pr-gate@v0.8.0
     with:
       fail-on-risk: high
       fail-on-audit: high
@@ -240,7 +240,7 @@ Feature, architecture, and rating comparison against the latest public releases 
 
 ### Rating Matrix
 
-| Category | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
+| Category | `fcg` (`v0.8.0`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :---: | :---: | :---: | :---: |
 | **Speed &amp; Overhead** *(init, query, schema tok)* | **9.5 / 10** | 5.5 / 10 | 7.5 / 10 | 4.0 / 10 |
 | **Architecture &amp; Graph Analysis** *(impact, hotspots, routes/events)* | **9.4 / 10** | 3.0 / 10 | 8.5 / 10 | 7.8 / 10 |
@@ -255,7 +255,7 @@ Feature, architecture, and rating comparison against the latest public releases 
 
 ### Feature-by-Feature Matrix
 
-| Capability | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
+| Capability | `fcg` (`v0.8.0`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Runtime &amp; Storage** | Single Rust binary &middot; zero-copy `mmap` + `blake3` CAS | Python &middot; LSP backends (+ paid JetBrains plugin) | Single Rust binary &middot; shared index (+ optional Oxigraph) | Python &middot; SQLite (`graph.db`, schema v15) |
 | **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (9,973 tok) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 11,314 tok |
@@ -342,7 +342,9 @@ Fresh `fcg` CLI analysis on `nifra`: `hotspots` **87.36 ms / 199 tok**, `communi
 | `fcg_slice` | Exact line/symbol reader (`path:start-end`, `path#Symbol`, `Symbol`) with session dedup | `spans`, `contextLines`, `maxTokens`, `json` | 1,600 tok |
 | `fcg_status` | Worktree ID, CAS path, indexed file count, freshness, and disk usage | `json` | — |
 
-Pass `--explore-only` to expose only `fcg_explore`. Pass `--allow-edits` to opt into write/LSP tools (`fcg_edit_symbol` with atomic multi-file `ops` &amp; fail-closed `verifyLsp`, `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`).
+Pass `--explore-only` to expose only `fcg_explore`. Opt-in flags keep the default 6-tool schema (`1,198 tok`) minimal:
+- `--allow-edits`: expose `fcg_edit_symbol` (with atomic multi-file `ops` &amp; fail-closed `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
+- `--allow-analysis`: expose read-only, token-budgeted `fcg_audit`, `fcg_clones`, and `fcg_query` (never exposes `--rewrite`/`--apply`).
 
 <details>
 <summary>Full CLI command reference</summary>
@@ -383,7 +385,7 @@ fcg edit <replace|insert|delete|batch> [--verify-lsp] [--apply] # Syntax- & LSP-
 fcg lsp <status|diagnostics|hover|definition|references|implementations|types|calls|symbols|code-actions|format|rename>
 fcg lsp serve [PATH]                               # Persistent JSON-RPC 2.0 stdio LSP broker
 fcg bench [PATH] --symbol <NAME>                   # Built-in reproducible benchmark
-fcg mcp [PATH] [--explore-only] [--allow-edits]    # Start MCP stdio server (+ live watcher)
+fcg mcp [PATH] [--explore-only] [--allow-edits] [--allow-analysis] # Start MCP stdio server (+ live watcher)
 fcg install [TARGETS...] [--all] [--no-rules]      # Configure MCP & steering rules for 14 agents
 fcg uninstall [TARGETS...] [--all]                 # Cleanly remove MCP config & steering rules
 ```

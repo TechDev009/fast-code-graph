@@ -9,6 +9,7 @@ Measures:
   5. Callers / references latency & tokens (`edit_batch`)
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -82,10 +83,8 @@ class McpClient:
             self.proc.terminate()
             self.proc.wait(timeout=5)
         except Exception:
-            try:
+            with contextlib.suppress(Exception):
                 self.proc.kill()
-            except Exception:
-                pass
 
 
 def extract_text(resp: dict) -> str:

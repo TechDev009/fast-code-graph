@@ -37,6 +37,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
 import json
 import math
@@ -360,10 +361,8 @@ def run_gemini_suite(
             if settings_path.exists():
                 settings_path.unlink()
             if not had_dir and gemini_dir.is_dir():
-                try:
+                with contextlib.suppress(OSError):
                     gemini_dir.rmdir()
-                except OSError:
-                    pass
 
 
 

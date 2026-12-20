@@ -13,6 +13,7 @@ Outputs:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
 import json
 import math
@@ -75,10 +76,8 @@ def dir_size_mb(path: Path) -> float:
     for root, _, files in os.walk(path):
         for f in files:
             fp = Path(root) / f
-            try:
+            with contextlib.suppress(OSError):
                 total += fp.stat().st_size
-            except OSError:
-                pass
     return round(total / (1024 * 1024), 2)
 
 
@@ -257,10 +256,8 @@ class McpClient:
                 self.proc.terminate()
                 self.proc.wait(timeout=2)
             except Exception:
-                try:
+                with contextlib.suppress(Exception):
                     self.proc.kill()
-                except Exception:
-                    pass
             self.proc = None
 
 

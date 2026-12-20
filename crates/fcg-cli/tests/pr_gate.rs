@@ -98,4 +98,12 @@ fn review_fail_on_risk_and_audit_fail_on_exit_codes() {
     assert!(!run_raw(fcg, root, &["audit", ".", "--fail-on", "medium"])
         .status
         .success());
+    // Pre-truncation highest_severity guarantees --limit 1 cannot hide a HIGH finding.
+    assert!(!run_raw(
+        fcg,
+        root,
+        &["audit", ".", "--limit", "1", "--fail-on", "high"]
+    )
+    .status
+    .success());
 }

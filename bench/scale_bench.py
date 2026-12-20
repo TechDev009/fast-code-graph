@@ -12,6 +12,7 @@ trace, affected), then cleans up all temporary repositories and writes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -73,10 +74,8 @@ def dir_size_mb(path: Path) -> float:
         return 0.0
     for root, _, files in os.walk(path):
         for f in files:
-            try:
+            with contextlib.suppress(OSError):
                 total += (Path(root) / f).stat().st_size
-            except OSError:
-                pass
     return round(total / (1024 * 1024), 2)
 
 
@@ -404,12 +403,10 @@ def get_system_info(fcg_bin: Path) -> dict[str, Any]:
     fcg_ver = subprocess.check_output([str(fcg_bin), "--version"], text=True).strip()
     cpu_brand = platform.processor() or platform.machine()
     if sys.platform == "darwin":
-        try:
+        with contextlib.suppress(Exception):
             cpu_brand = subprocess.check_output(
                 ["sysctl", "-n", "machdep.cpu.brand_string"], text=True
             ).strip()
-        except Exception:
-            pass
     return {
         "fcg_version": fcg_ver,
         "os": f"{platform.system()} {platform.release()}",

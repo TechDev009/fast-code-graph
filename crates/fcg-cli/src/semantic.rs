@@ -356,20 +356,21 @@ pub(crate) fn run_audit_cmd(args: AuditArgs, no_sync: bool) -> Result<(), FcgErr
         _ => None,
     };
     if let Some(level) = threshold {
-        let violated = match level {
-            "high" => report
-                .findings
-                .iter()
-                .any(|f| f.severity == fcg_core::analyze::AuditSeverity::High),
-            "medium" => report.findings.iter().any(|f| {
-                matches!(
-                    f.severity,
-                    fcg_core::analyze::AuditSeverity::High
-                        | fcg_core::analyze::AuditSeverity::Medium
+        // Check pre-truncation `highest_severity` so `--limit N` can never hide a policy violation.
+        let highest = report
+            .highest_severity
+            .or_else(|| report.findings.iter().map(|f| f.severity).min());
+        let violated = matches!(
+            (level, highest),
+            ("high", Some(fcg_core::analyze::AuditSeverity::High))
+                | (
+                    "medium",
+                    Some(
+                        fcg_core::analyze::AuditSeverity::High
+                            | fcg_core::analyze::AuditSeverity::Medium,
+                    ),
                 )
-            }),
-            _ => false,
-        };
+        );
         if violated {
             return Err(FcgError::InvalidInput(format!(
                 "audit failed: one or more findings meet or exceed `{}` severity",
