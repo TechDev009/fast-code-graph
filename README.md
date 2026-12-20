@@ -210,14 +210,14 @@ Measured with `python3 scripts/bench_comprehensive.py --runs 5` on `fast-code-gr
 
 ### Fair Isolated MCP-to-MCP AI Eval (`gpt-6-luna`, `effort=medium`)
 
-Each contender ran in a throwaway `CODEX_HOME` containing only `auth.json` and that single MCP server (`./scripts/bench_ai_mcp_fair.sh`; raw: [`bench/AI_MCP_FAIR.md`](bench/AI_MCP_FAIR.md)). On this small 202-file repo, shell `baseline` finishes with fewer total tokens because it avoids MCP schema and multi-round tool-call overhead; among MCP servers, **`fcg`** uses the fewest input, uncached, and reasoning tokens:
+Each contender ran in a throwaway `CODEX_HOME` containing only `auth.json` and that single MCP server (`./scripts/bench_ai_mcp_fair.sh`; raw: [`bench/AI_MCP_FAIR.md`](bench/AI_MCP_FAIR.md)). With the 4-tool `v0.9.0` schema, **`fcg`** uses the fewest **uncached input tokens** (even beating shell `baseline`), the fewest MCP calls (**4** vs. 39 on Serena), and the fewest reasoning tokens among MCP servers (note: `code-review-graph` fell back to 4 shell calls and 0 MCP calls on this run):
 
 | Contender | Exit | Elapsed | Input Tok | Cached Tok | Uncached Tok | Output Tok | Reasoning Tok | MCP / Shell |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `baseline` *(no MCP)* | 0 | 40.7 s | 117,048 | 82,817 | 34,231 | 1,817 | 29 | 0 / 3 |
-| **`fcg` MCP** | 0 | 45.0 s | **202,996** | 158,575 | **44,421** | 1,961 | **150** | 14 / 1 |
-| `serena` MCP | 0 | 44.9 s | 218,985 | 168,907 | 50,078 | 1,906 | 350 | 22 / 0 |
-| `code-review-graph` MCP | 0 | 46.0 s | 353,781 | 299,654 | 54,127 | 1,727 | 354 | 13 / 1 |
+| `baseline` *(no MCP)* | 0 | 59.4 s | 168,963 | 129,021 | 39,942 | 2,817 | 80 | 0 / 4 |
+| **`fcg` MCP** | 0 | 61.1 s | **207,720** | 168,310 | **39,410** | 2,742 | **101** | **4 / 1** |
+| `serena` MCP | 0 | 73.2 s | 338,167 | 284,091 | 54,076 | 2,906 | 393 | 39 / 0 |
+| `code-review-graph` MCP | 0 | 62.4 s | 282,513 | 236,923 | 45,590 | 2,711 | 190 | 0 / 4 |
 
 ### Reproduce & Run AI Benchmarks
 
