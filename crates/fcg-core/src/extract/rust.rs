@@ -433,18 +433,24 @@ impl<'a> RustExtractCtx<'a> {
                 });
                 if let Some(field) = func.child_by_field_name("field") {
                     let field_name = self.text(field);
+                    let mut tauri_handled = false;
                     if field_name == "route" {
                         self.maybe_record_axum_route(node, line);
                     } else if matches!(field_name, "emit" | "emit_to" | "listen" | "once") {
-                        self.maybe_record_tauri_event(node, field_name, enclosing_sym, line);
+                        tauri_handled =
+                            self.maybe_record_tauri_event(node, field_name, enclosing_sym, line);
                     }
-                    crate::extract::framework::record_polyglot_event_call(
-                        self.src,
-                        node,
-                        field_name,
-                        enclosing_sym,
-                        self.parsed,
-                    );
+                    // A Tauri event is already recorded as `tauri:event:<name>`; recording it again as
+                    // `event:<name>` would double every edge.
+                    if !tauri_handled {
+                        crate::extract::framework::record_polyglot_event_call(
+                            self.src,
+                            node,
+                            field_name,
+                            enclosing_sym,
+                            self.parsed,
+                        );
+                    }
                     // Tonic gRPC client call: `billing_client.charge_card(req)` -> `grpc:BillingService.ChargeCard`
                     if let Some(ref recv_ty) = receiver {
                         if recv_ty.ends_with("Client")
@@ -479,9 +485,9 @@ impl<'a> RustExtractCtx<'a> {
         method: &str,
         enclosing_sym: Option<u32>,
         line: u32,
-    ) {
+    ) -> bool {
         let Some(args) = call_node.child_by_field_name("arguments") else {
-            return;
+            return false;
         };
         let mut cursor = args.walk();
         let mut ev_name: Option<String> = None;
@@ -498,7 +504,7 @@ impl<'a> RustExtractCtx<'a> {
             }
         }
         let Some(ev) = ev_name else {
-            return;
+            return false;
         };
         let event_sym = format!("tauri:event:{ev}");
         if matches!(method, "listen" | "once") {
@@ -518,6 +524,7 @@ impl<'a> RustExtractCtx<'a> {
                 line,
             });
         }
+        true
     }
 
     fn maybe_record_axum_route(&mut self, call_node: Node<'_>, line: u32) {

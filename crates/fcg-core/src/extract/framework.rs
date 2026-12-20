@@ -317,6 +317,18 @@ mod tests {
     }
 
     #[test]
+    fn tauri_events_are_not_recorded_a_second_time_as_generic_events() {
+        let rs = "fn main() {\n    app.listen(\"ping\", |e| {});\n    app.once(\"ping\", |e| {});\n    bus.once(\"order.created\", handler);\n}\n";
+        let names = route_names("src/main.rs", rs);
+        assert!(names.iter().any(|n| n == "tauri:event:ping"), "{names:?}");
+        assert!(!names.iter().any(|n| n == "event:ping"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "event:order.created"),
+            "{names:?}"
+        );
+    }
+
+    #[test]
     fn normalizes_and_filters_event_topics() {
         assert_eq!(
             normalize_event_topic("\"order.created\""),

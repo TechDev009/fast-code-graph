@@ -332,6 +332,48 @@ fn phase5_struct_query_matches_metavars_and_applies_syntax_gated_rewrite() {
 }
 
 #[test]
+fn route_shared_by_several_methods_links_at_heuristic_confidence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("web")).expect("mkdir web");
+    fs::create_dir_all(root.join("api")).expect("mkdir api");
+    fs::write(
+        root.join("web/client.ts"),
+        "export async function loadUser(id: string) {\n  return fetch(`/api/users/${id}`);\n}\n",
+    )
+    .expect("write client.ts");
+    fs::write(
+        root.join("api/users.py"),
+        "@app.get('/api/users/{user_id}')\ndef get_user(user_id: str):\n    return {}\n\n@app.delete('/api/users/{user_id}')\ndef delete_user(user_id: str):\n    return {}\n",
+    )
+    .expect("write users.py");
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+    let export = engine
+        .export_graph(Some("loadUser"), 1, 100)
+        .expect("export");
+    let client = export
+        .nodes
+        .iter()
+        .find(|n| n.name == "loadUser")
+        .expect("loadUser node");
+    let out: Vec<_> = export
+        .edges
+        .iter()
+        .filter(|e| e.source == client.id)
+        .collect();
+    assert!(
+        out.len() >= 2,
+        "one link per method route expected: {out:?}"
+    );
+    assert!(
+        out.iter()
+            .all(|e| e.confidence == fcg_core::graph::CONF_HEURISTIC),
+        "two methods share the path, so the links must not claim a resolved target: {out:?}"
+    );
+}
+
+#[test]
 fn phase_a_framework_wiring_links_parameterized_http_routes_and_polyglot_events() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

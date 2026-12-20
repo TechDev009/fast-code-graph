@@ -280,6 +280,13 @@ pub(crate) fn push_resolved_edges(
     kind: super::types::EdgeKind,
     flags: u16,
 ) {
+    // A call site carries no HTTP method, so several routes sharing one path (GET/POST/...) are a
+    // guess, not a resolution.
+    let confidence = if targets.len() == 1 {
+        super::types::CONF_RESOLVED
+    } else {
+        super::types::CONF_HEURISTIC
+    };
     for &target in targets {
         if target != caller {
             raw_edges.push((
@@ -288,7 +295,7 @@ pub(crate) fn push_resolved_edges(
                     target,
                     line,
                     kind,
-                    confidence: super::types::CONF_RESOLVED,
+                    confidence,
                     flags,
                 },
             ));
