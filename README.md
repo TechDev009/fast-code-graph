@@ -158,6 +158,28 @@ fcg ui . --open                                 # Repository hubs
 fcg ui . --target edit_batch --hops 2 --open    # 2-hop blast radius
 ```
 
+### 6. Drop-In GitHub Action PR Risk Gate
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      fetch-depth: 0
+  - uses: TechDev009/fast-code-graph/.github/actions/fcg-pr-gate@v0.7.0
+    with:
+      fail-on-risk: high
+      fail-on-audit: high
+      check-boundaries: "true"
+      check-cycles: "false"
+      post-comment: "true"
+```
+
+Verifies `SHA256SUMS.txt` on the pinned release archive, runs `fcg review`, `fcg audit`, `fcg boundaries`, and optional `fcg cycles`, and upserts one sticky `<!-- fcg-pr-gate -->` PR comment.
+
 [Launch demo video (39 s, 1080p MP4)](docs/assets/fcg-launch-demo.mp4)
 
 ## Benchmarks

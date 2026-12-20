@@ -352,12 +352,28 @@ pub(crate) fn run_boundaries(
     Ok(())
 }
 
+pub(crate) fn review_exceeds_risk(risk_level: &str, threshold: &str) -> bool {
+    let rank = match risk_level.to_ascii_uppercase().as_str() {
+        "CRITICAL" => 3,
+        "HIGH" => 2,
+        "MEDIUM" => 1,
+        _ => 0,
+    };
+    let min_rank = match threshold.to_ascii_lowercase().as_str() {
+        "high" => 2,
+        "medium" => 1,
+        _ => return false,
+    };
+    rank >= min_rank
+}
+
 pub(crate) fn run_review(
     path: &Path,
     no_sync: bool,
     git_ref: &str,
     hops: u8,
     markdown: bool,
+    fail_on_risk: Option<&str>,
     as_json: bool,
 ) -> Result<(), FcgError> {
     let engine = Engine::open(path)?.with_no_sync(no_sync);
@@ -368,6 +384,14 @@ pub(crate) fn run_review(
         print!("{}", fcg_core::review::format_review_markdown(&res));
     } else {
         print!("{}", fcg_core::review::format_review_text(&res));
+    }
+    if let Some(threshold) = fail_on_risk {
+        if review_exceeds_risk(&res.risk_level, threshold) {
+            return Err(FcgError::InvalidInput(format!(
+                "review failed: risk level `{}` meets or exceeds `--fail-on-risk {threshold}`",
+                res.risk_level
+            )));
+        }
     }
     Ok(())
 }

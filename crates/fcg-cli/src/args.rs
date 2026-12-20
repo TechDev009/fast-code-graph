@@ -514,23 +514,7 @@ pub(crate) enum Command {
         json: bool,
     },
     /// Generate a PR / diff risk briefing (blast radius, changed exports/routes, untested symbols, affected tests).
-    Review {
-        /// Git ref or range to diff against (e.g. `HEAD`, `main..HEAD`, `git:main...HEAD`).
-        #[arg(default_value = "HEAD")]
-        git_ref: String,
-        /// Repository root path (defaults to current directory).
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-        /// Maximum downstream impact traversal hops.
-        #[arg(long, default_value_t = 3)]
-        hops: u8,
-        /// Format output as PR-comment-ready Markdown.
-        #[arg(long)]
-        markdown: bool,
-        /// Output JSON.
-        #[arg(long)]
-        json: bool,
-    },
+    Review(semantic_args::ReviewArgs),
     /// Multi-repo / microservices workspace graph commands (`fcg.workspace.toml` or `.fcg.toml [workspace]`).
     Workspace {
         /// Explicit path to `fcg.workspace.toml` (auto-discovered from `--path` if omitted).

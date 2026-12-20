@@ -71,6 +71,9 @@ pub(crate) struct AuditArgs {
     /// Exit non-zero if any HIGH severity finding is reported (useful in CI).
     #[arg(long)]
     pub(crate) fail_on_high: bool,
+    /// Exit non-zero if any finding meets or exceeds this severity (`none`, `high`, `medium`).
+    #[arg(long, value_parser = ["none", "high", "medium"])]
+    pub(crate) fail_on: Option<String>,
     /// Token ceiling for compact text output.
     #[arg(long, default_value_t = 1600)]
     pub(crate) max_tokens: usize,
@@ -140,6 +143,29 @@ pub(crate) struct QueryArgs {
     /// Token ceiling for compact text output.
     #[arg(long, default_value_t = 1600)]
     pub(crate) max_tokens: usize,
+    /// Output JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+/// Arguments for `fcg review` (PR / diff risk briefing).
+#[derive(Debug, Args)]
+pub(crate) struct ReviewArgs {
+    /// Git ref or range to diff against (e.g. `HEAD`, `main..HEAD`, `git:main...HEAD`).
+    #[arg(default_value = "HEAD")]
+    pub(crate) git_ref: String,
+    /// Repository root path (defaults to current directory).
+    #[arg(long, default_value = ".")]
+    pub(crate) path: PathBuf,
+    /// Maximum downstream impact traversal hops.
+    #[arg(long, default_value_t = 3)]
+    pub(crate) hops: u8,
+    /// Format output as PR-comment-ready Markdown.
+    #[arg(long)]
+    pub(crate) markdown: bool,
+    /// Exit non-zero if the computed PR risk meets or exceeds this level (`none`, `high`, `medium`).
+    #[arg(long, value_parser = ["none", "high", "medium"])]
+    pub(crate) fail_on_risk: Option<String>,
     /// Output JSON.
     #[arg(long)]
     pub(crate) json: bool,
