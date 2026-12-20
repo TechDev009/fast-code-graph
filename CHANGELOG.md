@@ -4,7 +4,12 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
 ### Added
+- **Drop-in PR Risk Gate (`.github/actions/fcg-pr-gate/action.yml`)**: zero-third-party-action composite workflow with SHA-256 verification, `--fail-on <none|high|medium>` on `fcg audit`, `--fail-on-risk <none|high|medium>` on `fcg review`, pre-truncation `highest_severity` enforcement, and sanitized sticky PR comments.
+- **Opt-in read-only MCP analysis tools (`--allow-analysis`)**: expose `fcg_audit`, `fcg_clones`, and read-only `fcg_query` with `maxTokens` budgets and `freshness` metadata while keeping the default 6-tool (`1,198 tok`) MCP schema untouched.
+- **Expanded `fcg audit` security rules (`func-summary-v4`)**: add `FCG-SEC-001` (hardcoded secrets, skipping fixtures/placeholders), `FCG-TAINT-003` (unsanitized path traversal sinks), and `FCG-SQL-001` (string-interpolated SQL).
 - **LSP semantic overlay (`fcg enrich` + `cas-sem/`)**: cache compiler-verified call edges in a lock-free `blake3` sidecar (`cas-sem/`), upgrade heuristic edges, and prune false positives while automatically invalidating on file hash change.
 - **Speculative pre-commit LSP verification (`fcg verify-edit`, `--verify-lsp`, MCP `verifyLsp`)**: push proposed in-memory buffers + 1-hop callers to the LSP broker via `didChange` with an RAII `Drop` revert guard, blocking `--apply` / `apply: true` fail-closed on newly introduced errors before touching disk.
 - **Static semantic bug & clone analysis (`fcg audit`, `fcg clones`, `fcg query`)**: add AST + CSR taint analysis, empty-catch/async-lock/lock-cycle detection, alpha-renamed structural clone detection, and metavariable (`$VAR`) AST search and syntax-gated codemods.

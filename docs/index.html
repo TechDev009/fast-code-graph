@@ -1212,7 +1212,7 @@
             <thead>
               <tr>
                 <th>Category</th>
-                <th class="num">fcg (v0.7.0+)</th>
+                <th class="num">fcg (v0.8.0)</th>
                 <th class="num">Serena (v2.1.0)</th>
                 <th class="num">narsil-mcp (v1.9.0)</th>
                 <th class="num">code-review-graph (v2.4.0.1)</th>
@@ -1290,7 +1290,7 @@
             <thead>
               <tr>
                 <th>Capability</th>
-                <th>fcg (v0.7.0+)</th>
+                <th>fcg (v0.8.0)</th>
                 <th>Serena (v2.1.0)</th>
                 <th>narsil-mcp (v1.9.0)</th>
                 <th>code-review-graph (v2.4.0.1)</th>
@@ -1307,16 +1307,16 @@
               <tr class="highlight-row">
                 <td>MCP Tools / Schema</td>
                 <td class="win">6 default / 1,198 tok</td>
-                <td>REPL (v2) or 29&ndash;50+ (~9,973 tok*)</td>
+                <td>REPL (v2) or 29&ndash;50+ (9,973 tok)</td>
                 <td>95 catalog (65 / 7,282 tok*)</td>
-                <td>30 / 10,833&ndash;11,314 tok*</td>
+                <td>30 / 11,314 tok</td>
               </tr>
               <tr>
-                <td>MCP Init Latency*</td>
-                <td class="win">3.76 ms</td>
-                <td>797.14 ms</td>
-                <td>13.84&ndash;78.06 ms</td>
-                <td>510.50&ndash;535.91 ms</td>
+                <td>MCP Init Latency</td>
+                <td class="win">3.79 ms</td>
+                <td>1,321.87 ms</td>
+                <td>13.84&ndash;78.06 ms*</td>
+                <td>1,286.10 ms</td>
               </tr>
               <tr>
                 <td>AST Languages</td>
@@ -1435,7 +1435,7 @@
         </div>
 
         <p style="margin: -14px 0 24px; font-size: 12px; color: var(--text-muted);">
-          *MCP tool/schema and init figures reflect pinned local benchmark runs (<code>bench/</code>); feature rows are verified against upstream Serena <code>v2.1.0</code>, narsil-mcp <code>v1.9.0</code>, and code-review-graph <code>v2.4.0.1</code> README/manifests.
+          *<code>fcg</code>, Serena (<code>2.1.1.dev0</code>), and code-review-graph (<code>2.4.0.1</code>) MCP tool/schema and init figures were freshly measured on commit <code>e92dad0</code> (<code>bench/COMPREHENSIVE.md</code>). <code>narsil-mcp</code> is not installed locally and retains its pinned <code>v1.7.2</code> run (<code>bench/HEAD_TO_HEAD_FRESH.md</code>); feature rows are verified against upstream Serena <code>v2.1.0</code>, narsil-mcp <code>v1.9.0</code>, and code-review-graph <code>v2.4.0.1</code> README/manifests.
         </p>
 
         <div class="table-wrap" style="margin-bottom: 24px;">

@@ -11,3 +11,5 @@ __pycache__/
 .mcp.json
 opencode.json
 /brag-output
+
+bench/ai_mcp_fair/

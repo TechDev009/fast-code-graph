@@ -158,6 +158,28 @@ fcg ui . --open                                 # Repository hubs
 fcg ui . --target edit_batch --hops 2 --open    # 2-hop blast radius
 ```
 
+### 6. Drop-In GitHub Action PR Risk Gate
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      fetch-depth: 0
+  - uses: TechDev009/fast-code-graph/.github/actions/fcg-pr-gate@v0.8.0
+    with:
+      fail-on-risk: high
+      fail-on-audit: high
+      check-boundaries: "true"
+      check-cycles: "false"
+      post-comment: "true"
+```
+
+Verifies `SHA256SUMS.txt` on the pinned release archive, runs `fcg review`, `fcg audit`, `fcg boundaries`, and optional `fcg cycles`, and upserts one sticky `<!-- fcg-pr-gate -->` PR comment.
+
 [Launch demo video (39 s, 1080p MP4)](docs/assets/fcg-launch-demo.mp4)
 
 ## Benchmarks
@@ -166,25 +188,25 @@ fcg ui . --target edit_batch --hops 2 --open    # 2-hop blast radius
   <img src="docs/assets/benchmark-charts.svg" alt="Benchmark charts: token savings, disk usage, and MCP schema overhead" width="100%" />
 </p>
 
-### Fresh Engine Benchmark (`v0.7.0`, commit `3ed5700`)
+### Fresh Engine Benchmark (`v0.7.0+`, commit `e92dad0`)
 
 Measured with `python3 scripts/bench_comprehensive.py --runs 5` on `fast-code-graph` (target `crates/fcg-core/src/edit/mod.rs#edit_batch`). Raw output: [`bench/COMPREHENSIVE.md`](bench/COMPREHENSIVE.md).
 
 | Metric | Median | Min | Output Tokens |
 | :--- | ---: | ---: | ---: |
-| Cold index | **127.19 ms** | — | — |
-| Warm sync (median of 3) | **14.01 ms** | — | — |
-| Disk size (`.git/fcg`) | **6.42 MB** | — | — |
-| MCP init (`6 tools / 1,198 schema tok`) | **3.76 ms** | — | — |
-| `fcg_find` | **0.11 ms** | 0.07 ms | 43 tok |
-| `fcg_impact` | **0.05 ms** | 0.04 ms | 124 tok |
-| `fcg_outline` | **0.06 ms** | 0.05 ms | 107 tok |
-| `fcg_slice` | **1.06 ms** | 0.87 ms | 24 tok\* |
-| `fcg_explore` | **1.22 ms** | 1.00 ms | 509 tok |
-| `fcg hotspots` | **120.63 ms** | — | 165 tok |
-| `fcg communities` | **44.11 ms** | — | 221 tok |
-| `fcg dead` | **26.43 ms** | — | 157 tok |
-| `fcg cycles` | **10.87 ms** | — | 281 tok |
+| Cold index | **153.81 ms** | — | — |
+| Warm sync (median of 3) | **24.88 ms** | — | — |
+| Disk size (`.git/fcg`) | **7.04 MB** | — | — |
+| MCP init (`6 tools / 1,198 schema tok`) | **3.79 ms** | — | — |
+| `fcg_find` | **0.16 ms** | 0.10 ms | 43 tok |
+| `fcg_impact` | **0.13 ms** | 0.10 ms | 247 tok |
+| `fcg_outline` | **0.14 ms** | 0.09 ms | 95 tok |
+| `fcg_slice` | **1.62 ms** | 1.57 ms | 24 tok\* |
+| `fcg_explore` | **1.90 ms** | 1.55 ms | 602 tok |
+| `fcg hotspots` | **41.71 ms** | — | 165 tok |
+| `fcg communities` | **11.17 ms** | — | 221 tok |
+| `fcg dead` | **28.85 ms** | — | 138 tok |
+| `fcg cycles` | **12.39 ms** | — | 289 tok |
 
 ### Fair Isolated MCP-to-MCP AI Eval (`gpt-6-luna`, `effort=medium`)
 
@@ -218,7 +240,7 @@ Feature, architecture, and rating comparison against the latest public releases 
 
 ### Rating Matrix
 
-| Category | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
+| Category | `fcg` (`v0.8.0`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :---: | :---: | :---: | :---: |
 | **Speed &amp; Overhead** *(init, query, schema tok)* | **9.5 / 10** | 5.5 / 10 | 7.5 / 10 | 4.0 / 10 |
 | **Architecture &amp; Graph Analysis** *(impact, hotspots, routes/events)* | **9.4 / 10** | 3.0 / 10 | 8.5 / 10 | 7.8 / 10 |
@@ -233,11 +255,11 @@ Feature, architecture, and rating comparison against the latest public releases 
 
 ### Feature-by-Feature Matrix
 
-| Capability | `fcg` (`v0.7.0+`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
+| Capability | `fcg` (`v0.8.0`) | Serena (`v2.1.0`) | `narsil-mcp` (`v1.9.0`) | `code-review-graph` (`v2.4.0.1`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Runtime &amp; Storage** | Single Rust binary &middot; zero-copy `mmap` + `blake3` CAS | Python &middot; LSP backends (+ paid JetBrains plugin) | Single Rust binary &middot; shared index (+ optional Oxigraph) | Python &middot; SQLite (`graph.db`, schema v15) |
-| **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (~9,973 tok\*) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 10,833–11,314 tok\* |
-| **MCP Init Latency**\* | **3.76 ms** | 797.14 ms | 13.84–78.06 ms | 510.50–535.91 ms |
+| **MCP Tool Surface / Schema** | **6 default / 1,198 tok** (`--allow-edits` opt-in) | Single REPL tool (v2) or 29–50+ classic (9,973 tok) | 95 catalog tools (65 / 7,282 tok\*) | 30 tools / 11,314 tok |
+| **MCP Init Latency** | **3.79 ms** | 1,321.87 ms | 13.84–78.06 ms\* | 1,286.10 ms |
 | **AST Languages** | 23 (+ SFCs, `.ipynb`, schemas/infra) | LSP-backed (40+ / 60+ listed) | 32 | **40+ formats** (incl. HTML, XSLT, Liquid, Helm, `.ipynb`) |
 | **Built-in LSP Bridge** | **36 languages** (32 server groups, opt-in) | Yes (primary, 40+ incl. `typescript_tsgo`, VB.NET) | Optional (`--lsp`: hover, def) | No |
 | **LSP Ops** | diagnostics, hover, def, refs, **impls**, **type/call hierarchy**, **code actions**, **format**, rename | def, refs, overview, rename, impls (some langs), type hierarchy (JetBrains only) | hover, go-to-definition | — |
@@ -256,7 +278,7 @@ Feature, architecture, and rating comparison against the latest public releases 
 | **JetBrains Plugin / REPL Mode / Memories** | No | **Yes** (paid JetBrains plugin w/ trial; free REPL + memories) | No | No |
 | **License** | **MIT** | GPL-3.0-or-later (MIT SolidLSP) | MIT OR Apache-2.0 | MIT |
 
-*\*MCP tool/schema and init figures reflect pinned local benchmark runs (`bench/`); feature rows are verified against upstream `v2.1.0`, `v1.9.0`, and `v2.4.0.1` README/manifests.*
+*\*`fcg`, Serena (`2.1.1.dev0`), and `code-review-graph` (`2.4.0.1`) MCP tool/schema and init figures were freshly measured on commit `e92dad0` (`bench/COMPREHENSIVE.md`). `narsil-mcp` is not installed locally and retains its pinned `v1.7.2` run (`bench/HEAD_TO_HEAD_FRESH.md`); feature rows are verified against upstream `v2.1.0`, `v1.9.0`, and `v2.4.0.1` README/manifests.*
 
 <details>
 <summary>Pinned head-to-head results (<code>bench/HEAD_TO_HEAD.md</code>, <code>scripts/bench_vs_serena.py</code>, <code>bench/vite_medium/AGENT_EVAL.md</code>)</summary>
@@ -320,7 +342,9 @@ Fresh `fcg` CLI analysis on `nifra`: `hotspots` **87.36 ms / 199 tok**, `communi
 | `fcg_slice` | Exact line/symbol reader (`path:start-end`, `path#Symbol`, `Symbol`) with session dedup | `spans`, `contextLines`, `maxTokens`, `json` | 1,600 tok |
 | `fcg_status` | Worktree ID, CAS path, indexed file count, freshness, and disk usage | `json` | — |
 
-Pass `--explore-only` to expose only `fcg_explore`. Pass `--allow-edits` to opt into write/LSP tools (`fcg_edit_symbol` with atomic multi-file `ops` &amp; fail-closed `verifyLsp`, `fcg_lsp_rename`, `fcg_lsp_definition`, `fcg_lsp_diagnostics`).
+Pass `--explore-only` to expose only `fcg_explore`. Opt-in flags keep the default 6-tool schema (`1,198 tok`) minimal:
+- `--allow-edits`: expose `fcg_edit_symbol` (with atomic multi-file `ops` &amp; fail-closed `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
+- `--allow-analysis`: expose read-only, token-budgeted `fcg_audit`, `fcg_clones`, and `fcg_query` (never exposes `--rewrite`/`--apply`).
 
 <details>
 <summary>Full CLI command reference</summary>
@@ -361,7 +385,7 @@ fcg edit <replace|insert|delete|batch> [--verify-lsp] [--apply] # Syntax- & LSP-
 fcg lsp <status|diagnostics|hover|definition|references|implementations|types|calls|symbols|code-actions|format|rename>
 fcg lsp serve [PATH]                               # Persistent JSON-RPC 2.0 stdio LSP broker
 fcg bench [PATH] --symbol <NAME>                   # Built-in reproducible benchmark
-fcg mcp [PATH] [--explore-only] [--allow-edits]    # Start MCP stdio server (+ live watcher)
+fcg mcp [PATH] [--explore-only] [--allow-edits] [--allow-analysis] # Start MCP stdio server (+ live watcher)
 fcg install [TARGETS...] [--all] [--no-rules]      # Configure MCP & steering rules for 14 agents
 fcg uninstall [TARGETS...] [--all]                 # Cleanly remove MCP config & steering rules
 ```

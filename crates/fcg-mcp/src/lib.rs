@@ -1,3 +1,4 @@
+mod analysis_tools;
 mod budget;
 mod freshness;
 mod lsp_tools;
@@ -14,3 +15,5 @@ pub use watcher::watch_repo;
 mod edit_test;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_analysis;

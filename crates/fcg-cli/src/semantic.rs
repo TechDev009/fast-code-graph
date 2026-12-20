@@ -350,15 +350,33 @@ pub(crate) fn run_audit_cmd(args: AuditArgs, no_sync: bool) -> Result<(), FcgErr
         );
     }
 
-    if args.fail_on_high
-        && report
-            .findings
-            .iter()
-            .any(|f| f.severity == fcg_core::analyze::AuditSeverity::High)
-    {
-        return Err(FcgError::InvalidInput(
-            "audit failed: one or more HIGH severity findings detected".into(),
-        ));
+    let threshold = match (args.fail_on_high, args.fail_on.as_deref()) {
+        (_, Some("medium")) => Some("medium"),
+        (true, _) | (_, Some("high")) => Some("high"),
+        _ => None,
+    };
+    if let Some(level) = threshold {
+        // Check pre-truncation `highest_severity` so `--limit N` can never hide a policy violation.
+        let highest = report
+            .highest_severity
+            .or_else(|| report.findings.iter().map(|f| f.severity).min());
+        let violated = matches!(
+            (level, highest),
+            ("high", Some(fcg_core::analyze::AuditSeverity::High))
+                | (
+                    "medium",
+                    Some(
+                        fcg_core::analyze::AuditSeverity::High
+                            | fcg_core::analyze::AuditSeverity::Medium,
+                    ),
+                )
+        );
+        if violated {
+            return Err(FcgError::InvalidInput(format!(
+                "audit failed: one or more findings meet or exceed `{}` severity",
+                level.to_ascii_uppercase()
+            )));
+        }
     }
     Ok(())
 }

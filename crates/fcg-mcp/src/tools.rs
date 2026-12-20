@@ -61,11 +61,13 @@ fn maybe_fast_sync(engine: &Engine, freshness: &FreshnessState) {
 pub(crate) fn handle_tool_call(
     engine: &Engine,
     freshness: &FreshnessState,
-    allow_edits: bool,
+    opts: crate::McpServeOptions,
     seen_slices: &mut SliceSessionCache,
     lsp_broker: &OnceLock<fcg_lsp::LspBroker>,
     params: Option<&Value>,
 ) -> Result<Value, (i64, String)> {
+    let allow_edits = opts.allow_edits;
+    let allow_analysis = opts.allow_analysis;
     let params = params.ok_or((-32602, "Missing params".to_owned()))?;
     let name = params
         .get("name")
@@ -569,6 +571,15 @@ pub(crate) fn handle_tool_call(
         "fcg_lsp_diagnostics" => {
             lsp_tools::handle_lsp_diagnostics(engine, allow_edits, lsp_broker, args, as_json)?
         }
+        "fcg_audit" | "fcg_clones" | "fcg_query" => crate::analysis_tools::handle_analysis_call(
+            name,
+            engine,
+            allow_analysis,
+            &fresh_snap,
+            args,
+            as_json,
+            banner_tokens,
+        )?,
         _ => return Err((-32602, format!("Unknown tool: {name}"))),
     };
 

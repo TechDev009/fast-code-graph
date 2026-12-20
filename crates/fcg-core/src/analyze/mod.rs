@@ -1,6 +1,7 @@
 //! Hybrid AST + CSR graph semantic bug & taint analysis engine (`fcg audit`).
 
 mod rules;
+mod security;
 
 use std::collections::{HashMap, HashSet};
 
@@ -94,6 +95,12 @@ pub struct AuditReport {
     pub files_scanned: usize,
     pub findings: Vec<AuditFinding>,
     pub truncated: bool,
+    /// Total findings discovered before `--limit` truncation.
+    #[serde(default)]
+    pub total_findings: usize,
+    /// Highest severity across all discovered findings before `--limit` truncation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_severity: Option<AuditSeverity>,
 }
 
 /// Runs hybrid AST + CSR graph semantic bug and taint analysis across indexed repository files.
@@ -139,6 +146,10 @@ pub fn run_audit(engine: &Engine, opts: &AuditOptions) -> Result<AuditReport, Fc
             .then_with(|| a.rule_id.cmp(&b.rule_id))
     });
 
+    let total_findings = findings.len();
+    // `AuditSeverity` orders `High < Medium < Low`, so `min()` is the highest severity.
+    let highest_severity = findings.iter().map(|f| f.severity).min();
+
     let cap = opts.limit.clamp(1, MAX_AUDIT_FINDINGS);
     let truncated = findings.len() > cap;
     findings.truncate(cap);
@@ -147,6 +158,8 @@ pub fn run_audit(engine: &Engine, opts: &AuditOptions) -> Result<AuditReport, Fc
         files_scanned,
         findings,
         truncated,
+        total_findings,
+        highest_severity,
     })
 }
 

@@ -494,6 +494,7 @@ fn allow_edits_is_opt_in_and_defaults_to_preview() {
     let opts = McpServeOptions {
         explore_only: false,
         allow_edits: true,
+        allow_analysis: false,
     };
     let lsp_broker = OnceLock::new();
     let opt_list = handle_request_with_options(

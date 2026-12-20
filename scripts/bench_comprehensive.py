@@ -21,6 +21,7 @@ Writes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -150,10 +151,8 @@ class McpClient:
             self.proc.terminate()
             self.proc.wait(timeout=5)
         except Exception:
-            try:
+            with contextlib.suppress(Exception):
                 self.proc.kill()
-            except Exception:
-                pass
 
 
 def dir_size_mb(path: Path) -> float:

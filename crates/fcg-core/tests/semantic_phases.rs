@@ -428,3 +428,108 @@ fn phase_a_framework_wiring_links_parameterized_http_routes_and_polyglot_events(
         "expected Python get_user to impact Go HandleOrderCreated via event:order.created; got: {event_callers:?}"
     );
 }
+
+#[test]
+fn phase4_security_rules_detect_real_issues_and_skip_safe_patterns() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).expect("mkdir src");
+    fs::create_dir_all(root.join("fixtures")).expect("mkdir fixtures");
+
+    // Build synthetic secret strings dynamically so git/GitHub secret scanners stay quiet.
+    let aws_key = ["AK", "IA", "1234567890ABCDEF"].concat();
+    let pem_hdr = ["-----BEG", "IN RSA PRIVATE KEY-----"].concat();
+    let bearer_val = ["Bea", "rer ", "tok_9f8e7d6c5b4a3210abcdef12"].concat();
+
+    fs::write(
+        root.join("src/bad.ts"),
+        format!(
+            "import fs from 'fs';\nconst k = '{aws_key}';\nconst auth = '{bearer_val}';\nexport function handler(req: any, db: any) {{\n  const p = req.query.file;\n  fs.readFileSync(p);\n  const q = `SELECT * FROM users WHERE id = ${{req.query.id}}`;\n  return db.query(q);\n}}\n"
+        ),
+    )
+    .expect("write bad.ts");
+
+    fs::write(
+        root.join("src/safe.ts"),
+        "import fs from 'fs';\nconst placeholder = 'AKIAIOSFODNN7EXAMPLE';\nexport function safeHandler(req: any, db: any) {\n  const p = resolve_contained(req.query.file);\n  fs.readFileSync(p);\n  const q = 'SELECT * FROM users WHERE id = ?';\n  return db.query(q, [req.query.id]);\n}\n",
+    )
+    .expect("write safe.ts");
+
+    fs::write(
+        root.join("src/key.rs"),
+        format!("pub fn bad_sql(db: &Db, id: &str) {{\n  let q = format!(\"SELECT * FROM t WHERE id = {{id}}\");\n  db.execute(&q);\n}}\nconst _K: &str = \"{pem_hdr}\";\n"),
+    )
+    .expect("write key.rs");
+
+    fs::write(
+        root.join("fixtures/sample.ts"),
+        format!("export const mockKey = '{aws_key}';\n"),
+    )
+    .expect("write fixture");
+
+    let engine = Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+    let report = fcg_core::analyze::run_audit(
+        &engine,
+        &fcg_core::analyze::AuditOptions {
+            path_prefix: None,
+            include_tests: false,
+            limit: 100,
+        },
+    )
+    .expect("audit");
+
+    let has = |rule: &str, file: &str| {
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == rule && f.file_path == file)
+    };
+
+    // Positive detections.
+    assert!(has("FCG-SEC-001", "src/bad.ts"), "{:?}", report.findings);
+    assert!(has("FCG-SEC-001", "src/key.rs"), "{:?}", report.findings);
+    assert!(has("FCG-TAINT-003", "src/bad.ts"), "{:?}", report.findings);
+    assert!(has("FCG-SQL-001", "src/bad.ts"), "{:?}", report.findings);
+    assert!(has("FCG-SQL-001", "src/key.rs"), "{:?}", report.findings);
+
+    // Negative cases: sanitized handler and fixtures must stay silent.
+    assert!(
+        !report.findings.iter().any(|f| f.file_path == "src/safe.ts"),
+        "safe.ts triggered false positive: {:?}",
+        report.findings
+    );
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.file_path == "fixtures/sample.ts"),
+        "fixture triggered false positive: {:?}",
+        report.findings
+    );
+
+    // UTF-8 boundary + closed-quote comment regressions (must not panic or false-positive).
+    // 4 + 15 = 19 ASCII bytes followed by 2-byte `é`: byte offset pos+20 lands mid-codepoint.
+    let utf8_aws = format!(
+        "const x = \"{}é\";\n",
+        ["AK", "IA", "1234567890ABCDE"].concat()
+    );
+    let utf8_res = fcg_core::analyze::analyze_file_bytes(
+        "src/utf8.ts",
+        fcg_core::ir::Lang::TypeScript,
+        utf8_aws.as_bytes(),
+    );
+    assert!(utf8_res.findings.is_empty(), "{:?}", utf8_res.findings);
+
+    let comment_bearer = format!("const ok = \"yes\"; // {}\n", bearer_val);
+    let comment_res = fcg_core::analyze::analyze_file_bytes(
+        "src/comment.ts",
+        fcg_core::ir::Lang::TypeScript,
+        comment_bearer.as_bytes(),
+    );
+    assert!(
+        comment_res.findings.is_empty(),
+        "inline comment bearer must not trigger: {:?}",
+        comment_res.findings
+    );
+}

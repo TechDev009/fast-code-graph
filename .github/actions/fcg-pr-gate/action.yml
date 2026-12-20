@@ -1,0 +1,233 @@
+name: "FCG PR Risk Gate"
+description: "Run Fast Code Graph (fcg) PR risk briefing, static audit, boundary check, and optional cycle check with a sticky PR comment."
+
+inputs:
+  base-ref:
+    description: "Base git SHA or ref to diff against."
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  fail-on-risk:
+    description: "Fail the check if PR risk meets or exceeds this threshold (none, high, medium)."
+    required: false
+    default: "none"
+  fail-on-audit:
+    description: "Fail the check if fcg audit findings meet or exceed this threshold (none, high, medium)."
+    required: false
+    default: "none"
+  check-boundaries:
+    description: "Run fcg boundaries --fail-on-violation when .fcg.toml defines [[boundaries]]."
+    required: false
+    default: "true"
+  check-cycles:
+    description: "Run fcg cycles --fail-on-cycle."
+    required: false
+    default: "false"
+  post-comment:
+    description: "Upsert a sticky PR comment (<!-- fcg-pr-gate -->) using GITHUB_TOKEN."
+    required: false
+    default: "true"
+  version:
+    description: "Pinned fcg GitHub Release tag (e.g. v0.8.0)."
+    required: false
+    default: "v0.8.0"
+  github-token:
+    description: "Token with contents: read and pull-requests: write (defaults to github.token)."
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install and verify fcg binary
+      id: install
+      shell: bash
+      env:
+        FCG_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$FCG_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+          echo "::error::Invalid version tag format: expected vX.Y.Z"
+          exit 1
+        fi
+
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)  target="x86_64-unknown-linux-gnu" ;;
+          Linux-aarch64|Linux-arm64) target="aarch64-unknown-linux-gnu" ;;
+          Darwin-x86_64) target="x86_64-apple-darwin" ;;
+          Darwin-arm64)  target="aarch64-apple-darwin" ;;
+          *)
+            echo "::error::Unsupported platform $(uname -s)-$(uname -m)"
+            exit 1
+            ;;
+        esac
+
+        archive="fcg-${target}.tar.gz"
+        base_url="https://github.com/TechDev009/fast-code-graph/releases/download/${FCG_VERSION}"
+        tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "$tmp_dir"' EXIT
+
+        curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 --retry 2 -o "${tmp_dir}/${archive}" "${base_url}/${archive}"
+        curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 --retry 2 -o "${tmp_dir}/SHA256SUMS.txt" "${base_url}/SHA256SUMS.txt"
+
+        expected="$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "${tmp_dir}/SHA256SUMS.txt")"
+        if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Valid SHA-256 checksum entry for ${archive} not found in SHA256SUMS.txt"
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual="$(sha256sum "${tmp_dir}/${archive}" | awk '{print $1}')"
+        else
+          actual="$(shasum -a 256 "${tmp_dir}/${archive}" | awk '{print $1}')"
+        fi
+
+        if [[ "$actual" != "$expected" ]]; then
+          echo "::error::SHA-256 mismatch for ${archive}"
+          exit 1
+        fi
+
+        install_dir="${RUNNER_TEMP}/fcg-bin"
+        mkdir -p "$install_dir"
+        tar -xzf "${tmp_dir}/${archive}" -C "$install_dir" fcg
+        chmod 0755 "${install_dir}/fcg"
+        echo "${install_dir}" >> "$GITHUB_PATH"
+        echo "bin=${install_dir}/fcg" >> "$GITHUB_OUTPUT"
+
+    - name: Run FCG checks and upsert sticky PR comment
+      shell: bash
+      env:
+        FCG_BIN: ${{ steps.install.outputs.bin }}
+        FCG_BASE_REF: ${{ inputs.base-ref }}
+        FCG_FAIL_ON_RISK: ${{ inputs.fail-on-risk }}
+        FCG_FAIL_ON_AUDIT: ${{ inputs.fail-on-audit }}
+        FCG_CHECK_BOUNDARIES: ${{ inputs.check-boundaries }}
+        FCG_CHECK_CYCLES: ${{ inputs.check-cycles }}
+        FCG_POST_COMMENT: ${{ inputs.post-comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+
+        validate_level() {
+          case "$1" in
+            none|high|medium) ;;
+            *) echo "::error::Invalid threshold '$1' (expected none|high|medium)"; exit 1 ;;
+          esac
+        }
+        validate_bool() {
+          case "$1" in
+            true|false) ;;
+            *) echo "::error::Invalid boolean '$1' (expected true|false)"; exit 1 ;;
+          esac
+        }
+
+        validate_level "$FCG_FAIL_ON_RISK"
+        validate_level "$FCG_FAIL_ON_AUDIT"
+        validate_bool "$FCG_CHECK_BOUNDARIES"
+        validate_bool "$FCG_CHECK_CYCLES"
+        validate_bool "$FCG_POST_COMMENT"
+
+        base_ref="$FCG_BASE_REF"
+        if [[ -z "$base_ref" ]]; then
+          base_ref="HEAD~1"
+        fi
+        if [[ "$base_ref" == -* || "$base_ref" == *..* || ! "$base_ref" =~ ^[0-9A-Za-z._/-]+$ ]]; then
+          echo "::error::Invalid base-ref"
+          exit 1
+        fi
+        diff_range="${base_ref}..HEAD"
+
+        work_dir="$(mktemp -d)"
+        trap 'rm -rf "$work_dir"' EXIT
+
+        "$FCG_BIN" index .
+        failed=0
+
+        set +e
+        "$FCG_BIN" review --markdown --fail-on-risk "$FCG_FAIL_ON_RISK" -- "$diff_range" > "${work_dir}/review.md" 2> "${work_dir}/review.err"
+        review_rc=$?
+        if [[ $review_rc -ne 0 ]]; then failed=1; fi
+
+        "$FCG_BIN" audit . --limit 512 --fail-on "$FCG_FAIL_ON_AUDIT" --max-tokens 1200 > "${work_dir}/audit.txt" 2> "${work_dir}/audit.err"
+        audit_rc=$?
+        if [[ $audit_rc -ne 0 ]]; then failed=1; fi
+
+        boundaries_rc=0
+        if [[ "$FCG_CHECK_BOUNDARIES" == "true" ]]; then
+          "$FCG_BIN" boundaries --fail-on-violation > "${work_dir}/boundaries.txt" 2> "${work_dir}/boundaries.err"
+          boundaries_rc=$?
+          if [[ $boundaries_rc -ne 0 ]]; then failed=1; fi
+        fi
+
+        cycles_rc=0
+        if [[ "$FCG_CHECK_CYCLES" == "true" ]]; then
+          "$FCG_BIN" cycles --fail-on-cycle > "${work_dir}/cycles.txt" 2> "${work_dir}/cycles.err"
+          cycles_rc=$?
+          if [[ $cycles_rc -ne 0 ]]; then failed=1; fi
+        fi
+        set -e
+
+        sanitize_fence() {
+          python3 - <<'PY'
+        import re, sys
+        text = sys.stdin.read(16000)
+        text = text.replace("<!--", "<\\!--").replace("-->", "--\\>").replace("```", "'''")
+        text = re.sub(r"</\s*details\s*>", "&lt;/details&gt;", text, flags=re.IGNORECASE)
+        text = re.sub(r"<\s*script\b", "&lt;script", text, flags=re.IGNORECASE)
+        sys.stdout.write(text)
+        PY
+        }
+
+        body_file="${work_dir}/comment.md"
+        {
+          printf '<!-- fcg-pr-gate -->\n'
+          if [[ -s "${work_dir}/review.md" ]]; then
+            sanitize_fence < "${work_dir}/review.md"
+          elif [[ $review_rc -ne 0 ]]; then
+            printf '## FCG PR Risk Briefing — `ERROR` (exit %s)\n\n```text\n' "$review_rc"
+            sanitize_fence < "${work_dir}/review.err"
+            printf '\n```\n'
+          fi
+          printf '\n<details>\n<summary>Audit & Architecture Checks</summary>\n\n'
+          printf '### `fcg audit` (exit %s)\n```text\n' "$audit_rc"
+          sanitize_fence < "${work_dir}/audit.txt"
+          printf '\n```\n'
+          if [[ "$FCG_CHECK_BOUNDARIES" == "true" ]]; then
+            printf '\n### `fcg boundaries` (exit %s)\n```text\n' "$boundaries_rc"
+            sanitize_fence < "${work_dir}/boundaries.txt"
+            printf '\n```\n'
+          fi
+          if [[ "$FCG_CHECK_CYCLES" == "true" ]]; then
+            printf '\n### `fcg cycles` (exit %s)\n```text\n' "$cycles_rc"
+            sanitize_fence < "${work_dir}/cycles.txt"
+            printf '\n```\n'
+          fi
+          printf '\n</details>\n'
+        } > "$body_file"
+
+        if [[ "$FCG_POST_COMMENT" == "true" && -n "$PR_NUMBER" && -n "$GH_TOKEN" ]]; then
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ || ! "$GH_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid PR number or repository identifier"
+            exit 1
+          fi
+          existing_id="$(gh api "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
+            --paginate \
+            --jq '.[] | select(.body | contains("<!-- fcg-pr-gate -->")) | .id' \
+            | head -n 1 || true)"
+          if [[ -n "$existing_id" && "$existing_id" =~ ^[0-9]+$ ]]; then
+            gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing_id}" -F "body=@${body_file}" >/dev/null
+          else
+            gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" -F "body=@${body_file}" >/dev/null
+          fi
+        fi
+
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          cat "$body_file" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [[ $failed -ne 0 ]]; then
+          echo "::error::FCG PR gate failed (review=$review_rc audit=$audit_rc boundaries=$boundaries_rc cycles=$cycles_rc)"
+          exit 1
+        fi

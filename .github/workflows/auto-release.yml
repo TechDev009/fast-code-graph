@@ -1,0 +1,96 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+
+permissions: {}
+
+concurrency:
+  group: auto-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Detect version bump
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_release: ${{ steps.ver.outputs.should_release }}
+      release_tag: ${{ steps.ver.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check if Cargo.toml version increased
+        id: ver
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, subprocess, sys, tomllib
+
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          version = data.get("workspace", {}).get("package", {}).get("version", "")
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", version):
+              print(f"::error::Invalid workspace version in Cargo.toml: {version!r}", file=sys.stderr)
+              sys.exit(1)
+
+          repo = os.environ["GH_REPO"]
+          if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo):
+              print(f"::error::Invalid repository identifier: {repo!r}", file=sys.stderr)
+              sys.exit(1)
+
+          def parse_core(tag: str):
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?", tag)
+              if not m:
+                  return None
+              nums = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+              is_stable = 1 if m.group(4) is None else 0
+              pre = m.group(4) or ""
+              return (nums, is_stable, pre)
+
+          tag = f"v{version}"
+          cand = parse_core(tag)
+          raw_tags = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/tags", "--paginate", "--jq", ".[].name"],
+              text=True,
+          )
+          existing = set()
+          highest = None
+          for line in raw_tags.splitlines():
+              name = line.strip()
+              if not name:
+                  continue
+              existing.add(name)
+              parsed = parse_core(name)
+              if parsed is not None and (highest is None or parsed > highest):
+                  highest = parsed
+
+          should_release = (tag not in existing) and (highest is None or cand > highest)
+          print(f"version={version} tag={tag} highest={highest} exists={tag in existing} should_release={should_release}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"should_release={'true' if should_release else 'false'}\n")
+              out.write(f"release_tag={tag if should_release else ''}\n")
+          PY
+
+  release:
+    name: Build & Publish Release
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: $/.github/workflows/release.yml
+    with:
+      release_tag: ${{ needs.check-version.outputs.release_tag }}
