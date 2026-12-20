@@ -547,9 +547,14 @@ pub(crate) fn handle_tool_call(
                 }
             }
         }
-        "fcg_edit_symbol" => {
-            lsp_tools::handle_edit_symbol(engine, allow_edits, seen_slices, args, as_json)?
-        }
+        "fcg_edit_symbol" => lsp_tools::handle_edit_symbol(
+            engine,
+            allow_edits,
+            seen_slices,
+            lsp_broker,
+            args,
+            as_json,
+        )?,
         "fcg_lsp_rename" => lsp_tools::handle_lsp_rename(
             engine,
             allow_edits,

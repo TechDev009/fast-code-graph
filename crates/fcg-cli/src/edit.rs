@@ -1,7 +1,6 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use clap::Subcommand;
 use fcg_core::edit::{
@@ -9,10 +8,12 @@ use fcg_core::edit::{
     MAX_BATCH_JSON_BYTES,
 };
 use fcg_core::{Engine, FcgError};
-use fcg_lsp::{LspBroker, LspBrokerConfig, LspDiagnostic};
+use fcg_lsp::{SpeculativeCheckReport, VirtualEdit};
 
-const CHECK_CONTEXT_LINES: u32 = 3;
-const CHECK_DIAG_LIMIT: usize = 50;
+use crate::edit_lsp::{
+    collect_diff_filtered_diagnostics, format_check_diagnostics, parse_hunk_new_ranges,
+    print_with_optional_diagnostics, run_cli_speculative_gate, CheckReport,
+};
 
 #[derive(Debug, Subcommand)]
 pub enum EditAction {
@@ -38,6 +39,9 @@ pub enum EditAction {
         /// After applying, run diff-filtered LSP diagnostics on the edited span(s).
         #[arg(long)]
         check: bool,
+        /// Run in-memory speculative LSP typechecking before writing; blocks --apply on new errors.
+        #[arg(long)]
+        verify_lsp: bool,
         #[arg(long, alias = "repo", default_value = ".")]
         path: PathBuf,
         #[arg(long)]
@@ -58,6 +62,8 @@ pub enum EditAction {
         apply: bool,
         #[arg(long)]
         check: bool,
+        #[arg(long)]
+        verify_lsp: bool,
         #[arg(long, alias = "repo", default_value = ".")]
         path: PathBuf,
         #[arg(long)]
@@ -78,6 +84,8 @@ pub enum EditAction {
         apply: bool,
         #[arg(long)]
         check: bool,
+        #[arg(long)]
+        verify_lsp: bool,
         #[arg(long, alias = "repo", default_value = ".")]
         path: PathBuf,
         #[arg(long)]
@@ -91,10 +99,15 @@ pub enum EditAction {
         /// Override safe-delete check when incoming graph references exist.
         #[arg(long)]
         force: bool,
+        /// Apply even when --verify-lsp reports new errors (independent of --force).
+        #[arg(long)]
+        force_verify: bool,
         #[arg(long)]
         apply: bool,
         #[arg(long)]
         check: bool,
+        #[arg(long)]
+        verify_lsp: bool,
         #[arg(long, alias = "repo", default_value = ".")]
         path: PathBuf,
         #[arg(long)]
@@ -110,6 +123,12 @@ pub enum EditAction {
         /// After applying, run diff-filtered LSP diagnostics on the edited span(s).
         #[arg(long)]
         check: bool,
+        /// Run in-memory speculative LSP typechecking before writing; blocks --apply on new errors.
+        #[arg(long)]
+        verify_lsp: bool,
+        /// Apply even when --verify-lsp reports new errors.
+        #[arg(long)]
+        force_verify: bool,
         #[arg(long, alias = "repo", default_value = ".")]
         path: PathBuf,
         #[arg(long)]
@@ -127,6 +146,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
             expected_hash,
             apply,
             check,
+            verify_lsp,
             path,
             json,
         } => {
@@ -139,8 +159,10 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
                 Some(content),
                 expected_hash,
                 false,
+                false,
                 apply,
                 check,
+                verify_lsp,
                 json,
             )
         }
@@ -152,6 +174,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
             expected_hash,
             apply,
             check,
+            verify_lsp,
             path,
             json,
         } => {
@@ -164,8 +187,10 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
                 Some(content),
                 expected_hash,
                 false,
+                false,
                 apply,
                 check,
+                verify_lsp,
                 json,
             )
         }
@@ -177,6 +202,7 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
             expected_hash,
             apply,
             check,
+            verify_lsp,
             path,
             json,
         } => {
@@ -189,8 +215,10 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
                 Some(content),
                 expected_hash,
                 false,
+                false,
                 apply,
                 check,
+                verify_lsp,
                 json,
             )
         }
@@ -198,8 +226,10 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
             target,
             expected_hash,
             force,
+            force_verify,
             apply,
             check,
+            verify_lsp,
             path,
             json,
         } => exec_edit(
@@ -210,17 +240,30 @@ pub fn run_edit(action: EditAction, no_sync: bool) -> Result<(), FcgError> {
             None,
             expected_hash,
             force,
+            force_verify,
             apply,
             check,
+            verify_lsp,
             json,
         ),
         EditAction::Batch {
             file,
             apply,
             check,
+            verify_lsp,
+            force_verify,
             path,
             json,
-        } => exec_batch(&path, no_sync, &file, apply, check, json),
+        } => exec_batch(
+            &path,
+            no_sync,
+            &file,
+            apply,
+            check,
+            verify_lsp,
+            force_verify,
+            json,
+        ),
     }
 }
 
@@ -283,11 +326,36 @@ fn exec_edit(
     body: Option<String>,
     expected_hash: Option<String>,
     force: bool,
+    force_verify: bool,
     apply: bool,
     check: bool,
+    verify_lsp: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
     let engine = Engine::open(repo)?.with_no_sync(no_sync);
+    let verify_report = if verify_lsp {
+        let preview = engine.preview_edit_buffer(SymbolEditRequest {
+            target,
+            op,
+            body: body.as_deref(),
+            expected_hash: expected_hash.as_deref(),
+            force,
+            apply: false,
+        })?;
+        let edits = [VirtualEdit {
+            path: PathBuf::from(preview.rel_path),
+            proposed_text: preview.proposed_text,
+        }];
+        Some(run_cli_speculative_gate(
+            &engine.paths().repo_root,
+            &edits,
+            &preview.caller_files,
+            apply,
+            force_verify,
+        )?)
+    } else {
+        None
+    };
     let res = engine.edit_symbol(SymbolEditRequest {
         target,
         op,
@@ -312,17 +380,22 @@ fn exec_edit(
         apply,
         check,
         diagnostics.as_ref(),
+        verify_report.as_ref(),
         as_json,
     );
     Ok(())
 }
 
+// 1:1 mapping from CLI batch flags.
+#[allow(clippy::too_many_arguments)]
 fn exec_batch(
     repo: &Path,
     no_sync: bool,
     file: &str,
     apply: bool,
     check: bool,
+    verify_lsp: bool,
+    force_verify: bool,
     as_json: bool,
 ) -> Result<(), FcgError> {
     let raw = if file == "-" {
@@ -338,6 +411,29 @@ fn exec_batch(
         .map_err(|e| FcgError::InvalidInput(format!("invalid batch JSON: {e}")))?;
     req.apply = apply;
     let engine = Engine::open(repo)?.with_no_sync(no_sync);
+    let verify_report = if verify_lsp {
+        let preview = engine.preview_batch_buffers(BatchEditRequest {
+            ops: req.ops.clone(),
+            apply: false,
+        })?;
+        let edits: Vec<VirtualEdit> = preview
+            .files
+            .into_iter()
+            .map(|(rel_path, proposed_text)| VirtualEdit {
+                path: PathBuf::from(rel_path),
+                proposed_text,
+            })
+            .collect();
+        Some(run_cli_speculative_gate(
+            &engine.paths().repo_root,
+            &edits,
+            &preview.caller_files,
+            apply,
+            force_verify,
+        )?)
+    } else {
+        None
+    };
     let res = engine.edit_batch(req)?;
     let diagnostics = if check && apply {
         let targets: Vec<(String, Vec<(u32, u32)>)> = res
@@ -360,6 +456,7 @@ fn exec_batch(
         apply,
         check,
         diagnostics.as_ref(),
+        verify_report.as_ref(),
         as_json,
     );
     Ok(())
@@ -370,15 +467,21 @@ fn exec_batch(
 fn emit_edit_output(
     engine: &Engine,
     op: &str,
-    json_val: Option<serde_json::Value>,
+    mut json_val: Option<serde_json::Value>,
     rendered: String,
     baseline: usize,
     apply: bool,
     check: bool,
     diagnostics: Option<&CheckReport>,
+    verify_report: Option<&SpeculativeCheckReport>,
     as_json: bool,
 ) {
     if as_json {
+        if let (Some(rep), Some(serde_json::Value::Object(map))) = (verify_report, &mut json_val) {
+            if let Ok(v) = serde_json::to_value(rep) {
+                map.insert("verify_lsp".to_owned(), v);
+            }
+        }
         let emitted = json_val
             .as_ref()
             .and_then(|v| serde_json::to_string_pretty(v).ok())
@@ -390,142 +493,21 @@ fn emit_edit_output(
     } else {
         engine.record_stat(op, fcg_core::budget::estimate_tokens(&rendered), baseline);
         print!("{rendered}");
+        if let Some(rep) = verify_report {
+            let status = if rep.passed { "PASSED" } else { "FAILED" };
+            println!(
+                "lsp verify: {status} (new_errors={}, baseline_errors={}, files_checked={})",
+                rep.new_errors.len(),
+                rep.baseline_errors,
+                rep.files_checked.len()
+            );
+        }
         if let Some(diags) = diagnostics {
             print!("{}", format_check_diagnostics(diags));
         } else if check && !apply {
             println!("lsp check: skipped (pass --apply to run diagnostics on disk)");
         }
     }
-}
-
-struct CheckReport {
-    diagnostics: Vec<LspDiagnostic>,
-    skipped: Vec<String>,
-}
-
-fn collect_diff_filtered_diagnostics(
-    repo: &Path,
-    targets: &[(String, Vec<(u32, u32)>)],
-) -> CheckReport {
-    let config = LspBrokerConfig {
-        init_timeout: Duration::from_secs(10),
-        heavy_timeout: Duration::from_secs(8),
-        ..LspBrokerConfig::default()
-    };
-    let broker = LspBroker::with_user_config(config);
-    let mut diagnostics = Vec::new();
-    let mut skipped = Vec::new();
-    for (rel_path, ranges) in targets {
-        if ranges.is_empty() {
-            continue;
-        }
-        match broker.diagnostics(repo, Path::new(rel_path), None, CHECK_DIAG_LIMIT) {
-            Ok(all) => {
-                for d in all {
-                    if diag_overlaps_any_range(&d, ranges, CHECK_CONTEXT_LINES) {
-                        diagnostics.push(d);
-                    }
-                }
-            }
-            Err(err) => {
-                skipped.push(format!("{rel_path}: {err}"));
-            }
-        }
-    }
-    CheckReport {
-        diagnostics,
-        skipped,
-    }
-}
-
-/// Parses hunk new-line ranges from `fcg edit` / `fcg edit --batch` per-op unified hunks
-/// (where each hunk header uses pre-edit coordinates, so cumulative line deltas are applied).
-fn parse_hunk_new_ranges(diff: &str) -> Vec<(u32, u32)> {
-    let mut ranges = Vec::new();
-    let mut cumulative_delta: i64 = 0;
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("@@ ") {
-            let mut old_count: i64 = 1;
-            let mut new_start: Option<i64> = None;
-            let mut new_count: i64 = 1;
-            for tok in rest.split(' ') {
-                if let Some(minus_part) = tok.strip_prefix('-') {
-                    if let Some(c) = minus_part.split(',').nth(1) {
-                        old_count = c.parse::<i64>().unwrap_or(1);
-                    }
-                } else if let Some(plus_part) = tok.strip_prefix('+') {
-                    let mut parts = plus_part.split(',');
-                    new_start = parts.next().and_then(|s| s.parse::<i64>().ok());
-                    new_count = parts
-                        .next()
-                        .and_then(|s| s.parse::<i64>().ok())
-                        .unwrap_or(1);
-                }
-            }
-            if let Some(raw_start) = new_start {
-                let shifted_start = (raw_start + cumulative_delta).max(1) as u32;
-                let span = new_count.max(1) as u32;
-                let end = shifted_start.saturating_add(span.saturating_sub(1));
-                ranges.push((shifted_start, end));
-                cumulative_delta += new_count - old_count;
-            }
-        }
-    }
-    ranges
-}
-
-fn diag_overlaps_any_range(diag: &LspDiagnostic, ranges: &[(u32, u32)], context: u32) -> bool {
-    let d_start = diag.line;
-    let d_end = diag.end_line.max(diag.line);
-    ranges.iter().any(|&(r_start, r_end)| {
-        let lo = r_start.saturating_sub(context);
-        let hi = r_end.saturating_add(context);
-        d_start <= hi && d_end >= lo
-    })
-}
-
-fn print_with_optional_diagnostics(mut obj: serde_json::Value, report: Option<&CheckReport>) {
-    if let (Some(rep), Some(map)) = (report, obj.as_object_mut()) {
-        if let Ok(diags) = serde_json::to_value(&rep.diagnostics) {
-            map.insert("diagnostics".to_owned(), diags);
-        }
-        if !rep.skipped.is_empty() {
-            map.insert(
-                "diagnostics_skipped".to_owned(),
-                serde_json::json!(rep.skipped),
-            );
-        }
-    }
-    println!("{}", serde_json::to_string_pretty(&obj).unwrap_or_default());
-}
-
-fn format_check_diagnostics(report: &CheckReport) -> String {
-    let mut out = String::new();
-    if report.diagnostics.is_empty() && report.skipped.is_empty() {
-        out.push_str("lsp check: clean (0 diagnostics in edited range)\n");
-        return out;
-    }
-    if !report.diagnostics.is_empty() {
-        out.push_str(&format!(
-            "lsp check ({} diagnostic(s) in edited range):\n",
-            report.diagnostics.len()
-        ));
-        for d in &report.diagnostics {
-            let code = d
-                .code
-                .as_deref()
-                .map(|c| format!(" [{c}]"))
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "  {}:{}:{} {}{code}: {}\n",
-                d.path, d.line, d.col, d.severity, d.message
-            ));
-        }
-    }
-    for s in &report.skipped {
-        out.push_str(&format!("lsp check skipped ({s})\n"));
-    }
-    out
 }
 
 fn format_edit_result(res: &SymbolEditResult) -> String {
@@ -562,41 +544,4 @@ fn format_batch_result(res: &BatchEditResult) -> String {
         out.push_str(&f.diff);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hunk_parser_and_diagnostic_filter_keep_only_edited_range() {
-        let diff = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,4 +12,6 @@\n line\n";
-        let ranges = parse_hunk_new_ranges(diff);
-        assert_eq!(ranges, vec![(12, 17)]);
-
-        let near = LspDiagnostic {
-            path: "src/lib.rs".into(),
-            line: 19,
-            col: 1,
-            end_line: 19,
-            end_col: 5,
-            severity: "error".into(),
-            code: Some("E0308".into()),
-            source: Some("rustc".into()),
-            message: "mismatched types".into(),
-        };
-        let far = LspDiagnostic {
-            line: 500,
-            end_line: 500,
-            ..near.clone()
-        };
-        assert!(diag_overlaps_any_range(&near, &ranges, CHECK_CONTEXT_LINES));
-        assert!(!diag_overlaps_any_range(&far, &ranges, CHECK_CONTEXT_LINES));
-
-        // Multi-op same-file diff shifts later hunk start by earlier delta (+7 lines).
-        let multi = "@@ -8,7 +8,14 @@
-@@ -78,7 +78,7 @@
-";
-        assert_eq!(parse_hunk_new_ranges(multi), vec![(8, 21), (85, 91)]);
-    }
 }

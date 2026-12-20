@@ -38,6 +38,14 @@ pub struct SpeculativeCheckReport {
     pub files_checked: Vec<String>,
 }
 
+impl SpeculativeCheckReport {
+    /// Whether this report must stop an apply. Only `force_verify` overrides it; the unrelated
+    /// safe-delete `force` flag must never reach here.
+    pub fn blocks_apply(&self, apply: bool, force_verify: bool) -> bool {
+        apply && !force_verify && !self.passed
+    }
+}
+
 /// RAII guard that reverts every speculatively modified LSP buffer back to its on-disk
 /// snapshot when dropped, even if an error or panic interrupts verification.
 struct RevertGuard<'a> {
@@ -251,6 +259,24 @@ mod tests {
         let added = compute_new_diagnostics(&baseline, &proposed);
         assert_eq!(added.len(), 1);
         assert_eq!(added[0].code.as_deref(), Some("E0308"));
+    }
+
+    #[test]
+    fn only_force_verify_overrides_a_failed_gate() {
+        let report = |passed| SpeculativeCheckReport {
+            passed,
+            baseline_errors: 0,
+            proposed_errors: usize::from(!passed),
+            new_errors: Vec::new(),
+            files_checked: Vec::new(),
+        };
+        assert!(report(false).blocks_apply(true, false));
+        assert!(!report(false).blocks_apply(true, true));
+        assert!(
+            !report(false).blocks_apply(false, false),
+            "previews never block"
+        );
+        assert!(!report(true).blocks_apply(true, false));
     }
 
     #[test]

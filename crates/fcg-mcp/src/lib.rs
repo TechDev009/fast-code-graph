@@ -11,4 +11,6 @@ pub use server::{serve_stdio, serve_stdio_with_config, serve_stdio_with_options,
 pub use watcher::watch_repo;
 
 #[cfg(test)]
+mod edit_test;
+#[cfg(test)]
 mod tests;
