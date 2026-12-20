@@ -83,7 +83,12 @@ fn parse_max_tokens(args: &Value) -> usize {
 }
 
 fn is_safe_prefix(p: &str) -> bool {
-    if p.starts_with('/') || p.starts_with('\\') || p.contains('\0') {
+    if p.starts_with('/')
+        || p.contains('\\')
+        || p.contains('\0')
+        || p.contains('\r')
+        || p.contains('\n')
+    {
         return false;
     }
     !std::path::Path::new(p).components().any(|c| {
@@ -105,7 +110,10 @@ fn parse_path_prefix(args: &Value) -> Result<Option<String>, (i64, String)> {
                 return Ok(None);
             }
             if !is_safe_prefix(trimmed) {
-                return Err((-32602, format!("Invalid pathPrefix: {trimmed}")));
+                return Err((
+                    -32602,
+                    "Invalid pathPrefix: must be a safe repo-relative path".to_owned(),
+                ));
             }
             Ok(Some(trimmed.to_owned()))
         }

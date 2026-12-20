@@ -26,7 +26,19 @@ const SQL_EXEC_CALLS: &[&str] = &[".query(", ".execute(", ".queryRaw(", ".execut
 /// dummy credentials are expected.
 pub(super) fn is_fixture_or_example_path(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
-    let has_seg = |seg: &str| lower.starts_with(seg) || lower.contains(&format!("/{seg}"));
+    let has_seg = |seg: &str| {
+        if lower.starts_with(seg) {
+            return true;
+        }
+        let mut rest = lower.as_str();
+        while let Some(slash) = rest.find('/') {
+            rest = &rest[slash + 1..];
+            if rest.starts_with(seg) {
+                return true;
+            }
+        }
+        false
+    };
     lower.ends_with(".env.example")
         || has_seg("fixtures/")
         || has_seg("fixture/")
@@ -142,82 +154,122 @@ fn contains_private_key_header(line: &str) -> bool {
     false
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < start + needle.len() {
+        return None;
+    }
+    haystack[start..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|rel| start + rel)
+}
+
 fn contains_aws_access_key(line: &str) -> bool {
-    let prefix = ["AK", "IA"].concat();
+    // Byte-level scan avoids both per-line heap allocation and UTF-8 char-boundary panics.
     let bytes = line.as_bytes();
     let mut start = 0usize;
-    while let Some(rel) = line[start..].find(&prefix) {
-        let pos = start + rel;
+    while let Some(pos) = find_bytes(bytes, b"AK", start) {
         let end = pos + 20;
-        if end <= bytes.len() {
+        if end <= bytes.len() && &bytes[pos + 2..pos + 4] == b"IA" {
             let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
             let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-            let candidate = &line[pos..end];
+            let candidate_bytes = &bytes[pos..end];
             if left_ok
                 && right_ok
-                && candidate[4..]
-                    .bytes()
+                && candidate_bytes[4..]
+                    .iter()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                && !is_placeholder(candidate)
             {
-                return true;
+                if let Ok(candidate) = std::str::from_utf8(candidate_bytes) {
+                    if !is_placeholder(candidate) {
+                        return true;
+                    }
+                }
             }
         }
-        start = pos + 4;
+        start = pos + 2;
     }
     false
 }
 
 fn contains_jwt_literal(line: &str) -> bool {
-    let prefix = ["ey", "J"].concat();
     let bytes = line.as_bytes();
     let mut start = 0usize;
-    while let Some(rel) = line[start..].find(&prefix) {
-        let pos = start + rel;
-        let left_ok =
-            pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
-        if left_ok {
-            let tail = &line[pos..];
-            let token_len = tail
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-                .count();
-            let token = &tail[..token_len];
-            let mut parts = token.split('.');
-            if let (Some(h), Some(p), Some(s), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            {
-                if h.len() >= 10 && p.len() >= 10 && s.len() >= 10 && !is_placeholder(token) {
-                    return true;
+    while let Some(pos) = find_bytes(bytes, b"ey", start) {
+        if pos + 3 <= bytes.len() && bytes[pos + 2] == b'J' {
+            let left_ok =
+                pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_');
+            if left_ok {
+                let tail = &bytes[pos..];
+                let token_len = tail
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    .count();
+                if let Ok(token) = std::str::from_utf8(&tail[..token_len]) {
+                    let mut parts = token.split('.');
+                    if let (Some(h), Some(p), Some(s), None) =
+                        (parts.next(), parts.next(), parts.next(), parts.next())
+                    {
+                        if h.len() >= 10 && p.len() >= 10 && s.len() >= 10 && !is_placeholder(token)
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
         }
-        start = pos + prefix.len();
+        start = pos + 2;
     }
     false
 }
 
+fn is_inside_open_quote(bytes: &[u8], end: usize) -> bool {
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < end {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'/' && i + 1 < end && bytes[i + 1] == b'/' {
+            return false;
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        }
+        i += 1;
+    }
+    quote.is_some()
+}
+
 fn contains_bearer_secret(line: &str) -> bool {
-    let needle = ["Bea", "rer "].concat();
+    let bytes = line.as_bytes();
     let mut start = 0usize;
-    while let Some(rel) = line[start..].find(&needle) {
-        let pos = start + rel;
-        // Require the literal to be inside quotes so headers built dynamically or comments skip.
-        let before = &line[..pos];
-        let in_quotes = before.contains('"') || before.contains('\'');
-        if in_quotes {
-            let rest = &line[pos + needle.len()..];
+    while let Some(pos) = find_bytes(bytes, b"Bea", start) {
+        if pos + 7 <= bytes.len()
+            && &bytes[pos + 3..pos + 7] == b"rer "
+            && is_inside_open_quote(bytes, pos)
+        {
+            let rest = &bytes[pos + 7..];
             let token_len = rest
-                .bytes()
+                .iter()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
                 .count();
-            let token = &rest[..token_len];
-            let has_digit = token.bytes().any(|b| b.is_ascii_digit());
-            if token.len() >= 20 && has_digit && !is_placeholder(token) {
-                return true;
+            let token_bytes = &rest[..token_len];
+            let has_digit = token_bytes.iter().any(|b| b.is_ascii_digit());
+            if token_len >= 20 && has_digit {
+                if let Ok(token) = std::str::from_utf8(token_bytes) {
+                    if !is_placeholder(token) {
+                        return true;
+                    }
+                }
             }
         }
-        start = pos + needle.len();
+        start = pos + 3;
     }
     false
 }

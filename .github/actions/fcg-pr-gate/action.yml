@@ -67,12 +67,12 @@ runs:
         tmp_dir="$(mktemp -d)"
         trap 'rm -rf "$tmp_dir"' EXIT
 
-        curl -fsSL --proto '=https' --tlsv1.2 -o "${tmp_dir}/${archive}" "${base_url}/${archive}"
-        curl -fsSL --proto '=https' --tlsv1.2 -o "${tmp_dir}/SHA256SUMS.txt" "${base_url}/SHA256SUMS.txt"
+        curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 --retry 2 -o "${tmp_dir}/${archive}" "${base_url}/${archive}"
+        curl -fsSL --proto '=https' --tlsv1.2 --max-time 60 --retry 2 -o "${tmp_dir}/SHA256SUMS.txt" "${base_url}/SHA256SUMS.txt"
 
-        expected="$(grep -E "  ${archive}$" "${tmp_dir}/SHA256SUMS.txt" | awk '{print $1}')"
-        if [[ -z "$expected" ]]; then
-          echo "::error::Checksum entry for ${archive} not found in SHA256SUMS.txt"
+        expected="$(awk -v f="$archive" '$2 == f || $2 == "*" f { print $1; exit }' "${tmp_dir}/SHA256SUMS.txt")"
+        if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Valid SHA-256 checksum entry for ${archive} not found in SHA256SUMS.txt"
           exit 1
         fi
 
@@ -133,8 +133,8 @@ runs:
         if [[ -z "$base_ref" ]]; then
           base_ref="HEAD~1"
         fi
-        if [[ ! "$base_ref" =~ ^[0-9A-Za-z._/-]+$ ]]; then
-          echo "::error::Invalid base-ref characters"
+        if [[ "$base_ref" == -* || "$base_ref" == *..* || ! "$base_ref" =~ ^[0-9A-Za-z._/-]+$ ]]; then
+          echo "::error::Invalid base-ref"
           exit 1
         fi
         diff_range="${base_ref}..HEAD"
@@ -146,11 +146,11 @@ runs:
         failed=0
 
         set +e
-        "$FCG_BIN" review "$diff_range" --markdown --fail-on-risk "$FCG_FAIL_ON_RISK" > "${work_dir}/review.md" 2> "${work_dir}/review.err"
+        "$FCG_BIN" review --markdown --fail-on-risk "$FCG_FAIL_ON_RISK" -- "$diff_range" > "${work_dir}/review.md" 2> "${work_dir}/review.err"
         review_rc=$?
         if [[ $review_rc -ne 0 ]]; then failed=1; fi
 
-        "$FCG_BIN" audit . --fail-on "$FCG_FAIL_ON_AUDIT" --max-tokens 1200 > "${work_dir}/audit.txt" 2> "${work_dir}/audit.err"
+        "$FCG_BIN" audit . --limit 512 --fail-on "$FCG_FAIL_ON_AUDIT" --max-tokens 1200 > "${work_dir}/audit.txt" 2> "${work_dir}/audit.err"
         audit_rc=$?
         if [[ $audit_rc -ne 0 ]]; then failed=1; fi
 
@@ -171,9 +171,11 @@ runs:
 
         sanitize_fence() {
           python3 - <<'PY'
-        import sys
+        import re, sys
         text = sys.stdin.read(16000)
         text = text.replace("<!--", "<\\!--").replace("-->", "--\\>").replace("```", "'''")
+        text = re.sub(r"</\s*details\s*>", "&lt;/details&gt;", text, flags=re.IGNORECASE)
+        text = re.sub(r"<\s*script\b", "&lt;script", text, flags=re.IGNORECASE)
         sys.stdout.write(text)
         PY
         }
@@ -181,7 +183,13 @@ runs:
         body_file="${work_dir}/comment.md"
         {
           printf '<!-- fcg-pr-gate -->\n'
-          sanitize_fence < "${work_dir}/review.md"
+          if [[ -s "${work_dir}/review.md" ]]; then
+            sanitize_fence < "${work_dir}/review.md"
+          elif [[ $review_rc -ne 0 ]]; then
+            printf '## FCG PR Risk Briefing — `ERROR` (exit %s)\n\n```text\n' "$review_rc"
+            sanitize_fence < "${work_dir}/review.err"
+            printf '\n```\n'
+          fi
           printf '\n<details>\n<summary>Audit & Architecture Checks</summary>\n\n'
           printf '### `fcg audit` (exit %s)\n```text\n' "$audit_rc"
           sanitize_fence < "${work_dir}/audit.txt"
@@ -200,15 +208,15 @@ runs:
         } > "$body_file"
 
         if [[ "$FCG_POST_COMMENT" == "true" && -n "$PR_NUMBER" && -n "$GH_TOKEN" ]]; then
-          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "::error::Invalid PR number"
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ || ! "$GH_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid PR number or repository identifier"
             exit 1
           fi
           existing_id="$(gh api "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" \
             --paginate \
             --jq '.[] | select(.body | contains("<!-- fcg-pr-gate -->")) | .id' \
             | head -n 1 || true)"
-          if [[ -n "$existing_id" ]]; then
+          if [[ -n "$existing_id" && "$existing_id" =~ ^[0-9]+$ ]]; then
             gh api --method PATCH "repos/${GH_REPO}/issues/comments/${existing_id}" -F "body=@${body_file}" >/dev/null
           else
             gh api --method POST "repos/${GH_REPO}/issues/${PR_NUMBER}/comments" -F "body=@${body_file}" >/dev/null

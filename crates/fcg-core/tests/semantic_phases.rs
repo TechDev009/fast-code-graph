@@ -507,4 +507,29 @@ fn phase4_security_rules_detect_real_issues_and_skip_safe_patterns() {
         "fixture triggered false positive: {:?}",
         report.findings
     );
+
+    // UTF-8 boundary + closed-quote comment regressions (must not panic or false-positive).
+    // 4 + 15 = 19 ASCII bytes followed by 2-byte `é`: byte offset pos+20 lands mid-codepoint.
+    let utf8_aws = format!(
+        "const x = \"{}é\";\n",
+        ["AK", "IA", "1234567890ABCDE"].concat()
+    );
+    let utf8_res = fcg_core::analyze::analyze_file_bytes(
+        "src/utf8.ts",
+        fcg_core::ir::Lang::TypeScript,
+        utf8_aws.as_bytes(),
+    );
+    assert!(utf8_res.findings.is_empty(), "{:?}", utf8_res.findings);
+
+    let comment_bearer = format!("const ok = \"yes\"; // {}\n", bearer_val);
+    let comment_res = fcg_core::analyze::analyze_file_bytes(
+        "src/comment.ts",
+        fcg_core::ir::Lang::TypeScript,
+        comment_bearer.as_bytes(),
+    );
+    assert!(
+        comment_res.findings.is_empty(),
+        "inline comment bearer must not trigger: {:?}",
+        comment_res.findings
+    );
 }
