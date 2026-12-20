@@ -83,29 +83,26 @@ pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Resul
 
     loop {
         line_buf.clear();
-        match read_bounded_line(&mut reader, &mut line_buf, MAX_RPC_LINE_BYTES)? {
+        let reply = match read_bounded_line(&mut reader, &mut line_buf, MAX_RPC_LINE_BYTES)? {
             LineRead::Eof => break,
-            LineRead::Oversized => continue,
-            LineRead::Line => {}
-        }
-        let Ok(line) = std::str::from_utf8(&line_buf) else {
-            continue;
+            LineRead::Oversized => Some(rpc_error_frame(
+                -32600,
+                &format!("Request exceeds {MAX_RPC_LINE_BYTES} byte limit"),
+            )),
+            LineRead::Line => match parse_frame(&line_buf) {
+                Ok(None) => None,
+                Ok(Some(req)) => handle_request_with_options(
+                    &engine,
+                    &freshness,
+                    opts,
+                    &mut seen_slices,
+                    &lsp_broker,
+                    &req,
+                ),
+                Err(err) => Some(err),
+            },
         };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        if let Some(resp) = handle_request_with_options(
-            &engine,
-            &freshness,
-            opts,
-            &mut seen_slices,
-            &lsp_broker,
-            &req,
-        ) {
+        if let Some(resp) = reply {
             if let Ok(serialized) = serde_json::to_string(&resp) {
                 writeln!(out, "{serialized}")?;
                 out.flush()?;
@@ -113,6 +110,24 @@ pub fn serve_stdio_with_config(repo_root: &Path, opts: McpServeOptions) -> Resul
         }
     }
     Ok(())
+}
+
+/// JSON-RPC error with a null id, for frames whose request id cannot be known.
+pub(crate) fn rpc_error_frame(code: i32, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": code, "message": message } })
+}
+
+/// `Ok(None)` for a blank line; `Err` carries the JSON-RPC error to send back so clients never wait on a dropped frame.
+pub(crate) fn parse_frame(bytes: &[u8]) -> Result<Option<Value>, Value> {
+    let line = std::str::from_utf8(bytes)
+        .map_err(|_| rpc_error_frame(-32700, "Parse error: request is not valid UTF-8"))?;
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str::<Value>(trimmed)
+        .map(Some)
+        .map_err(|e| rpc_error_frame(-32700, &format!("Parse error: {e}")))
 }
 
 enum LineRead {

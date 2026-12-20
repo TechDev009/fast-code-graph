@@ -47,8 +47,14 @@ pub(crate) fn run_git_bounded(repo_root: &Path, args: &[&str], max_bytes: u64) -
     let mut stdout = child.stdout.take()?;
     let mut buf = Vec::new();
     let _ = stdout.by_ref().take(max_bytes + 1).read_to_end(&mut buf);
+    let over_cap = buf.len() as u64 > max_bytes;
+    // Close our end and kill on overflow: an undrained pipe blocks git on write and `wait` never returns.
+    drop(stdout);
+    if over_cap {
+        let _ = child.kill();
+    }
     let status = child.wait().ok()?;
-    if !status.success() || buf.len() as u64 > max_bytes {
+    if over_cap || !status.success() {
         return None;
     }
     Some(buf)
@@ -108,6 +114,40 @@ pub(crate) fn git_changed_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_git_bounded_returns_instead_of_hanging_on_oversized_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .current_dir(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .expect("git")
+                .status
+                .success();
+            assert!(ok, "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("big.txt"), vec![b'a'; 3 * 1024 * 1024]).expect("write");
+        git(&["add", "big.txt"]);
+        git(&["commit", "-q", "-m", "x"]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_root = root.clone();
+        std::thread::spawn(move || {
+            let small = run_git_bounded(&worker_root, &["show", "HEAD:big.txt"], 1024);
+            let large = run_git_bounded(&worker_root, &["show", "HEAD:big.txt"], 8 * 1024 * 1024);
+            let _ = tx.send((small, large.map(|b| b.len())));
+        });
+        let (small, large) = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("run_git_bounded hung on oversized output");
+        assert!(small.is_none());
+        assert_eq!(large, Some(3 * 1024 * 1024));
+    }
 
     #[test]
     fn is_safe_git_ref_accepts_normal_refs_and_ranges() {

@@ -1,5 +1,5 @@
 use crate::freshness::FreshnessState;
-use crate::server::{handle_request, handle_request_with_options};
+use crate::server::{handle_request, handle_request_with_options, parse_frame};
 use crate::slice_cache::{format_slice_deduped, SliceSessionCache};
 use crate::watcher::{poll_leader_pending, publish_pending, try_acquire_watcher_lock};
 use crate::McpServeOptions;
@@ -734,4 +734,19 @@ fn tool_schema_gates_edit_tool_on_allow_edits_flag() {
         assert_eq!(schema.get("type").and_then(|t| t.as_str()), Some("object"));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn malformed_frames_get_a_json_rpc_parse_error_instead_of_silence() {
+    assert!(matches!(parse_frame(b"  \n"), Ok(None)));
+    let ok = parse_frame(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+        .expect("valid")
+        .expect("request");
+    assert_eq!(ok["method"], "ping");
+
+    for bad in [&b"{not json"[..], &[0xff, 0xfe][..]] {
+        let err = parse_frame(bad).expect_err("must be rejected");
+        assert_eq!(err["error"]["code"], -32700);
+        assert!(err["id"].is_null());
+    }
 }

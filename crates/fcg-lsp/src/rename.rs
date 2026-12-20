@@ -149,6 +149,7 @@ pub fn plan_and_optionally_apply_workspace_edit(
     file_plans.sort_by(|a, b| a.path.cmp(&b.path));
 
     if apply {
+        verify_unchanged(&file_plans)?;
         let mut written: Vec<usize> = Vec::with_capacity(file_plans.len());
         for (idx, plan) in file_plans.iter().enumerate() {
             if let Err(err) =
@@ -171,6 +172,20 @@ pub fn plan_and_optionally_apply_workspace_edit(
         total_edits,
         files: file_plans,
     })
+}
+
+/// Rejects the apply when any file changed after it was read for planning, so concurrent edits are not overwritten.
+fn verify_unchanged(plans: &[LspFileRenamePlan]) -> Result<(), LspError> {
+    for plan in plans {
+        let current = read_bounded_utf8(&plan.canonical_path, MAX_DOCUMENT_BYTES)?;
+        if current.as_bytes() != plan.orig_bytes.as_slice() {
+            return Err(LspError::InvalidInput(format!(
+                "`{}` changed since the rename was planned; re-run the rename",
+                plan.path
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn extract_workspace_edits(
@@ -427,4 +442,41 @@ fn write_atomic_preserving_mode(target: &Path, bytes: &[u8]) -> Result<(), LspEr
         return Err(LspError::Io(err));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::security::{canonicalize_root, path_to_file_uri};
+    use serde_json::json;
+
+    fn edit_for(root: &Path, file: &str) -> Value {
+        let uri = path_to_file_uri(&root.join(file)).expect("uri");
+        json!({ "changes": { uri: [{
+            "range": { "start": { "line": 0, "character": 3 }, "end": { "line": 0, "character": 6 } },
+            "newText": "bar"
+        }] } })
+    }
+
+    #[test]
+    fn apply_refuses_files_changed_after_planning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = canonicalize_root(dir.path()).expect("root");
+        std::fs::write(root.join("a.rs"), "fn foo() {}\n").expect("write");
+        let edit = edit_for(&root, "a.rs");
+
+        let plan =
+            plan_and_optionally_apply_workspace_edit(&root, "bar", &edit, false).expect("preview");
+        assert!(verify_unchanged(&plan.files).is_ok());
+
+        std::fs::write(root.join("a.rs"), "fn foo() {} // edited meanwhile\n").expect("edit");
+        assert!(verify_unchanged(&plan.files).is_err());
+
+        // A fresh plan against the new content applies normally.
+        let applied =
+            plan_and_optionally_apply_workspace_edit(&root, "bar", &edit, true).expect("apply");
+        assert!(applied.applied);
+        let text = std::fs::read_to_string(root.join("a.rs")).expect("read");
+        assert!(text.starts_with("fn bar()"), "{text}");
+    }
 }
