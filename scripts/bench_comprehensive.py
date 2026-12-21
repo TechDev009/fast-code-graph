@@ -4,7 +4,7 @@
 Runs:
   1. fcg engine metrics: cold index, warm sync, disk footprint, graph counts
   2. fcg MCP stdio metrics (warm median of N runs): init, schema overhead,
-     fcg_find, fcg_impact, fcg_slice, fcg_outline, fcg_explore
+     fcg_find, fcg_impact, fcg_slice (incl. outline:), fcg_explore
   3. fcg CLI architecture/analysis metrics: hotspots, communities, dead, cycles
   4. Optional competitor MCP comparisons (auto-detected if installed on PATH):
      - Serena (`serena start-mcp-server`)
@@ -233,7 +233,7 @@ def bench_fcg_mcp(
             ("find", "fcg_find", {"query": target_symbol}),
             ("impact", "fcg_impact", {"target": target_symbol}),
             ("slice", "fcg_slice", {"spans": [f"{target_file}#{target_symbol}"]}),
-            ("outline", "fcg_outline", {"paths": [target_file]}),
+            ("outline", "fcg_slice", {"spans": [f"outline:{target_file}"]}),
             ("explore", "fcg_explore", {"query": explore_query}),
         ]
         for label, tool_name, args in cases:

@@ -166,31 +166,16 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
             }
         },
         {
-            "name": "fcg_outline",
-            "description": "Return compact file skeletons (signatures and line ranges only, no bodies) for 1-10 files.",
-            "annotations": ann,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 10 },
-                    "depth": { "type": "integer", "enum": [1, 2], "default": 1 },
-                    "compact": { "type": "boolean", "default": true },
-                    "maxTokens": { "type": "integer", "default": mcp.default_outline_tokens },
-                    "json": { "type": "boolean", "default": false }
-                },
-                "required": ["paths"]
-            }
-        },
-        {
             "name": "fcg_impact",
-            "description": "Ranked blast radius (callers/callees/importers) for a symbol, file, git diff ref, or sibling worktree overlap (`overlap:all`, `overlap:<id>`, `worktree:<id>`). Pass bundle=true to include the target definition body in one call.",
+            "description": "Ranked blast radius (callers/callees/importers) for a symbol, file, git diff ref, overlap (`overlap:all`), execution path trace (`trace:<from>-><to>`), or pre-edit design plan (`plan:<target>` or mode=\"plan\"). Pass bundle=true to include the target body.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "Symbol name, repo-relative path, git:<ref>, or overlap:all / overlap:<worktree_id>." },
+                    "target": { "type": "string", "description": "Symbol/path, git:<ref>, overlap:all, trace:<from>-><to>, or plan:<target>." },
+                    "mode": { "type": "string", "enum": ["impact", "plan"], "default": "impact" },
                     "direction": { "type": "string", "enum": ["callers", "callees", "both"], "default": "callers" },
-                    "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 4 },
+                    "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 8 },
                     "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
                     "bundle": { "type": "boolean", "default": false, "description": "Include target symbol definition body alongside impact graph." },
                     "maxTokens": { "type": "integer", "default": mcp.default_impact_tokens },
@@ -201,7 +186,7 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
         },
         {
             "name": "fcg_slice",
-            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, bare SymbolName, conflicts:<path>, diff[:<ref>]:<path>, or diff:summary[:<ref>]) for 1-8 locations instead of full files.",
+            "description": "Read exact line spans (path:start-end, path:line, path#SymbolName, bare SymbolName, outline[:2]:<path>, conflicts:<path>, diff[:<ref>]:<path>, or diff:summary[:<ref>]) for 1-8 locations instead of full files.",
             "annotations": ann,
             "inputSchema": {
                 "type": "object",
@@ -212,17 +197,6 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
                     "json": { "type": "boolean", "default": false }
                 },
                 "required": ["spans"]
-            }
-        },
-        {
-            "name": "fcg_status",
-            "description": "Show worktree ID, shared CAS path, indexed file count, freshness state, and index size on disk.",
-            "annotations": ann,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "json": { "type": "boolean", "default": false }
-                }
             }
         }
     ]);

@@ -76,59 +76,12 @@ pub(crate) fn handle_tool_call(
     let args = params.get("arguments").unwrap_or(&Value::Null);
     let as_json = args.get("json").and_then(Value::as_bool).unwrap_or(false);
     let mcp_cfg = &engine.config().mcp;
-    if name != "fcg_status" {
-        maybe_fast_sync(engine, freshness);
-    }
+    maybe_fast_sync(engine, freshness);
     let fresh_snap = freshness.snapshot();
-    let banner = if !as_json && name != "fcg_status" {
-        freshness.banner()
-    } else {
-        None
-    };
+    let banner = if !as_json { freshness.banner() } else { None };
     let banner_tokens = banner.as_deref().map_or(0, estimate_tokens);
 
     let (body, enforced_text_budget): (String, Option<usize>) = match name {
-        "fcg_status" => {
-            let status = engine
-                .status()
-                .map_err(|e| (-32000, format!("status error: {e}")))?;
-            if as_json {
-                (
-                    serde_json::to_string_pretty(&json!({
-                        "status": status,
-                        "freshness": fresh_snap,
-                    }))
-                    .unwrap_or_default(),
-                    None,
-                )
-            } else {
-                let total_kb = (status.cas_db_bytes
-                    + status.manifest_db_bytes
-                    + status.graph_csr_bytes
-                    + status.trigram_idx_bytes
-                    + status.bm25_idx_bytes)
-                    / 1024;
-                (
-                    format!(
-                        "# fcg_status worktree={} git={}\nfiles={} cas_blobs={} total_kb={} (cas={}KB graph={}KB trigram={}KB bm25={}KB)\nfreshness={} pending={} generation={}\ncas={}",
-                        status.worktree_id,
-                        status.is_git_repo,
-                        status.indexed_files,
-                        status.cas_blobs,
-                        total_kb,
-                        status.cas_db_bytes / 1024,
-                        status.graph_csr_bytes / 1024,
-                        status.trigram_idx_bytes / 1024,
-                        status.bm25_idx_bytes / 1024,
-                        fresh_snap.state,
-                        fresh_snap.pending_count,
-                        fresh_snap.generation,
-                        status.cas_db_path
-                    ),
-                    None,
-                )
-            }
-        }
         "fcg_explore" => {
             let query = args
                 .get("query")
@@ -242,48 +195,26 @@ pub(crate) fn handle_tool_call(
                 }
             }
         }
-        "fcg_outline" => {
-            let paths: Vec<String> = args
-                .get("paths")
-                .and_then(Value::as_array)
-                .ok_or((-32602, "Missing required array: paths".to_owned()))?
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .take(10)
-                .collect();
-            let depth =
-                u8::try_from(args.get("depth").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
-            let compact = args.get("compact").and_then(Value::as_bool).unwrap_or(true);
-            let max_tokens = parse_max_tokens(args, mcp_cfg.default_outline_tokens);
-            let entries = engine
-                .outline(&paths, depth)
-                .map_err(|e| (-32000, format!("outline error: {e}")))?;
-            if as_json {
-                (
-                    format_list_json_budgeted(
-                        "entries",
-                        &entries,
-                        json!({ "total": entries.len() }),
-                        &fresh_snap,
-                        max_tokens,
-                    ),
-                    None,
-                )
-            } else {
-                let body_budget = max_tokens.saturating_sub(banner_tokens);
-                (
-                    engine.format_outline_with_options(&entries, body_budget, compact),
-                    Some(max_tokens),
-                )
-            }
-        }
         "fcg_impact" => {
             let target = args
                 .get("target")
                 .and_then(Value::as_str)
                 .ok_or((-32602, "Missing required field: target".to_owned()))?;
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_impact_tokens);
-            if target == "overlap"
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("impact");
+            let mode_ctx = crate::impact_modes::ImpactModeCtx {
+                engine,
+                fresh_snap: &fresh_snap,
+                as_json,
+                max_tokens,
+                banner_tokens,
+                default_include_tests: mcp_cfg.include_tests_by_default,
+            };
+            if let Some(out) =
+                crate::impact_modes::try_handle_trace_or_plan(&mode_ctx, target, mode, args)?
+            {
+                out
+            } else if target == "overlap"
                 || target.starts_with("overlap:")
                 || target.starts_with("worktree:")
             {
@@ -431,11 +362,51 @@ pub(crate) fn handle_tool_call(
             .unwrap_or(2)
             .min(10);
             let max_tokens = parse_max_tokens(args, mcp_cfg.default_slice_tokens);
+            let all_outlines = !spans.is_empty() && spans.iter().all(|s| s.starts_with("outline:"));
             let all_conflicts = !spans.is_empty()
                 && spans
                     .iter()
                     .all(|s| s == "conflicts" || s.starts_with("conflicts:"));
-            if all_conflicts {
+            if all_outlines {
+                let mut depth: u8 = 1;
+                let mut outline_paths: Vec<String> = Vec::new();
+                for s in &spans {
+                    if let Some(rest) = s.strip_prefix("outline:") {
+                        let path = if let Some(p) = rest.strip_prefix("2:") {
+                            depth = 2;
+                            p
+                        } else if let Some(p) = rest.strip_prefix("1:") {
+                            p
+                        } else {
+                            rest
+                        };
+                        if !path.is_empty() {
+                            outline_paths.push(path.to_owned());
+                        }
+                    }
+                }
+                let entries = engine
+                    .outline(&outline_paths, depth)
+                    .map_err(|e| (-32000, format!("outline error: {e}")))?;
+                if as_json {
+                    (
+                        format_list_json_budgeted(
+                            "entries",
+                            &entries,
+                            json!({ "total": entries.len() }),
+                            &fresh_snap,
+                            max_tokens,
+                        ),
+                        None,
+                    )
+                } else {
+                    let body_budget = max_tokens.saturating_sub(banner_tokens);
+                    (
+                        engine.format_outline_with_options(&entries, body_budget, true),
+                        Some(max_tokens),
+                    )
+                }
+            } else if all_conflicts {
                 let conflict_paths: Vec<String> = spans
                     .iter()
                     .filter_map(|s| s.strip_prefix("conflicts:"))

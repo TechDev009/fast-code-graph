@@ -187,10 +187,10 @@ fn fcg_edit_symbol_verify_lsp_gates_apply_consistently_and_schema_exposes_new_fi
     let mut cache = SliceSessionCache::new();
     let lsp_broker = OnceLock::new();
 
-    // Default schema stays strictly 6 tools.
+    // Default schema stays strictly 4 tools.
     let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let ro_list = handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("ro");
-    assert_eq!(ro_list["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(ro_list["result"]["tools"].as_array().unwrap().len(), 4);
 
     // Opt-in schema exposes `ops` and `verifyLsp` on `fcg_edit_symbol`.
     let opts = McpServeOptions {

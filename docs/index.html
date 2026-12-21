@@ -936,9 +936,9 @@
             <div class="metric-sub">3.76 ms vs 797.14 ms &middot; 52,115&times; faster refs</div>
           </div>
           <div class="metric">
-            <div class="metric-val">1,198 tok</div>
+            <div class="metric-val">922 tok</div>
             <div class="metric-label">Default MCP schema overhead</div>
-            <div class="metric-sub">6 tools &middot; 3.76 ms init &middot; 4.43 MB disk</div>
+            <div class="metric-sub">4 tools &middot; 5.88 ms init &middot; 4.43 MB disk</div>
           </div>
         </div>
       </section>
@@ -1142,7 +1142,7 @@
               <div class="bar-track"><div class="bar-fill" style="width: 72.7%;"></div></div>
             </div>
             <div class="bar-row">
-              <div class="bar-meta"><strong>fcg MCP (6 default tools)</strong><strong>1,198 tok</strong></div>
+              <div class="bar-meta"><strong>fcg MCP (4 default tools)</strong><strong>922 tok</strong></div>
               <div class="bar-track"><div class="bar-fill primary" style="width: 12.1%;"></div></div>
             </div>
           </div>
@@ -1212,7 +1212,7 @@
             <thead>
               <tr>
                 <th>Category</th>
-                <th class="num">fcg (v0.8.0)</th>
+                <th class="num">fcg (v0.9.0)</th>
                 <th class="num">Serena (v2.1.0)</th>
                 <th class="num">narsil-mcp (v1.9.0)</th>
                 <th class="num">code-review-graph (v2.4.0.1)</th>
@@ -1290,7 +1290,7 @@
             <thead>
               <tr>
                 <th>Capability</th>
-                <th>fcg (v0.8.0)</th>
+                <th>fcg (v0.9.0)</th>
                 <th>Serena (v2.1.0)</th>
                 <th>narsil-mcp (v1.9.0)</th>
                 <th>code-review-graph (v2.4.0.1)</th>
@@ -1306,7 +1306,7 @@
               </tr>
               <tr class="highlight-row">
                 <td>MCP Tools / Schema</td>
-                <td class="win">6 default / 1,198 tok</td>
+                <td class="win">4 default / 922 tok</td>
                 <td>REPL (v2) or 29&ndash;50+ (9,973 tok)</td>
                 <td>95 catalog (65 / 7,282 tok*)</td>
                 <td>30 / 11,314 tok</td>
@@ -1453,35 +1453,35 @@
             <tbody>
               <tr>
                 <td><code>baseline</code> (no MCP)</td>
-                <td class="num">40.7 s</td>
-                <td class="num">117,048</td>
-                <td class="num">34,231</td>
-                <td class="num">29</td>
-                <td class="num">0 / 3</td>
+                <td class="num">59.4 s</td>
+                <td class="num">168,963</td>
+                <td class="num">39,942</td>
+                <td class="num">80</td>
+                <td class="num">0 / 4</td>
               </tr>
               <tr class="highlight-row">
                 <td><strong>fcg MCP</strong></td>
-                <td class="num">45.0 s</td>
-                <td class="num win">202,996</td>
-                <td class="num win">44,421</td>
-                <td class="num win">150</td>
-                <td class="num">14 / 1</td>
+                <td class="num">61.1 s</td>
+                <td class="num win">207,720</td>
+                <td class="num win">39,410</td>
+                <td class="num win">101</td>
+                <td class="num">4 / 1</td>
               </tr>
               <tr>
                 <td>Serena MCP</td>
-                <td class="num">44.9 s</td>
-                <td class="num">218,985</td>
-                <td class="num">50,078</td>
-                <td class="num">350</td>
-                <td class="num">22 / 0</td>
+                <td class="num">73.2 s</td>
+                <td class="num">338,167</td>
+                <td class="num">54,076</td>
+                <td class="num">393</td>
+                <td class="num">39 / 0</td>
               </tr>
               <tr>
                 <td>code-review-graph MCP</td>
-                <td class="num">46.0 s</td>
-                <td class="num">353,781</td>
-                <td class="num">54,127</td>
-                <td class="num">354</td>
-                <td class="num">13 / 1</td>
+                <td class="num">62.4 s</td>
+                <td class="num">282,513</td>
+                <td class="num">45,590</td>
+                <td class="num">190</td>
+                <td class="num">0 / 4</td>
               </tr>
             </tbody>
           </table>

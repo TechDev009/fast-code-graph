@@ -24,7 +24,7 @@ You can also review published advisories at <https://github.com/TechDev009/fast-
 `fast-code-graph` (`fcg`) is designed as a read-only local indexing and MCP query tool for coding agents:
 
 - **Minimal `unsafe` Rust:** The one `unsafe` block memory-maps the index files read-only on Unix; they are only ever replaced by rename. File parsing runs via Tree-sitter (depth-capped) or bounded byte scanners.
-- **Read-only MCP surface:** All 5 MCP tools (`fcg_find`, `fcg_outline`, `fcg_impact`, `fcg_slice`, `fcg_status`) are read-only (`readOnlyHint: true`) and never modify repository source files.
+- **Read-only MCP surface:** All 4 default MCP tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`) are read-only (`readOnlyHint: true`) and never modify repository source files.
 - **Path, symlink, and secret confinement:** `slice()` rejects absolute paths, `..` traversal, symlink escapes outside canonical `repo_root`, and any file not present in the non-ignored index (blocking gitignored secrets such as `.env`), with hard span/line caps (max 16 spans, 400 lines/span). `.gitignore` files above a subdirectory root are honored up to the repository root.
 - **No pre-approved tools:** `fcg install` writes no `trust`, `autoApprove`, `alwaysAllow` or permission allow entry, so the agent prompts before running a tool.
 - **Repository config is untrusted:** `.fcg.toml` cannot place the cache outside the repository (`FCG_CAS_DIR` can, and only the user sets it), and `clean --all-cas` deletes only files the store wrote.

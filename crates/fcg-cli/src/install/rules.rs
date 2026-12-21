@@ -16,7 +16,7 @@ pub(crate) const FCG_AGENT_RULE: &str = "\
 - **Ensure the repo is indexed first**: Before using `fcg` in a project without an existing index (or if `fcg status` / queries show empty or stale data), run `fcg index <repo>` first and then proceed with `fcg` — do not ask the user to remember to index.
 - **Always use `fcg` CLI first** (or `fcg_*` MCP tools when configured) for code search, symbol lookup, structure, callers/callees, execution paths, slices, and blast radius. **Only fall back to `grep` / `rg` or full-file reads** when `fcg` cannot cover the target (for example, non-code config/logs or after an `fcg index <repo>` retry).
   - `fcg find` / `fcg explore` (`fcg_find` / `fcg_explore`): locate symbols, files, and unfamiliar subsystems before grepping or reading whole files.
-  - `fcg outline [--compact]` / `fcg slice` (`fcg_outline` / `fcg_slice`): inspect compact file skeletons (default in MCP) or exact symbol/line spans (`SymbolName`, `path#SymbolName`, `path:start-end`) instead of reading entire files.
+  - `fcg outline [--compact]` / `fcg slice` (`fcg_slice` with `outline[:2]:<path>`): inspect compact file skeletons or exact symbol/line spans (`SymbolName`, `path#SymbolName`, `path:start-end`) instead of reading entire files.
   - `fcg impact` (`fcg_impact`): check blast radius, multi-hop callers/callees, and cross-boundary bridges (HTTP, gRPC, Tauri, frameworks) before refactoring or deleting symbols.
   - `fcg trace` / `fcg affected` / `fcg stats`: trace multi-hop execution paths, select direct/transitive affected tests, and inspect local token-savings telemetry (`fcg stats [--reset]`).
 - **Design before editing (compact, read-only)**:
@@ -40,7 +40,7 @@ pub(crate) const FCG_AGENT_RULE: &str = "\
 - **Use `fcg edit` for AST-bounded symbolic edits** (tree-sitter syntax-gated, preview-only by default; pass `--apply` to write atomically):
   - `fcg edit replace|insert-before|insert-after|delete <path#Symbol> [--body ...] [--expected-hash <blake3>] [--force] [--verify-lsp] [--check] [--apply]`: single-symbol edits with reference-checked safe delete (`--force`), pre-commit speculative LSP gate (`--verify-lsp`), and post-apply diff-filtered diagnostics (`--check`).
   - `fcg edit batch <file|-> [--verify-lsp] [--check] [--apply]`: atomic multi-file symbolic edit transactions with all-or-nothing preflight and rollback.
-  - Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol` (supports single-symbol or atomic multi-file `ops` + `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics` (default MCP schema remains 6 read-only tools).
+  - Opt-in MCP tools via `fcg mcp --allow-edits .`: `fcg_edit_symbol` (supports single-symbol or atomic multi-file `ops` + `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics` (default MCP schema remains 4 read-only tools).
 - A grep hit never replaces `fcg impact` or `fcg lsp references` before changing or removing a symbol.
 <!-- fcg:end -->";
 

@@ -444,12 +444,12 @@ fn allow_edits_is_opt_in_and_defaults_to_preview() {
     let freshness = FreshnessState::default();
     let mut cache = SliceSessionCache::new();
 
-    // Default mode: strictly 6 read-only tools and rejects opt-in edit/LSP tools
+    // Default mode: strictly 4 read-only tools and rejects opt-in edit/LSP tools
     let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let default_list =
         handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("list");
     let default_tools = default_list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(default_tools.len(), 6);
+    assert_eq!(default_tools.len(), 4);
 
     let edit_req = json!({
         "jsonrpc": "2.0",
@@ -490,7 +490,7 @@ fn allow_edits_is_opt_in_and_defaults_to_preview() {
         assert!(blocked.get("error").is_some(), "expected error: {blocked}");
     }
 
-    // Opt-in mode: 10 tools, preview does not modify disk, apply=true commits atomically
+    // Opt-in mode: 8 tools (4 default + 4 edit/LSP), preview does not modify disk, apply=true commits atomically
     let opts = McpServeOptions {
         explore_only: false,
         allow_edits: true,
@@ -507,7 +507,7 @@ fn allow_edits_is_opt_in_and_defaults_to_preview() {
     )
     .expect("opt list");
     let opt_tools = opt_list["result"]["tools"].as_array().expect("opt tools");
-    assert_eq!(opt_tools.len(), 10);
+    assert_eq!(opt_tools.len(), 8);
 
     let preview = handle_request_with_options(
         &engine,
@@ -590,11 +590,11 @@ fn mcp_overlap_and_diff_summary_preserve_6_tool_schema_and_budgeted_json() {
     let freshness = FreshnessState::default();
     let mut cache = SliceSessionCache::new();
 
-    // 1. Default schema stays strictly 6 tools.
+    // 1. Default schema stays strictly 4 tools.
     let list_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
     let list_resp =
         handle_request(&engine, &freshness, false, &mut cache, &list_req).expect("list");
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 4);
 
     // 2. fcg_impact target="overlap:all" works in both text and budgeted JSON modes.
     for as_json in [false, true] {
@@ -647,7 +647,7 @@ fn mcp_overlap_and_diff_summary_preserve_6_tool_schema_and_budgeted_json() {
 }
 
 #[test]
-fn outline_defaults_to_compact_and_saves_tokens() {
+fn slice_outline_prefix_returns_compact_skeleton_and_rejects_removed_tools() {
     let dir = make_temp_repo("outline_compact");
     let engine = Engine::open(&dir).expect("open engine");
     engine.sync().expect("sync repo");
@@ -655,51 +655,59 @@ fn outline_defaults_to_compact_and_saves_tokens() {
     let freshness = FreshnessState::default();
     let mut cache = SliceSessionCache::new();
 
-    let compact_req = json!({
+    let outline_req = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": {
-            "name": "fcg_outline",
-            "arguments": { "paths": ["src/lib.rs"] }
+            "name": "fcg_slice",
+            "arguments": { "spans": ["outline:src/lib.rs"] }
         }
     });
-    let full_req = json!({
+    let outline_resp =
+        handle_request(&engine, &freshness, false, &mut cache, &outline_req).expect("outline");
+    let outline_txt = outline_resp["result"]["content"][0]["text"]
+        .as_str()
+        .expect("outline text");
+    assert!(
+        outline_txt.contains("fn: target_fn, caller_fn"),
+        "outline={outline_txt}"
+    );
+    assert!(!outline_txt.contains("-> i32"), "outline={outline_txt}");
+
+    let json_req = json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "tools/call",
         "params": {
-            "name": "fcg_outline",
-            "arguments": { "paths": ["src/lib.rs"], "compact": false }
+            "name": "fcg_slice",
+            "arguments": { "spans": ["outline:2:src/lib.rs"], "json": true }
         }
     });
-    let compact_resp =
-        handle_request(&engine, &freshness, false, &mut cache, &compact_req).expect("compact");
-    let full_resp =
-        handle_request(&engine, &freshness, false, &mut cache, &full_req).expect("full");
+    let json_resp =
+        handle_request(&engine, &freshness, false, &mut cache, &json_req).expect("json");
+    let parsed: Value = serde_json::from_str(
+        json_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("valid json");
+    assert!(parsed.get("entries").is_some());
+    assert!(parsed.get("freshness").is_some());
 
-    let compact_txt = compact_resp["result"]["content"][0]["text"]
-        .as_str()
-        .expect("compact text");
-    let full_txt = full_resp["result"]["content"][0]["text"]
-        .as_str()
-        .expect("full text");
-
-    assert!(
-        compact_txt.contains("fn: target_fn, caller_fn"),
-        "compact={compact_txt}"
-    );
-    assert!(!compact_txt.contains("-> i32"), "compact={compact_txt}");
-    assert!(
-        full_txt.contains("pub fn target_fn() -> i32"),
-        "full={full_txt}"
-    );
-    assert!(
-        estimate_tokens(compact_txt) < estimate_tokens(full_txt),
-        "expected compact ({}) < full ({})",
-        estimate_tokens(compact_txt),
-        estimate_tokens(full_txt)
-    );
+    for removed in ["fcg_outline", "fcg_status"] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": removed, "arguments": {} }
+        });
+        let resp = handle_request(&engine, &freshness, false, &mut cache, &req).expect("resp");
+        assert_eq!(
+            resp["error"]["code"], -32602,
+            "expected -32602 for {removed}"
+        );
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -750,4 +758,74 @@ fn malformed_frames_get_a_json_rpc_parse_error_instead_of_silence() {
         assert_eq!(err["error"]["code"], -32700);
         assert!(err["id"].is_null());
     }
+}
+
+#[test]
+fn impact_supports_trace_and_plan_without_adding_tools() {
+    let dir = make_temp_repo("trace_plan");
+    let engine = Engine::open(&dir).expect("open engine");
+    engine.sync().expect("sync repo");
+
+    let freshness = FreshnessState::default();
+    let mut cache = SliceSessionCache::new();
+
+    // 1. trace:caller_fn->target_fn in text and JSON modes
+    for as_json in [false, true] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "fcg_impact",
+                "arguments": { "target": "trace:caller_fn->target_fn", "json": as_json }
+            }
+        });
+        let resp = handle_request(&engine, &freshness, false, &mut cache, &req).expect("trace");
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        if as_json {
+            let v: Value = serde_json::from_str(text).expect("valid trace json");
+            assert!(v.get("paths").is_some());
+            assert!(v.get("freshness").is_some());
+        } else {
+            assert!(text.contains("# fcg_trace"), "text={text}");
+            assert!(text.contains("target_fn"), "text={text}");
+        }
+    }
+
+    // 2. Malformed trace target rejected with -32602
+    let bad_trace = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "fcg_impact",
+            "arguments": { "target": "trace:only_one" }
+        }
+    });
+    let bad_resp = handle_request(&engine, &freshness, false, &mut cache, &bad_trace).expect("bad");
+    assert_eq!(bad_resp["error"]["code"], -32602);
+
+    // 3. plan:target_fn and mode="plan" both return design plan + freshness in JSON mode
+    for args in [
+        json!({ "target": "plan:target_fn", "json": false }),
+        json!({ "target": "target_fn", "mode": "plan", "json": true }),
+    ] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "fcg_impact", "arguments": args }
+        });
+        let resp = handle_request(&engine, &freshness, false, &mut cache, &req).expect("plan");
+        let text = resp["result"]["content"][0]["text"].as_str().expect("text");
+        if args["json"] == true {
+            let v: Value = serde_json::from_str(text).expect("valid plan json");
+            assert!(v.get("reuse_signatures").is_some());
+            assert!(v.get("freshness").is_some());
+        } else {
+            assert!(text.starts_with("PLAN: target_fn"), "text={text}");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

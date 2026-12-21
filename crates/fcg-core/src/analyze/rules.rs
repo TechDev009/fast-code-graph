@@ -275,6 +275,14 @@ fn analyze_function_body(
             &mut sql_vars,
             &mut summary.findings,
         );
+        super::security::check_hardened_sinks_line(
+            rel_path,
+            &fn_name,
+            line_no,
+            trimmed,
+            code,
+            &mut summary.findings,
+        );
 
         // 3. Check dangerous sinks.
         for &sink in TAINT_SINKS {
@@ -528,57 +536,5 @@ fn strip_quoted_strings(line: &str, lang: Lang) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn quoted_fixture_strings_do_not_trigger_taint_findings() {
-        let src = r#"
-fn make_fixture() {
-    let _s = "export function alpha(req: any) { const x = req.query.cmd; eval(x); }";
-}
-"#;
-        let summary = analyze_file_bytes("src/fixture_helper.rs", Lang::Rust, src.as_bytes());
-        assert!(
-            summary.findings.is_empty(),
-            "quoted fixture string must not emit taint findings: {:?}",
-            summary.findings
-        );
-    }
-
-    use super::*;
-
-    #[test]
-    fn scoped_sequential_locks_do_not_false_positive_while_nested_locks_do() {
-        let safe_src = r#"
-fn request(&self) {
-    {
-        let mut map = self.pending.lock().unwrap();
-        map.insert(1, 2);
-    }
-    {
-        let mut stdin = self.stdin.lock().unwrap();
-        write(&mut stdin);
-    }
-    if let Ok(mut map) = self.pending.lock() {
-        map.remove(&1);
-    }
-}
-"#;
-        let safe = analyze_file_bytes("src/client.rs", Lang::Rust, safe_src.as_bytes());
-        assert!(
-            safe.lock_pairs.is_empty(),
-            "sequential scoped locks must not record lock_pairs: {:?}",
-            safe.lock_pairs
-        );
-
-        let nested_src = r#"
-fn bad_order(&self) {
-    let _a = self.pending.lock().unwrap();
-    let _b = self.stdin.lock().unwrap();
-}
-"#;
-        let nested = analyze_file_bytes("src/bad.rs", Lang::Rust, nested_src.as_bytes());
-        assert_eq!(nested.lock_pairs.len(), 1);
-        assert_eq!(nested.lock_pairs[0].0, "self.pending");
-        assert_eq!(nested.lock_pairs[0].1, "self.stdin");
-    }
-}
+#[path = "rules_test.rs"]
+mod tests;

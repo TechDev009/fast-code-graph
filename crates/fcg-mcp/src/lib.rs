@@ -1,6 +1,7 @@
 mod analysis_tools;
 mod budget;
 mod freshness;
+mod impact_modes;
 mod lsp_tools;
 mod schema;
 mod server;

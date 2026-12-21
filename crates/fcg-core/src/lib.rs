@@ -17,6 +17,8 @@ pub mod hotspots;
 pub mod ids;
 pub mod ir;
 pub mod mermaid;
+#[cfg(feature = "neural")]
+pub mod neural;
 pub mod overlap;
 pub mod refs;
 pub mod resolve;

@@ -260,6 +260,28 @@ impl Engine {
             }
         }
 
+        // 5. Opt-in local dense-vector semantic fallback (`--features neural`)
+        #[cfg(feature = "neural")]
+        if !opts.exact && kind == FindKind::All && query.contains(char::is_whitespace) {
+            for (sym_id, sim) in crate::neural::rank_symbols(&graph, query, path_prefix, 16, 0.22) {
+                let Some(sym) = graph.symbol(sym_id) else {
+                    continue;
+                };
+                let Some(path) = graph.file_path(sym.file_id) else {
+                    continue;
+                };
+                if seen.insert((path.to_owned(), sym.line_start)) {
+                    hits.push(FindHit {
+                        score: 0.45 * sim,
+                        kind: sym.kind.as_str().to_owned(),
+                        path: path.to_owned(),
+                        line: sym.line_start,
+                        label: sym.signature.to_owned(),
+                    });
+                }
+            }
+        }
+
         sort_and_limit_find_hits(&mut hits, opts.limit);
         if text_incomplete {
             hits.push(FindHit {

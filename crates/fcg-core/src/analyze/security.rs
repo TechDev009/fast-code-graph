@@ -418,3 +418,86 @@ pub(super) fn check_sql_injection_line(
         });
     }
 }
+
+/// Checks a single non-comment code line for high-signal unsafe deserialization (`FCG-DESER-001`),
+/// shell-command injection (`FCG-CMD-001`), and weak hash algorithms (`FCG-CRYPTO-001`).
+pub(super) fn check_hardened_sinks_line(
+    rel_path: &str,
+    fn_name: &str,
+    line_no: u32,
+    trimmed: &str,
+    code_no_strings: &str,
+    findings: &mut Vec<AuditFinding>,
+) {
+    if is_fixture_or_example_path(rel_path) || findings.len() >= MAX_SECURITY_FINDINGS {
+        return;
+    }
+    let push =
+        |findings: &mut Vec<AuditFinding>, rule_id: &str, severity: AuditSeverity, msg: &str| {
+            if findings.len() < MAX_SECURITY_FINDINGS {
+                findings.push(AuditFinding {
+                    rule_id: rule_id.to_owned(),
+                    severity,
+                    category: AuditCategory::Security,
+                    file_path: rel_path.to_owned(),
+                    line: line_no,
+                    col: 1,
+                    symbol: fn_name.to_owned(),
+                    message: msg.to_owned(),
+                    trace: Vec::new(),
+                    lsp_verified: false,
+                    lsp_type: None,
+                });
+            }
+        };
+
+    // FCG-DESER-001: unsafe deserialization calls
+    let lower_code = code_no_strings.to_ascii_lowercase();
+    let unsafe_deser = lower_code.contains("pickle.loads(")
+        || lower_code.contains("pickle.load(")
+        || (lower_code.contains("yaml.load(")
+            && !lower_code.contains("safeloader")
+            && !lower_code.contains("safe_load"))
+        || lower_code.contains("marshal.load(")
+        || (lower_code.contains("unserialize(") && !lower_code.contains("allowed_classes"));
+    if unsafe_deser {
+        push(
+            findings,
+            "FCG-DESER-001",
+            AuditSeverity::High,
+            "unsafe deserialization sink (use safe loader or structured JSON/schema parsing)",
+        );
+    }
+
+    // FCG-CMD-001: shell-command injection sinks
+    let lower_raw = trimmed.to_ascii_lowercase();
+    let has_shell_true = lower_code.contains("shell=true") || lower_code.contains("shell = true");
+    let has_os_popen = lower_code.contains("os.popen(");
+    let has_interp_exec = (code_no_strings.contains("exec(")
+        || code_no_strings.contains("execSync("))
+        && (trimmed.contains("${") || trimmed.contains(" + "));
+    if has_shell_true && lower_raw.contains("subprocess.") || has_os_popen || has_interp_exec {
+        push(
+            findings,
+            "FCG-CMD-001",
+            AuditSeverity::High,
+            "shell command execution with shell=True or dynamic string interpolation",
+        );
+    }
+
+    // FCG-CRYPTO-001: weak cryptographic hash algorithms (md5/sha1)
+    let weak_py = lower_code.contains("hashlib.md5(") || lower_code.contains("hashlib.sha1(");
+    let weak_node = lower_code.contains("createhash(")
+        && (lower_raw.contains("'md5'")
+            || lower_raw.contains("\"md5\"")
+            || lower_raw.contains("'sha1'")
+            || lower_raw.contains("\"sha1\""));
+    if weak_py || weak_node {
+        push(
+            findings,
+            "FCG-CRYPTO-001",
+            AuditSeverity::Medium,
+            "weak cryptographic hash algorithm (MD5/SHA-1); prefer SHA-256 or BLAKE3",
+        );
+    }
+}

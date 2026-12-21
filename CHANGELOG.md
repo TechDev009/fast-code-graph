@@ -4,17 +4,27 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-20
+
+### Changed
+- **4-tool default MCP schema (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`)**: consolidated from 6 to 4 default read-only tools (~900 est. tokens), removing standalone `fcg_outline` and `fcg_status` (use `outline[:2]:<path>` inside `fcg_slice`). Updated docs, steering rules, benchmark scripts, and SVG charts.
+
+### Added
+- **`trace:` and `plan:` folded into `fcg_impact`**: pass `target="trace:<from>-><to>"` (default `hops=8`, clamped `1..=12`), `target="plan:<target>"`, or `mode="plan"` (`hops=2`, clamped `1..=3`) without adding new MCP tools. Handlers live in `crates/fcg-mcp/src/impact_modes.rs`.
+- **Opt-in local semantic fallback (`--features neural`)**: zero-network, zero-dependency 128-dim L2-normalized signed FNV-1a feature-hashing encoder over subtokens, stems, and char 3/4-grams for multi-word non-exact `FindKind::All` queries (capped at `MAX_NEURAL_CANDIDATES = 16_384`).
+- **Expanded `fcg audit` security rules (`func-summary-v5`)**: added `FCG-DESER-001` (unsafe deserialization), `FCG-CMD-001` (shell command injection), and `FCG-CRYPTO-001` (weak hashes `md5`/`sha1`), and extracted inline test fixtures into `crates/fcg-core/src/analyze/rules_test.rs`.
+
 ## [0.8.0] - 2026-12-20
 
 ### Added
 - **Drop-in PR Risk Gate (`.github/actions/fcg-pr-gate/action.yml`)**: zero-third-party-action composite workflow with SHA-256 verification, `--fail-on <none|high|medium>` on `fcg audit`, `--fail-on-risk <none|high|medium>` on `fcg review`, pre-truncation `highest_severity` enforcement, and sanitized sticky PR comments.
-- **Opt-in read-only MCP analysis tools (`--allow-analysis`)**: expose `fcg_audit`, `fcg_clones`, and read-only `fcg_query` with `maxTokens` budgets and `freshness` metadata while keeping the default 6-tool (`1,198 tok`) MCP schema untouched.
+- **Opt-in read-only MCP analysis tools (`--allow-analysis`)**: expose `fcg_audit`, `fcg_clones`, and read-only `fcg_query` with `maxTokens` budgets and `freshness` metadata while keeping the default 4-tool (`~900 tok`) MCP schema minimal.
 - **Expanded `fcg audit` security rules (`func-summary-v4`)**: add `FCG-SEC-001` (hardcoded secrets, skipping fixtures/placeholders), `FCG-TAINT-003` (unsanitized path traversal sinks), and `FCG-SQL-001` (string-interpolated SQL).
 - **LSP semantic overlay (`fcg enrich` + `cas-sem/`)**: cache compiler-verified call edges in a lock-free `blake3` sidecar (`cas-sem/`), upgrade heuristic edges, and prune false positives while automatically invalidating on file hash change.
 - **Speculative pre-commit LSP verification (`fcg verify-edit`, `--verify-lsp`, MCP `verifyLsp`)**: push proposed in-memory buffers + 1-hop callers to the LSP broker via `didChange` with an RAII `Drop` revert guard, blocking `--apply` / `apply: true` fail-closed on newly introduced errors before touching disk.
 - **Static semantic bug & clone analysis (`fcg audit`, `fcg clones`, `fcg query`)**: add AST + CSR taint analysis, empty-catch/async-lock/lock-cycle detection, alpha-renamed structural clone detection, and metavariable (`$VAR`) AST search and syntax-gated codemods.
 - **Framework-aware cross-boundary wiring**: normalize parameterized HTTP routes (`:id`, `{id}`, `<int:id>`, `[id]`, `${expr}` → `:*`) across languages and wire polyglot event-bus/pub-sub calls (`event:<topic>`) across Python, Go, Rust, and TS/JS.
-- **Transactional MCP batch editing**: extend opt-in `fcg_edit_symbol` (`--allow-edits`) with atomic multi-file `ops` (max 32 ops, syntax-gated with rollback and multi-file `SliceSessionCache` invalidation) while keeping the default MCP schema strictly 6 read-only tools.
+- **Transactional MCP batch editing**: extend opt-in `fcg_edit_symbol` (`--allow-edits`) with atomic multi-file `ops` (max 32 ops, syntax-gated with rollback and multi-file `SliceSessionCache` invalidation) while keeping the default MCP schema strictly 4 read-only tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice` with `outline[:2]:<path>`; removed standalone `fcg_outline` and `fcg_status`).
 
 ### Changed
 - **Refreshed docs & agent rules**: updated `README.md` workflows/CLI reference and `fcg install` steering rules (`FCG_AGENT_RULE` / `FCG_CURSOR_MDC`) for 36 LSP languages, semantic commands, `--verify-lsp`, and atomic MCP `ops`.
