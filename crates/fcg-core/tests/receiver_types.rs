@@ -24,6 +24,10 @@ const CASES: &[Case] = &[
     ([("right/svc.cpp", "class Svc { public: void run(); };\nvoid Svc::run() {}\n"), ("wrong/other.cpp", "class Other { public: void run(); };\nvoid Other::run() {}\n"), ("app/main.cpp", "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nvoid go(Svc* s) { s->run(); }\n")], "run"),
     ([("right/svc.ts", "export class Base { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import { Base } from '../right/svc'\nexport class M extends Base { run() { super.run() } }\n")], "run"),
     ([("right/svc.ts", "export class Base { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import * as r from '../right/svc'\nexport class M extends r.Base { go() { this.run() } }\n")], "run"),
+    ([("right/svc.kt", "package right\nclass Svc { fun run() {} }\n"), ("wrong/other.kt", "package wrong\nclass Other { fun run() {} }\n"), ("app/Main.kt", "package app\nimport right.Svc\nimport wrong.Other\nfun make(): Svc = Svc()\nfun go() { val h = make(); h.run() }\n")], "run"),
+    ([("right/svc.swift", "class Svc { func run() {} }\n"), ("wrong/other.swift", "class Other { func run() {} }\n"), ("app/main.swift", "func make() -> Svc { return Svc() }\nfunc go() { let h = make()\n h.run() }\n")], "run"),
+    ([("right/svc.php", "<?php\nclass Svc { function run() {} }\n"), ("wrong/other.php", "<?php\nclass Other { function run() {} }\n"), ("app/main.php", "<?php\nrequire \"../right/svc.php\";\nrequire \"../wrong/other.php\";\nfunction make(): Svc { return new Svc(); }\nfunction go() { $h = make(); $h->run(); }\n")], "run"),
+    ([("right/svc.py", "class Svc:\n    def run(self):\n        pass\n"), ("wrong/other.py", "class Other:\n    def run(self):\n        pass\n"), ("app/main.py", "from right.svc import Svc\nfrom wrong.other import Other\ndef make() -> Svc:\n    return Svc()\ndef go():\n    h = make()\n    h.run()\n")], "run"),
 ];
 
 #[test]

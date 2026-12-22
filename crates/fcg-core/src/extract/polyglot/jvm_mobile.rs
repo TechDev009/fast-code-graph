@@ -227,6 +227,7 @@ impl<'a> PolyCtx<'a> {
             }
             "property_declaration" => {
                 self.collect_kotlin_property_type(node);
+                self.record_bound_call(node);
             }
             "type_alias" => {
                 if let Some(name) = first_identifier_text(node, self.src) {
@@ -429,6 +430,7 @@ impl<'a> PolyCtx<'a> {
                 return;
             }
             "call_expression" => self.record_first_child_call(node, enclosing_sym),
+            "property_declaration" => self.record_bound_call(node),
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);

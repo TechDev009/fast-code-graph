@@ -220,6 +220,45 @@ impl<'a> PolyCtx<'a> {
         }
     }
 
+    pub(super) fn collect_php_assignment_type(&mut self, node: Node<'_>) {
+        let (Some(left), Some(right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        // `new T()` names the type; `make()` names a function whose return type does.
+        let named = match right.kind() {
+            "object_creation_expression" => right.named_child(0),
+            "function_call_expression" => right.child_by_field_name("function"),
+            _ => None,
+        };
+        if let Some(ty_node) = named {
+            let ltxt = self.text(left);
+            self.record_var_or_field(ltxt.trim().starts_with("$this->"), ltxt, self.text(ty_node));
+        }
+    }
+
+    /// `val h = make()` takes `make`'s declared return type, and `let h = Svc()` is a `Svc`.
+    pub(super) fn record_bound_call(&mut self, node: Node<'_>) {
+        let Some((bound, value)) = self.text(node).split_once('=') else {
+            return;
+        };
+        let (Some(var), Some((callee, _))) =
+            (bound.split_whitespace().last(), value.split_once('('))
+        else {
+            return;
+        };
+        let callee = callee.trim();
+        if !bound.contains(':')
+            && callee
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            self.record_var_or_field(false, var, callee);
+        }
+    }
+
     pub(super) fn push_fn_and_walk(
         &mut self,
         name: String,

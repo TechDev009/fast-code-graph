@@ -518,22 +518,6 @@ impl<'a> PolyCtx<'a> {
         }
     }
 
-    fn collect_php_assignment_type(&mut self, node: Node<'_>) {
-        let (Some(left), Some(right)) = (
-            node.child_by_field_name("left"),
-            node.child_by_field_name("right"),
-        ) else {
-            return;
-        };
-        if right.kind() != "object_creation_expression" {
-            return;
-        }
-        if let Some(ty_node) = right.named_child(0) {
-            let ltxt = self.text(left);
-            self.record_var_or_field(ltxt.trim().starts_with("$this->"), ltxt, self.text(ty_node));
-        }
-    }
-
     // ------------------------------------------------------------------
     // Bash
     // ------------------------------------------------------------------
