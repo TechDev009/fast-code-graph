@@ -55,7 +55,7 @@ cargo install fcg-cli --locked
 ```
 
 **Prebuilt Release Binaries:**
-Download the archive for macOS (Apple Silicon / Intel), Linux (`x86_64` / `aarch64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/TechDev009/fast-code-graph/releases) and verify against `SHA256SUMS.txt`, or inspect and run [`install.sh`](install.sh) / [`install.ps1`](install.ps1).
+Download the archive for macOS (Apple Silicon / Intel), Linux (`x86_64` / `aarch64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/TechDev009/fast-code-graph/releases) and verify against `SHA256SUMS.txt`, or inspect and run [`install.sh`](install.sh) / [`install.ps1`](install.ps1). With a signed-in GitHub CLI the scripts also verify the release's build attestation (`FCG_REQUIRE_ATTESTATION=1` makes that mandatory).
 
 **From Source (Rust 1.91+):**
 ```bash
@@ -178,7 +178,7 @@ steps:
       post-comment: "true"
 ```
 
-Verifies `SHA256SUMS.txt` on the pinned release archive, runs `fcg review`, `fcg audit`, `fcg boundaries`, and optional `fcg cycles`, and upserts one sticky `<!-- fcg-pr-gate -->` PR comment.
+Verifies `SHA256SUMS.txt` and the build attestation of the pinned release archive (`verify-attestation: "false"` skips the latter), runs `fcg review`, `fcg audit`, `fcg boundaries`, and optional `fcg cycles`, and upserts one sticky `<!-- fcg-pr-gate -->` PR comment.
 
 [Launch demo video (39 s, 1080p MP4)](docs/assets/fcg-launch-demo.mp4)
 
@@ -342,6 +342,9 @@ Fresh `fcg` CLI analysis on `nifra`: `hotspots` **87.36 ms / 199 tok**, `communi
 
 Pass `--explore-only` to expose only `fcg_explore`. Opt-in flags keep the default 4-tool schema (`922 tok`) minimal (every JSON response includes `freshness` metadata):
 - `--allow-edits`: expose `fcg_edit_symbol` (with atomic multi-file `ops` &amp; fail-closed `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
+
+Language servers treat the workspace as untrusted: rust-analyzer runs without build scripts, proc macros or `cargo check`, and TypeScript comes from the server's own install. For a project you trust, set `FCG_LSP_TRUST_WORKSPACE=1` to get full diagnostics. Servers for other languages are not restricted.
+
 - `--allow-analysis`: expose read-only, token-budgeted `fcg_audit`, `fcg_clones`, and `fcg_query` (never exposes `--rewrite`/`--apply`).
 
 <details>
@@ -372,7 +375,7 @@ fcg review [GIT_REF] --path [PATH] [--markdown]    # PR/diff risk briefing
 fcg dead --path [PATH] [--exported-only]           # Unused non-test symbols
 fcg cycles --path [PATH] [--fail-on-cycle]         # Circular module import detection (Tarjan SCC)
 fcg boundaries --path [PATH] [--check-edge A B]    # Layer boundary checks via [[boundaries]]
-fcg workspace <sync|status|find|impact|trace|affected>
+fcg workspace <sync|status|find|impact|trace|affected> # members: inside the folder or sibling projects
 fcg slice <SPAN...> --repo [PATH]                  # Exact line/symbol reader (FD-confined)
 fcg enrich [PATH]                                  # Cache LSP-verified call edges in cas-sem/
 fcg verify-edit <TARGET> --body ...                # Speculative in-memory LSP check (incl. callers)

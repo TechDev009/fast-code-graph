@@ -71,8 +71,10 @@ pub struct WorkspaceFile {
 
 impl WorkspaceFile {
     pub fn load(path: &Path) -> Result<(PathBuf, Self), FcgError> {
-        let raw = fs::read_to_string(path)?;
-        let ws: Self = toml::from_str(&raw)?;
+        let raw = crate::fs_guard::read_repo_config(path)?.ok_or_else(|| {
+            FcgError::InvalidInput(format!("no workspace file at {}", path.display()))
+        })?;
+        let ws: Self = crate::fs_guard::parse_repo_toml(path, &raw)?;
         let base_dir = path
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -82,7 +84,7 @@ impl WorkspaceFile {
     /// Discovers `fcg.workspace.toml` (or `[workspace]` in `.fcg.toml`) starting at `start_dir`.
     pub fn discover(start_dir: &Path) -> Result<Option<(PathBuf, Self)>, FcgError> {
         let ws_path = start_dir.join(WORKSPACE_FILE_NAME);
-        if ws_path.is_file() {
+        if fs::symlink_metadata(&ws_path).is_ok() {
             return Self::load(&ws_path).map(Some);
         }
         let cfg = FcgConfig::load(start_dir)?;
@@ -227,12 +229,10 @@ pub struct CompiledRules {
 impl FcgConfig {
     pub fn load(repo_root: &Path) -> Result<Self, FcgError> {
         let path = repo_root.join(CONFIG_FILE_NAME);
-        if !path.is_file() {
-            return Ok(Self::default());
+        match crate::fs_guard::read_repo_config(&path)? {
+            Some(raw) => crate::fs_guard::parse_repo_toml(&path, &raw),
+            None => Ok(Self::default()),
         }
-        let raw = fs::read_to_string(&path)?;
-        let cfg: Self = toml::from_str(&raw)?;
-        Ok(cfg)
     }
 
     pub fn compile_rules(&self) -> Result<CompiledRules, FcgError> {

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Enforce a 600-line cap on new Rust source files and ratchet existing large files."""
+"""Keep Rust files focused: a 600-line soft cap, loosened for files reviewed as single-purpose.
+
+A file over the cap is a prompt to check it against SOLID, not a failure in itself. If it has one
+reason to change, list it in rust-file-sizes-solid.json with that reason. If not, split it.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE = ROOT / "rust-file-sizes-baseline.json"
+DEFAULT_SOLID = ROOT / "rust-file-sizes-solid.json"
 DEFAULT_CAP = 600
+# Even a single-purpose file gets hard to review past this.
+SOLID_CAP = 1000
 EXCLUDED_PARTS = {"tests", "benches", "target"}
 
 
@@ -33,9 +40,19 @@ def run(
     argv: list[str],
     root: Path = ROOT,
     baseline_path: Path = DEFAULT_BASELINE,
+    solid_path: Path = DEFAULT_SOLID,
 ) -> tuple[int, list[str]]:
     update = "--update" in argv
-    current = scan_files(root)
+    scanned = scan_files(root)
+    solid: dict[str, str] = (
+        json.loads(solid_path.read_text(encoding="utf-8")) if solid_path.exists() else {}
+    )
+    unexplained = [rel for rel, reason in solid.items() if not str(reason).strip()]
+    if unexplained:
+        return 2, [f"[rust-file-sizes] {rel}: give the reason it is exempt" for rel in unexplained]
+    current = {rel: lines for rel, lines in scanned.items() if rel not in solid}
+    too_big = [(rel, scanned[rel]) for rel in sorted(solid) if scanned.get(rel, 0) > SOLID_CAP]
+    stale = [rel for rel in sorted(solid) if rel not in scanned]
 
     if not baseline_path.exists():
         if not update:
@@ -73,17 +90,27 @@ def run(
             f"[rust-file-sizes] baseline updated: {len(current)} file(s) > {DEFAULT_CAP} lines"
         ]
 
-    if new_or_grown:
-        msgs = [f"[rust-file-sizes] FAIL - {len(new_or_grown)} file(s) exceed limit:"]
+    if new_or_grown or too_big:
+        msgs = [
+            f"[rust-file-sizes] FAIL - {len(new_or_grown) + len(too_big)} file(s) exceed limit:"
+        ]
         for rel, limit, lines in new_or_grown:
             kind = "new file > cap" if rel not in baseline else "grew past baseline"
             msgs.append(f"  {rel}: {lines} lines > {limit} ({kind})")
+        for rel, lines in too_big:
+            msgs.append(f"  {rel}: {lines} lines > {SOLID_CAP} (split it, single-purpose or not)")
+        msgs.append(f"Single-purpose file? Add it and why to {solid_path.name}.")
         return 1, msgs
 
     suffix = ""
     if shrunk_or_gone:
         suffix = f" ({len(shrunk_or_gone)} file(s) shrunk - lock in with --update)"
-    return 0, [f"[rust-file-sizes] ok - {len(current)} grandfathered file(s) > {DEFAULT_CAP} lines{suffix}"]
+    msgs = [
+        f"[rust-file-sizes] ok - {len(solid) - len(stale)} reviewed, "
+        f"{len(current)} grandfathered file(s) > {DEFAULT_CAP} lines{suffix}"
+    ]
+    msgs.extend(f"  {rel}: no longer over the cap, drop it from {solid_path.name}" for rel in stale)
+    return 0, msgs
 
 
 def main() -> int:

@@ -5,7 +5,6 @@ use serde::Serialize;
 
 use crate::budget::BudgetedWriter;
 use crate::error::FcgError;
-use crate::extract::extract_file;
 use crate::fs_guard::is_safe_rel_path;
 use crate::git::{git_changed_files, is_safe_git_ref, run_git_bounded};
 use crate::graph::CodeGraph;
@@ -137,7 +136,7 @@ pub fn compute_api_diff(
         let old_map: BTreeMap<String, String> = match read_git_show_bounded(repo_root, git_ref, rel)
         {
             Some(bytes) => {
-                let parsed = extract_file(rel, &bytes, true);
+                let parsed = crate::isolate::extract(rel, &bytes, true);
                 parsed
                     .symbols
                     .into_iter()

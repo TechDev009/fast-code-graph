@@ -10,7 +10,7 @@
     "url": "https://github.com/TechDev009/fast-code-graph.git"
   },
   "engines": {
-    "vscode": "^1.96.0"
+    "vscode": "^1.150.0"
   },
   "categories": [
     "Programming Languages",
@@ -29,6 +29,12 @@
     "onStartupFinished"
   ],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Indexing a folder runs `fcg` over its files and configuration."
+    }
+  },
   "contributes": {
     "mcpServerDefinitionProviders": [
       {
@@ -78,7 +84,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/vscode": "^1.96.0",
-    "typescript": "^6.0.3"
+    "@types/vscode": "^1.150.0",
+    "typescript": "^7.1.2"
   }
 }

@@ -5,27 +5,26 @@ use fcg_core::FcgError;
 use serde_json::{json, Map, Value};
 
 use crate::install::fs_util::write_atomic;
+use crate::install::jsonc;
 
 pub(crate) fn read_json_object(path: &Path) -> Result<Map<String, Value>, FcgError> {
     if !path.is_file() {
         return Ok(Map::new());
     }
-    let raw = fs::read_to_string(path)?;
-    if raw.trim().is_empty() {
-        return Ok(Map::new());
-    }
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|e| FcgError::InvalidInput(format!("invalid JSON in {}: {e}", path.display())))?;
-    match parsed {
-        Value::Object(map) => Ok(map),
-        _ => Err(FcgError::InvalidInput(format!(
-            "{} must contain a JSON object at top level",
-            path.display()
-        ))),
-    }
+    jsonc::parse(path, &fs::read_to_string(path)?)
 }
 
 pub(crate) fn write_json_object(path: &Path, root: Map<String, Value>) -> Result<(), FcgError> {
+    match fs::read_to_string(path) {
+        Ok(raw) if !raw.trim().is_empty() => {
+            write_atomic(path, jsonc::rewrite(path, &raw, &root)?.as_bytes())
+        }
+        _ => write_new_json(path, root),
+    }
+}
+
+/// For files fcg owns outright, where whatever was there before is replaced.
+fn write_new_json(path: &Path, root: Map<String, Value>) -> Result<(), FcgError> {
     let mut out = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| FcgError::InvalidInput(format!("failed to serialize JSON: {e}")))?;
     out.push('\n');
@@ -142,7 +141,7 @@ pub(crate) fn upsert_continue_project_mcp(path: &Path, bin: &str) -> Result<(), 
     obj.insert("name".to_owned(), Value::String("fcg".to_owned()));
     obj.insert("command".to_owned(), Value::String(bin.to_owned()));
     obj.insert("args".to_owned(), json!(["mcp", "."]));
-    write_json_object(path, obj)
+    write_new_json(path, obj)
 }
 
 pub(crate) fn upsert_continue_global_config(path: &Path, bin: &str) -> Result<(), FcgError> {

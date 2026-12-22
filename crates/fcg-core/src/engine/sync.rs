@@ -11,7 +11,6 @@ use crate::cas::{
     self, ManifestData, ManifestEntry, NewCasBlob, FLAG_AST_ELIGIBLE, FLAG_BINARY, FLAG_UNREADABLE,
 };
 use crate::error::FcgError;
-use crate::extract::extract_file;
 use crate::fs_guard::{file_stamp, read_bounded_bytes};
 use crate::git_worktree::read_git_head;
 use crate::graph::CodeGraph;
@@ -192,7 +191,7 @@ impl Engine {
             hash,
             size,
             flags,
-            parsed: extract_file(rel_path, bytes, flags & FLAG_AST_ELIGIBLE != 0),
+            parsed: crate::isolate::extract(rel_path, bytes, flags & FLAG_AST_ELIGIBLE != 0),
             trigrams: extract_trigrams(bytes),
         }
     }

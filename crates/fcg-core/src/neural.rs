@@ -91,8 +91,8 @@ pub fn rank_symbols(
     }
 
     let mut scored: Vec<(SymbolId, f32)> = Vec::new();
-    let count = graph.symbol_count().min(MAX_NEURAL_CANDIDATES);
-    for idx in 0..count {
+    let mut candidates = 0usize;
+    for idx in 0..graph.symbol_count() {
         let sid = SymbolId::from_index(idx);
         let Some(sym) = graph.symbol(sid) else {
             continue;
@@ -107,6 +107,10 @@ pub fn rank_symbols(
             if !path.starts_with(pref) {
                 continue;
             }
+        }
+        candidates += 1;
+        if candidates > MAX_NEURAL_CANDIDATES {
+            break;
         }
         // Embed symbol name + signature + path stem for richer conceptual signal.
         let mut buf = String::with_capacity(sym.name.len() + sym.signature.len() + 32);
@@ -205,5 +209,25 @@ mod tests {
         let v = embed_text("parseAuthHeader");
         let norm: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-4, "expected unit norm, got {norm}");
+    }
+
+    #[test]
+    fn path_prefix_reaches_symbols_past_the_candidate_cap() {
+        let filler: String = (0..=MAX_NEURAL_CANDIDATES)
+            .map(|i| format!("function f{i}() {{}}\n"))
+            .collect();
+        let parsed: Vec<_> = [
+            ("a/filler.js", filler.as_str()),
+            ("z/tax.js", "function calculateInvoiceTax() {}\n"),
+        ]
+        .into_iter()
+        .map(|(path, source)| {
+            let file = crate::extract::extract_file(path, source.as_bytes(), true);
+            (path.to_owned(), file)
+        })
+        .collect();
+        let graph = CodeGraph::build(std::path::Path::new("."), &parsed);
+        let hits = rank_symbols(&graph, "invoice tax", Some("z/"), 4, 0.1);
+        assert_eq!(hits.len(), 1);
     }
 }

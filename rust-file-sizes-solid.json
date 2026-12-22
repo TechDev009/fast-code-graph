@@ -1,0 +1,6 @@
+{
+  "crates/fcg-cli/src/args.rs": "Command-line declarations only.",
+  "crates/fcg-lsp/src/broker.rs": "The queries the broker runs; the server pool is in broker/pool.rs.",
+  "crates/fcg-lsp/src/registry.rs": "Catalog of which server serves which language; mostly data.",
+  "crates/fcg-lsp/src/translate.rs": "Adapter from LSP JSON to fcg types; rendering is in translate/format.rs."
+}

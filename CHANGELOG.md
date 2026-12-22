@@ -4,6 +4,37 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+### Security
+- **Language servers no longer run workspace code by default**: `typescript-language-server` is pinned to the TypeScript installed beside it, rust-analyzer starts with build scripts, proc macros and `checkOnSave` off, and is refused when the workspace can replace the compiler. Set `FCG_LSP_TRUST_WORKSPACE=1` to restore the old behavior. Rust diagnostics that come from `cargo check` need it.
+- **PR gate action**: review and audit output was always empty, and its sanitizer could import Python modules from the pull request checkout.
+- **VS Code extension (Windows)**: opening a folder containing `fcg.exe` could run it. `fcg` is now started outside the folder, and the extension stays disabled in untrusted workspaces.
+- **`install --project`**: no longer writes through a symlink that leads outside the project.
+- **Secret files** (`.env*`, private keys, keystores) are never indexed, even under `force_include`.
+- **Repository configs**: symlinked `.fcg.toml`, `.fcgignore` and `fcg.workspace.toml` are refused, and TOML errors no longer quote the file.
+- **Workspace members** must be inside the workspace folder or be sibling projects. Set `FCG_WORKSPACE_ALLOW_EXTERNAL=1` for others.
+- A symlinked `.fcg/` leading outside the repository is refused.
+- **Installers verify the build attestation** when a signed-in GitHub CLI is present, and abort if it fails. `FCG_REQUIRE_ATTESTATION=1` makes it mandatory, `FCG_SKIP_ATTESTATION=1` turns it off.
+- **PR gate action** also verifies the build attestation, and fails if it cannot. Set `verify-attestation: "false"` to rely on the checksum alone.
+
+### Fixed
+- **Bounded parsing**: Tree-sitter parsing runs in a child process of `fcg`, ended after 5 s or 768 MiB (time limit only on Windows). The file is then indexed by text scan. A few KB of malformed source could previously use tens of GB.
+- A `use` declaration with `}` before `{` panicked and aborted indexing.
+- Wildcard re-export resolution took exponential time on densely re-exporting files.
+- `find --kind text` and `refs` returned different results from run to run on large result sets.
+- `diff` reported no changes under `diff.mnemonicPrefix` or `diff.noprefix`.
+- `install` could delete user text after an orphaned `<!-- fcg:start -->` line, and could corrupt a Codex `config.toml`.
+- `enrich` could record a verified edge for a substring of the callee, and shared edges between identical files. Existing edges are re-learned on the next run.
+- `lsp rename` could drop edits when a server spelled one file's URI two ways.
+- Neural search with a path prefix ignored symbols past the first 16,384 in the repository.
+- A language server that stopped reading its input could hang `fcg`; writes now time out and the server is restarted.
+- `install` failed on JSON configs with comments. It now edits them in place, keeping comments and key order.
+- `install.ps1` replaced `%VAR%` entries in the user `PATH` with their current values.
+
+### Changed
+- Dependencies, pinned GitHub Actions and the extension's TypeScript (now 7.x) updated to their latest releases.
+- A Tree-sitter grammar upgrade now invalidates cached parse results.
+- **Breaking:** the VS Code extension now needs VS Code 1.150 or later. Editors and forks on an older VS Code base cannot install it.
+
 ## [0.9.0] - 2026-12-20
 
 ### Changed

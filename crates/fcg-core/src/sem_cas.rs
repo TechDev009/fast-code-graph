@@ -36,6 +36,16 @@ pub struct SemanticEdgeRecord {
 /// Map from source repo-relative file path to its LSP-verified call edge records.
 pub type EdgeOverlayMap = HashMap<String, Vec<SemanticEdgeRecord>>;
 
+/// Cache key for a file's verified edges. The path is part of it because identical files in
+/// different directories resolve their imports differently.
+pub fn edges_key(rel_path: &str, file_hash: &[u8; 32]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(rel_path.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(file_hash);
+    *hasher.finalize().as_bytes()
+}
+
 /// Lock-free, multi-worktree-safe semantic sidecar store.
 #[derive(Debug, Clone)]
 pub struct SemCasStore {
@@ -114,11 +124,12 @@ impl SemCasStore {
         }
         let mut out = HashMap::new();
         for (rel_path, hash) in entries {
-            let name = format!("{}.sem", hex_encode(&Self::entry_key(NS_LSP_EDGES, hash)));
+            let key = edges_key(rel_path, hash);
+            let name = format!("{}.sem", hex_encode(&Self::entry_key(NS_LSP_EDGES, &key)));
             if !present.contains(&name) {
                 continue;
             }
-            if let Some(mut records) = self.get::<Vec<SemanticEdgeRecord>>(NS_LSP_EDGES, hash) {
+            if let Some(mut records) = self.get::<Vec<SemanticEdgeRecord>>(NS_LSP_EDGES, &key) {
                 records
                     .retain(|r| current.get(r.target_rel_path.as_str()) == Some(&&r.target_hash));
                 if !records.is_empty() {
@@ -203,5 +214,28 @@ mod tests {
 
         SemCasStore::purge(store.root()).expect("purge");
         assert!(!store.exists());
+    }
+
+    #[test]
+    fn identical_files_do_not_share_verified_edges() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SemCasStore::new(dir.path().join("cas-sem"));
+        let hash = [1; 32];
+        let edge = SemanticEdgeRecord {
+            line: 1,
+            callee: "run".to_owned(),
+            target_rel_path: "t.ts".to_owned(),
+            target_line: 1,
+            target_hash: [2; 32],
+        };
+        store
+            .put(NS_LSP_EDGES, &edges_key("a/x.ts", &hash), &vec![edge])
+            .expect("put");
+        let overlays = store.load_edge_overlays(&[
+            ("a/x.ts".to_owned(), hash),
+            ("b/x.ts".to_owned(), hash),
+            ("t.ts".to_owned(), [2; 32]),
+        ]);
+        assert_eq!(overlays.keys().collect::<Vec<_>>(), ["a/x.ts"]);
     }
 }

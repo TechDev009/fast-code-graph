@@ -16,6 +16,7 @@ pub mod health;
 pub mod hotspots;
 pub mod ids;
 pub mod ir;
+pub mod isolate;
 pub mod mermaid;
 #[cfg(feature = "neural")]
 pub mod neural;
@@ -43,9 +44,9 @@ pub(crate) use engine::search::is_test_path;
 pub use engine::{dedent_and_collapse_slice, Engine};
 pub use error::FcgError;
 pub(crate) use fs_guard::{
-    is_safe_rel_path, open_regular_file, read_bounded_bytes, read_confined_text, ScanBudget,
+    is_safe_rel_path, open_regular_file, read_bounded_bytes, read_confined_text, scan_in_order,
 };
-pub(crate) use git::is_safe_git_ref;
+pub(crate) use git::{git_command, is_safe_git_ref, output_capped};
 pub(crate) use seeds::resolve_slice_symbols;
 pub use threads::limit_worker_threads;
 pub(crate) use threads::worker_thread_limit;

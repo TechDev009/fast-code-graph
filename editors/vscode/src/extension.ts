@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
@@ -42,10 +43,14 @@ function getWorkspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-async function runFcg(args: string[], cwd: string, timeoutMs = 30_000): Promise<string> {
+// Windows looks in the working directory before PATH, so starting `fcg` inside the opened folder
+// would run a `fcg.exe` shipped with it. The folder is always passed as an argument instead.
+const SPAWN_CWD = os.homedir();
+
+async function runFcg(args: string[], timeoutMs = 30_000): Promise<string> {
   const bin = getBinaryPath();
   const { stdout } = await execFileAsync(bin, args, {
-    cwd,
+    cwd: SPAWN_CWD,
     timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
   });
@@ -113,7 +118,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     try {
-      const out = await runFcg(["status", root, "--json"], root, 10_000);
+      const out = await runFcg(["status", root, "--json"], 10_000);
       const data = JSON.parse(out) as FcgStatusJson;
       const files = data.indexed_files ?? 0;
       const bytes = [
@@ -154,42 +159,28 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  // 2. Native VS Code MCP Server Definition Provider (VS Code 1.99+ / Copilot / compatible forks)
+  // 2. Native VS Code MCP Server Definition Provider
   const cfg = vscode.workspace.getConfiguration("fcg");
   if (cfg.get<boolean>("enableMcpProvider", true)) {
-    const lmAny = vscode.lm as unknown as {
-      registerMcpServerDefinitionProvider?: (
-        id: string,
-        provider: {
-          provideMcpServerDefinitions: () => unknown[];
-        }
-      ) => vscode.Disposable;
-    };
-    const McpStdioCtor = (vscode as unknown as {
-      McpStdioServerDefinition?: new (
-        label: string,
-        command: string,
-        args?: string[],
-        env?: Record<string, string | number | null>,
-        version?: string
-      ) => unknown;
-    }).McpStdioServerDefinition;
-
-    if (lmAny?.registerMcpServerDefinitionProvider && McpStdioCtor) {
-      const providerDisposable = lmAny.registerMcpServerDefinitionProvider(
-        "fcg.mcpServerProvider",
-        {
-          provideMcpServerDefinitions: () => {
-            const root = getWorkspaceRoot();
-            const args = root ? ["mcp", root] : ["mcp", "."];
-            return [
-              new McpStdioCtor("Fast Code Graph (fcg)", getBinaryPath(), args, undefined, String(context.extension.packageJSON.version)),
-            ];
-          },
-        }
-      );
-      context.subscriptions.push(providerDisposable);
-    }
+    context.subscriptions.push(
+      vscode.lm.registerMcpServerDefinitionProvider("fcg.mcpServerProvider", {
+        provideMcpServerDefinitions: () => {
+          const root = getWorkspaceRoot();
+          if (!root) {
+            return [];
+          }
+          const server = new vscode.McpStdioServerDefinition(
+            "Fast Code Graph (fcg)",
+            getBinaryPath(),
+            ["mcp", root],
+            undefined,
+            String(context.extension.packageJSON.version)
+          );
+          server.cwd = vscode.Uri.file(SPAWN_CWD);
+          return [server];
+        },
+      })
+    );
   }
 
   // 3. Command: FCG: Find Symbol or Text
@@ -208,7 +199,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const out = await runFcg(["find", "--path", root, "--", query.trim()], root);
+        const out = await runFcg(["find", "--path", root, "--", query.trim()]);
         const hits = out
           .split(/\r?\n/)
           .map(parseLocationLine)
@@ -256,7 +247,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const out = await runFcg(["impact", "--path", root, "--", target.trim()], root);
+        const out = await runFcg(["impact", "--path", root, "--", target.trim()]);
         output.clear();
         output.appendLine(out);
         output.show(true);
@@ -297,7 +288,7 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         async () => {
           try {
-            const out = await runFcg(["index", root], root, 120_000);
+            const out = await runFcg(["index", root], 120_000);
             output.appendLine(out);
             await refreshStatus();
             void vscode.window.showInformationMessage("Fast Code Graph: Workspace index updated.");
@@ -318,7 +309,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       try {
-        const out = await runFcg(["doctor", root], root);
+        const out = await runFcg(["doctor", root]);
         output.clear();
         output.appendLine(out);
         output.show(true);

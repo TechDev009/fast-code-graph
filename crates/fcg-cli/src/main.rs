@@ -2,6 +2,7 @@ mod edit;
 mod edit_lsp;
 mod install;
 mod lsp;
+mod memory;
 mod semantic;
 mod semantic_args;
 mod ui;
@@ -18,6 +19,15 @@ use crate::args::{Cli, Command};
 use crate::commands::*;
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == fcg_core::isolate::WORKER_ARG)
+    {
+        return fcg_core::isolate::run_worker(memory::footprint_bytes);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        fcg_core::isolate::enable(exe);
+    }
     // Windows defaults to a 1 MiB main-thread stack, which debug builds of `clap` + `Engine::sync`
     // can overflow; run on an 8 MiB stack consistently across platforms.
     match std::thread::Builder::new()

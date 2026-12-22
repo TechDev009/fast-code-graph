@@ -28,7 +28,7 @@ pub(crate) const FCG_AGENT_RULE: &str = "\
   - `fcg enrich [PATH]` / `fcg verify-edit`: cache LSP-verified call edges in `cas-sem/` and run in-memory speculative LSP checks on proposed edits + 1-hop callers before touching disk.
 - **Use `fcg lsp` for compiler-grade semantics** (36 built-in languages; custom servers via hardened `~/.config/fcg/lsp.toml`):
   - `fcg lsp status .`: check which language servers are installed and running.
-  - `fcg lsp diagnostics <file> [--severity error]` (`fcg_lsp_diagnostics` in MCP): run this **instead of** `cargo check` / `tsc` / `go build` / `pytest` to inspect compiler errors and warnings on the file you edited without flooding context with full build logs.
+  - `fcg lsp diagnostics <file> [--severity error]` (`fcg_lsp_diagnostics` in MCP): run this **instead of** `cargo check` / `tsc` / `go build` / `pytest` to inspect compiler errors and warnings on the file you edited without flooding context with full build logs. For Rust, `cargo check` errors appear only when the user set `FCG_LSP_TRUST_WORKSPACE=1`; otherwise run `cargo check`.
   - `fcg lsp hover <file> --line L --col C` / `fcg lsp definition <file> --line L --col C` (`fcg_lsp_definition`): inspect inferred types, signatures, and exact cross-module definitions at the diagnostic's line/col without reading dependency files.
   - `fcg lsp references <file> --line L --col C` / `fcg lsp calls <file> --line L --col C`: find compiler-verified usages and incoming/outgoing call hierarchies.
   - `fcg lsp symbols <file>`: list compiler-resolved symbols in a file.
@@ -218,6 +218,7 @@ pub(crate) fn has_tracked_rule_files(project_root: &Path) -> bool {
     let Ok(output) = std::process::Command::new("git")
         .arg("-C")
         .arg(project_root)
+        .args(["-c", "core.fsmonitor=false"])
         .args(["ls-files", "--", "CLAUDE.md", "AGENTS.md"])
         .output()
     else {
@@ -284,18 +285,31 @@ pub(crate) fn remove_claude_allow(path: &Path) -> Result<bool, FcgError> {
     Ok(true)
 }
 
+/// A block is a start marker line paired with the next end marker line. An orphaned marker, or
+/// one quoted in prose, must not take the user's text with it.
 pub(crate) fn strip_marked_block(
     content: &str,
     start_marker: &str,
     end_marker: &str,
 ) -> (String, bool) {
-    let Some(start_idx) = content.find(start_marker) else {
+    let mut offset = 0;
+    let mut start = None;
+    let mut block = None;
+    for line in content.split_inclusive('\n') {
+        let marker = line.trim_start_matches('\u{feff}').trim();
+        if marker == start_marker {
+            start = Some(offset);
+        } else if marker == end_marker {
+            if let Some(begin) = start {
+                block = Some((begin, offset + line.len()));
+                break;
+            }
+        }
+        offset += line.len();
+    }
+    let Some((start_idx, end_idx)) = block else {
         return (content.to_owned(), false);
     };
-    let Some(rel_end) = content[start_idx..].find(end_marker) else {
-        return (content.to_owned(), false);
-    };
-    let end_idx = start_idx + rel_end + end_marker.len();
     let mut out = String::with_capacity(content.len());
     out.push_str(content[..start_idx].trim_end());
     let rest = content[end_idx..].trim_start_matches(['\r', '\n']);

@@ -4,7 +4,6 @@
 //! single-pass comment- and string-literal-aware scanner to classify every occurrence
 //! as a `Write`, `Read`, or `Decl` with zero index-format bloat.
 
-use rayon::prelude::*;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,7 @@ use crate::budget::BudgetedWriter;
 use crate::graph::CodeGraph;
 use crate::ids::FileId;
 use crate::ir::SymbolKind;
-use crate::{read_confined_text, walker, Engine, FcgError, ScanBudget};
+use crate::{read_confined_text, scan_in_order, walker, Engine, FcgError};
 
 /// Hard cap on candidate files scanned per reference query.
 const MAX_REF_SCAN_FILES: usize = 1_500;
@@ -170,70 +169,49 @@ pub fn find_references(
         scan_files.iter().map(|(_, p)| *p),
     )?;
 
-    let budget = ScanBudget::new(MAX_REF_SCAN_BYTES, MAX_REF_HITS, false);
     let repo_root = &engine.paths.repo_root;
     let max_file_bytes = engine.config.index.max_file_size_bytes;
 
-    let per_file_hits: Vec<Vec<RefHit>> = scan_files
-        .par_iter()
-        .filter_map(|&(fid, path)| {
-            if budget.exhausted() || !readable.contains(path) {
-                return None;
-            }
+    let (found, capped) = scan_in_order(
+        &scan_files,
+        MAX_REF_SCAN_BYTES,
+        MAX_REF_HITS,
+        |&(fid, path)| {
             let content = read_confined_text(&readable, repo_root, path, max_file_bytes)?;
-            budget.record_bytes(content.len());
-
-            let raw_hits = scan_file_references(&content, &segments, uses_hash_comments(path));
-            if raw_hits.is_empty() {
-                return None;
-            }
-            let mut local = Vec::new();
-            for (line_no, col_no, access, snippet) in raw_hits {
-                if !access_filter.matches(access) {
-                    continue;
-                }
-                if !budget.claim_hit() {
-                    break;
-                }
-                let enclosing = find_enclosing_symbol(&graph, fid, line_no);
-                local.push(RefHit {
-                    path: path.to_owned(),
-                    line: line_no,
-                    column: col_no,
-                    access,
-                    enclosing,
-                    snippet,
-                });
-            }
-            (!local.is_empty()).then_some(local)
-        })
-        .collect();
-
-    if budget.was_capped() {
-        truncated = true;
-    }
+            let local: Vec<RefHit> =
+                scan_file_references(&content, &segments, uses_hash_comments(path))
+                    .into_iter()
+                    .filter(|(_, _, access, _)| access_filter.matches(*access))
+                    .take(MAX_REF_HITS + 1)
+                    .map(|(line, column, access, snippet)| RefHit {
+                        path: path.to_owned(),
+                        line,
+                        column,
+                        access,
+                        enclosing: find_enclosing_symbol(&graph, fid, line),
+                        snippet,
+                    })
+                    .collect();
+            Some((content.len(), local))
+        },
+    );
+    truncated |= capped;
 
     let mut hits: Vec<RefHit> = Vec::new();
     let mut seen: HashSet<(String, u32, u32)> = HashSet::new();
     let mut writes = 0usize;
     let mut reads = 0usize;
     let mut decls = 0usize;
-    for batch in per_file_hits {
-        for hit in batch {
-            if !seen.insert((hit.path.clone(), hit.line, hit.column)) {
-                continue;
-            }
-            match hit.access {
-                RefAccessKind::Write => writes += 1,
-                RefAccessKind::Read => reads += 1,
-                RefAccessKind::Decl => decls += 1,
-            }
-            hits.push(hit);
-            if hits.len() >= MAX_REF_HITS {
-                truncated = true;
-                break;
-            }
+    for hit in found {
+        if !seen.insert((hit.path.clone(), hit.line, hit.column)) {
+            continue;
         }
+        match hit.access {
+            RefAccessKind::Write => writes += 1,
+            RefAccessKind::Read => reads += 1,
+            RefAccessKind::Decl => decls += 1,
+        }
+        hits.push(hit);
     }
 
     // Order writes first, then decls, then reads; deterministic path + line tie-break.

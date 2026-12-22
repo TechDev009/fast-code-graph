@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use fcg_core::edit::{SymbolEditOp, SymbolEditRequest};
-use fcg_core::sem_cas::{SemanticEdgeRecord, NS_LSP_EDGES};
+use fcg_core::sem_cas::{edges_key, SemanticEdgeRecord, NS_LSP_EDGES};
 use fcg_core::{Engine, FcgError};
 use fcg_lsp::security::{
     canonicalize_root, is_sensitive_rel_path, read_bounded_utf8, resolve_contained_file,
@@ -135,15 +135,16 @@ pub(crate) fn run_enrich(args: EnrichArgs, no_sync: bool) -> Result<(), FcgError
     }
 
     let mut files_updated = 0usize;
-    for ((_file_path, file_hash), new_records) in verified_by_file {
+    for ((file_path, file_hash), new_records) in verified_by_file {
+        let key = edges_key(&file_path, &file_hash);
         let mut merged: Vec<SemanticEdgeRecord> = sem_cas
-            .get::<Vec<SemanticEdgeRecord>>(NS_LSP_EDGES, &file_hash)
+            .get::<Vec<SemanticEdgeRecord>>(NS_LSP_EDGES, &key)
             .unwrap_or_default();
         for rec in new_records {
             merged.retain(|r| !(r.line == rec.line && r.callee == rec.callee));
             merged.push(rec);
         }
-        sem_cas.put(NS_LSP_EDGES, &file_hash, &merged)?;
+        sem_cas.put(NS_LSP_EDGES, &key, &merged)?;
         files_updated += 1;
     }
 
@@ -180,10 +181,39 @@ fn find_callee_col_1based(
     }
     let lines = cache.get(rel_path)?;
     let line_text = lines.get(line_1based.saturating_sub(1) as usize)?;
-    let byte_pos = line_text.find(callee)?;
+    let byte_pos = callee_offset(line_text, callee)?;
     // LSP columns are UTF-16 code units, not chars or bytes.
     let col_utf16 = line_text[..byte_pos].encode_utf16().count();
     u32::try_from(col_utf16.saturating_add(1)).ok()
+}
+
+/// Byte offset of `callee` as a whole identifier, preferring a call, so `get` is not resolved
+/// inside `widget.get()`'s receiver and recorded as a verified edge.
+fn callee_offset(line: &str, callee: &str) -> Option<usize> {
+    if callee.is_empty() {
+        return None;
+    }
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let whole: Vec<usize> = line
+        .match_indices(callee)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            !line[..at].chars().next_back().is_some_and(is_ident)
+                && !line[at + callee.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_ident)
+        })
+        .collect();
+    whole
+        .iter()
+        .copied()
+        .find(|&at| {
+            line[at + callee.len()..]
+                .trim_start()
+                .starts_with(['(', '<', '!'])
+        })
+        .or_else(|| whole.first().copied())
 }
 
 fn emit_enrich(summary: &EnrichSummary, as_json: bool) -> Result<(), FcgError> {
@@ -494,6 +524,14 @@ pub(crate) fn run_query_cmd(args: QueryArgs, no_sync: bool) -> Result<(), FcgErr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn callee_offset_skips_substrings_and_prefers_calls() {
+        let at = |line| super::callee_offset(line, "get");
+        assert_eq!(at("widget.get()"), Some(7));
+        assert_eq!(at("let get = map.get(k)"), Some(14));
+        assert_eq!(at("forget(x)"), None);
+    }
+
     use super::*;
 
     #[test]

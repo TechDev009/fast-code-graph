@@ -1,0 +1,251 @@
+//! Reads `package.json`, `tsconfig.json` and `Cargo.toml` into the resolver's tables.
+
+use super::normalize_joined_path;
+use super::WorkspaceResolver;
+use std::fs;
+use std::path::Path;
+
+impl WorkspaceResolver {
+    pub(super) fn load_ts_packages(&mut self, repo_root: &Path, files: &[String]) {
+        for rel in files {
+            if !rel.ends_with("package.json") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(repo_root.join(rel)) else {
+                continue;
+            };
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let Some(pkg_name) = json.get("name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let pkg_dir = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
+
+            // Prefer `src/index.ts` when present, else `exports` / `main` / `module`.
+            let default_src = normalize_joined_path(pkg_dir, "src/index.ts");
+            if self.file_id(&default_src).is_some() {
+                self.ts_package_exports
+                    .insert(pkg_name.to_owned(), default_src);
+            } else if let Some(main) = json
+                .get("module")
+                .or_else(|| json.get("main"))
+                .and_then(serde_json::Value::as_str)
+            {
+                let mapped = map_dist_to_src(&normalize_joined_path(pkg_dir, main));
+                self.ts_package_exports.insert(pkg_name.to_owned(), mapped);
+            }
+
+            if let Some(exports) = json.get("exports").and_then(serde_json::Value::as_object) {
+                for (subpath, val) in exports {
+                    let target_str = extract_export_target(val);
+                    let Some(target_raw) = target_str else {
+                        continue;
+                    };
+                    let joined = normalize_joined_path(pkg_dir, target_raw);
+                    let mapped = map_dist_to_src(&joined);
+                    let full_spec = if subpath == "." {
+                        pkg_name.to_owned()
+                    } else if let Some(rest) = subpath.strip_prefix("./") {
+                        format!("{pkg_name}/{rest}")
+                    } else {
+                        continue;
+                    };
+                    self.ts_package_exports.insert(full_spec, mapped);
+                }
+            }
+        }
+    }
+
+    pub(super) fn load_tsconfig_paths(&mut self, repo_root: &Path) {
+        let Ok(canon_root) = fs::canonicalize(repo_root) else {
+            return;
+        };
+        let mut current = Some(repo_root.join("tsconfig.json"));
+        let mut depth = 0usize;
+        while let Some(path) = current {
+            if depth >= 6 || !path.is_file() {
+                break;
+            }
+            // Prevent malicious `tsconfig.json` `extends` from escaping the repository root.
+            let Ok(canon_path) = fs::canonicalize(&path) else {
+                break;
+            };
+            if !canon_path.starts_with(&canon_root) {
+                break;
+            }
+            depth += 1;
+            let Ok(text) = fs::read_to_string(&path) else {
+                break;
+            };
+            let cleaned = strip_json_comments(&text);
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+                break;
+            };
+            let base_dir = path.parent().unwrap_or(repo_root);
+            let rel_base = base_dir
+                .strip_prefix(repo_root)
+                .unwrap_or_else(|_| Path::new(""));
+
+            if let Some(opts) = json
+                .get("compilerOptions")
+                .and_then(serde_json::Value::as_object)
+            {
+                let base_url = opts
+                    .get("baseUrl")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(".");
+                if let Some(paths) = opts.get("paths").and_then(serde_json::Value::as_object) {
+                    for (alias, targets) in paths {
+                        let Some(first) = targets
+                            .as_array()
+                            .and_then(|arr| arr.first())
+                            .and_then(serde_json::Value::as_str)
+                        else {
+                            continue;
+                        };
+                        let alias_prefix = alias.trim_end_matches('*');
+                        let target_prefix = first.trim_end_matches('*');
+                        let mut joined =
+                            normalize_joined_path(&rel_base.join(base_url), target_prefix);
+                        // Normalizing drops the separator that `@/*` -> `./src/*` depends on.
+                        let takes_path = first.ends_with('*')
+                            && (target_prefix.is_empty() || target_prefix.ends_with('/'));
+                        if takes_path && !joined.is_empty() {
+                            joined.push('/');
+                        }
+                        self.ts_path_aliases.push((alias_prefix.to_owned(), joined));
+                    }
+                }
+            }
+
+            current = json
+                .get("extends")
+                .and_then(serde_json::Value::as_str)
+                .map(|ext| base_dir.join(ext));
+        }
+    }
+
+    pub(super) fn load_rust_crates(&mut self, repo_root: &Path, files: &[String]) {
+        for rel in files {
+            if !rel.ends_with("Cargo.toml") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(repo_root.join(rel)) else {
+                continue;
+            };
+            let Ok(val) = toml::from_str::<toml::Value>(&text) else {
+                continue;
+            };
+            let Some(name) = val
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml::Value::as_str)
+            else {
+                continue;
+            };
+            let crate_dir = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
+            let lib_rs = normalize_joined_path(crate_dir, "src/lib.rs");
+            let main_rs = normalize_joined_path(crate_dir, "src/main.rs");
+            let root_file = if self.file_id(&lib_rs).is_some() {
+                lib_rs
+            } else if self.file_id(&main_rs).is_some() {
+                main_rs
+            } else {
+                continue;
+            };
+            let norm_name = name.replace('-', "_");
+            let dir_str = normalize_joined_path(crate_dir, "");
+            self.rust_crate_roots.insert(norm_name, root_file.clone());
+            self.rust_crate_dirs.push((dir_str, root_file));
+        }
+        // Sort longest crate dir first so nested crates match before parent dirs.
+        self.rust_crate_dirs
+            .sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    }
+}
+
+fn extract_export_target(val: &serde_json::Value) -> Option<&str> {
+    if let Some(s) = val.as_str() {
+        return Some(s);
+    }
+    let obj = val.as_object()?;
+    for key in ["source", "bun", "import", "default", "types"] {
+        if let Some(v) = obj.get(key) {
+            if let Some(s) = extract_export_target(v) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn map_dist_to_src(path: &str) -> String {
+    if let Some(rest) = path.replace("/dist/", "/src/").strip_suffix(".d.ts") {
+        return format!("{rest}.ts");
+    }
+    let swapped = path.replace("/dist/", "/src/");
+    if let Some(rest) = swapped.strip_suffix(".js") {
+        format!("{rest}.ts")
+    } else {
+        swapped
+    }
+}
+
+/// Reduces `tsconfig.json`'s JSON-with-comments to JSON: drops comments and trailing commas.
+fn strip_json_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('/', Some('/')) => while chars.next_if(|&n| n != '\n').is_some() {},
+            ('/', Some('*')) => {
+                chars.next();
+                let mut previous = ' ';
+                for n in chars.by_ref() {
+                    if previous == '*' && n == '/' {
+                        break;
+                    }
+                    previous = n;
+                }
+                out.push(' ');
+            }
+            ('}' | ']', _) => {
+                let kept = out.trim_end().len();
+                if out[..kept].ends_with(',') {
+                    out.remove(kept - 1);
+                }
+                out.push(c);
+            }
+            _ => {
+                in_string = c == '"';
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_json_comments;
+
+    #[test]
+    fn jsonc_becomes_json_and_strings_survive() {
+        let cleaned =
+            strip_json_comments("{ /* a */ \"@/*\": [\"./src/*\"], // b\n \"u\": \"http://x\",\n}");
+        let value: serde_json::Value = serde_json::from_str(&cleaned).unwrap();
+        assert_eq!(value["@/*"][0], "./src/*");
+        assert_eq!(value["u"], "http://x");
+    }
+}

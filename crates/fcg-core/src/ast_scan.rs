@@ -54,6 +54,13 @@ pub(crate) fn scan_candidates(
 
 /// Parses `bytes` with the Tree-sitter grammar for `lang`; `None` when unsupported or unparsable.
 pub(crate) fn parse_tree(lang: Lang, bytes: &[u8]) -> Option<(Language, Tree)> {
+    if !crate::isolate::parse_is_safe(lang, bytes) {
+        return None;
+    }
+    parse_tree_in_process(lang, bytes)
+}
+
+pub(crate) fn parse_tree_in_process(lang: Lang, bytes: &[u8]) -> Option<(Language, Tree)> {
     let ts_lang = ts_language_for_lang(lang)?;
     let mut parser = Parser::new();
     parser.set_language(&ts_lang).ok()?;

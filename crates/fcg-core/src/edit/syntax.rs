@@ -20,6 +20,13 @@ pub(crate) fn check_syntax_regression(
     new_bytes: &[u8],
 ) -> Option<SyntaxRegression> {
     let ts_lang = ts_language_for_lang(lang)?;
+    if !crate::isolate::parse_is_safe(lang, old_bytes) {
+        return None;
+    }
+    // An edit that makes the file unparsable within limits is a regression, not a skipped check.
+    if !crate::isolate::parse_is_safe(lang, new_bytes) {
+        return Some((0, 1, None));
+    }
     let (old_count, _) = count_syntax_errors(&ts_lang, old_bytes)?;
     let (new_count, first_pos) = count_syntax_errors(&ts_lang, new_bytes)?;
     Some((old_count, new_count, first_pos))

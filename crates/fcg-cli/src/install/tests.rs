@@ -294,3 +294,88 @@ fn detects_git_tracked_rule_files() {
     assert!(add.status.success());
     assert!(has_tracked_rule_files(&repo));
 }
+
+#[test]
+fn orphaned_marker_never_swallows_user_text() {
+    use crate::install::rules::{strip_marked_block, FCG_RULE_END, FCG_RULE_START};
+    let strip = |text: &str| strip_marked_block(text, FCG_RULE_START, FCG_RULE_END);
+    let text = format!("a\n{FCG_RULE_START}\nNOTES\n{FCG_RULE_START}\nrule\n{FCG_RULE_END}\nz\n");
+    let (out, changed) = strip(&text);
+    assert!(changed && out.contains("NOTES") && out.contains('z') && !out.contains("rule"));
+    let prose = format!("see `{FCG_RULE_START}` and `{FCG_RULE_END}`\n");
+    assert_eq!(strip(&prose), (prose.clone(), false));
+}
+
+#[cfg(unix)]
+#[test]
+fn project_writes_cannot_escape_through_a_symlink() {
+    use crate::install::fs_util::{confine_writes, write_atomic};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).expect("mkdir");
+    let victim = dir.path().join("victim");
+    std::fs::write(&victim, "keep").expect("write");
+    std::os::unix::fs::symlink(&victim, project.join("file")).expect("symlink");
+    std::os::unix::fs::symlink(dir.path(), project.join("dir")).expect("symlink");
+    std::os::unix::fs::symlink("../missing", project.join("dangling")).expect("symlink");
+    std::os::unix::fs::symlink("AGENTS.md", project.join("CLAUDE.md")).expect("symlink");
+
+    let _confine = confine_writes(Some(&project));
+    for name in ["file", "dir/victim", "dangling"] {
+        assert!(write_atomic(&project.join(name), b"x").is_err(), "{name}");
+    }
+    assert_eq!(std::fs::read_to_string(&victim).expect("read"), "keep");
+    assert!(!dir.path().join("missing").exists());
+    write_atomic(&project.join("CLAUDE.md"), b"x").expect("in-project symlink");
+}
+
+#[test]
+fn codex_edit_refuses_to_disturb_other_settings() {
+    use crate::install::config_toml::{remove_codex_toml, upsert_codex_toml};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let other = "[mcp_servers.fcg] # old\ncommand = \"x\"\n\n[profile] # mine\nmodel = \"m\"\n";
+    std::fs::write(&path, other).expect("write");
+    assert!(remove_codex_toml(&path).expect("remove"));
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read"),
+        "[profile] # mine\nmodel = \"m\"\n"
+    );
+    let inline = "mcp_servers = { other = { command = \"o\" } }\n";
+    std::fs::write(&path, inline).expect("write");
+    assert!(upsert_codex_toml(&path, "fcg").is_err());
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), inline);
+}
+
+#[test]
+fn commented_config_keeps_comments_through_install_and_uninstall() {
+    use crate::install::config_json::{remove_json_key_mcp, upsert_zed_settings};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("settings.json");
+    let original =
+        "// mine\n{\n  \"theme\": \"x\", // keep\n  /* servers */\n  \"context_servers\": {},\n}\n";
+    std::fs::write(&path, original).expect("write");
+    upsert_zed_settings(&path, "fcg").expect("install");
+    let installed = std::fs::read_to_string(&path).expect("read");
+    for kept in ["// mine", "// keep", "/* servers */", "\"fcg\""] {
+        assert!(installed.contains(kept), "{kept} in {installed}");
+    }
+    assert!(installed.find("theme") < installed.find("context_servers"));
+    assert!(remove_json_key_mcp(&path, "context_servers").expect("uninstall"));
+    let removed = std::fs::read_to_string(&path).expect("read");
+    assert!(
+        removed.contains("// keep") && !removed.contains("fcg"),
+        "{removed}"
+    );
+}
+
+#[test]
+fn ambiguous_config_is_left_alone() {
+    use crate::install::config_json::upsert_json_mcp;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("mcp.json");
+    let twice = "{ \"mcpServers\": {}, \"mcpServers\": {} }\n";
+    std::fs::write(&path, twice).expect("write");
+    assert!(upsert_json_mcp(&path, "fcg").is_err());
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), twice);
+}

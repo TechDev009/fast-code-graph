@@ -170,6 +170,20 @@ pub(crate) fn resolve_exported_symbol(
     reexports: &ReexportMap,
     depth: u8,
 ) -> Option<SymbolId> {
+    let mut visited = HashMap::new();
+    search_exports(file_id, name, file_exports, reexports, depth, &mut visited)
+}
+
+/// `visited` holds the shallowest depth each failed `(file, name)` was searched from; without it
+/// wildcard re-exports revisit the same files exponentially often.
+fn search_exports<'a>(
+    file_id: FileId,
+    name: &'a str,
+    file_exports: &HashMap<(FileId, String), SymbolId>,
+    reexports: &'a ReexportMap,
+    depth: u8,
+    visited: &mut HashMap<(FileId, &'a str), u8>,
+) -> Option<SymbolId> {
     if depth > 8 {
         return None;
     }
@@ -177,20 +191,34 @@ pub(crate) fn resolve_exported_symbol(
         return Some(sym_id);
     }
     let list = reexports.get(&file_id)?;
+    if visited.get(&(file_id, name)).is_some_and(|&d| d <= depth) {
+        return None;
+    }
+    visited.insert((file_id, name), depth);
     for (target_fid, named_list, is_wildcard) in list {
         for (exported, orig) in named_list {
             if exported == name {
-                if let Some(found) =
-                    resolve_exported_symbol(*target_fid, orig, file_exports, reexports, depth + 1)
-                {
+                if let Some(found) = search_exports(
+                    *target_fid,
+                    orig,
+                    file_exports,
+                    reexports,
+                    depth + 1,
+                    visited,
+                ) {
                     return Some(found);
                 }
             }
         }
         if *is_wildcard {
-            if let Some(found) =
-                resolve_exported_symbol(*target_fid, name, file_exports, reexports, depth + 1)
-            {
+            if let Some(found) = search_exports(
+                *target_fid,
+                name,
+                file_exports,
+                reexports,
+                depth + 1,
+                visited,
+            ) {
                 return Some(found);
             }
         }
@@ -300,5 +328,26 @@ pub(crate) fn push_resolved_edges(
                 },
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod export_search_tests {
+    use super::*;
+
+    #[test]
+    fn dense_wildcard_reexports_finish() {
+        // Every file re-exports every other: unmemoized this is 39^8 visits.
+        let ids: Vec<FileId> = (0..40).map(FileId::from_index).collect();
+        let reexports: ReexportMap = ids
+            .iter()
+            .map(|&from| {
+                let to = ids.iter().filter(|&&t| t != from);
+                (from, to.map(|&t| (t, Vec::new(), true)).collect())
+            })
+            .collect();
+        assert!(
+            resolve_exported_symbol(ids[0], "missing", &HashMap::new(), &reexports, 0).is_none()
+        );
     }
 }

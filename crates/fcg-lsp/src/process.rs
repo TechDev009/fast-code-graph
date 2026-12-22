@@ -132,6 +132,8 @@ impl LspProcess {
                 unsafe {
                     libc::kill(-self.pgid, libc::SIGKILL);
                 }
+                // Once reaped the id can be reused, so a second call must not signal it.
+                self.pgid = 0;
             }
         }
         let _ = self.child.kill();

@@ -672,7 +672,7 @@ fn unwrap_rust_type_name(raw: &str) -> String {
 fn expand_use_tree(prefix: &str, expr: &str, out: &mut Vec<String>) {
     let expr = expr.trim();
     if let Some(open) = expr.find('{') {
-        if let Some(close) = expr.rfind('}') {
+        if let Some(close) = expr.rfind('}').filter(|&close| close > open) {
             let head = expr[..open].trim().trim_end_matches("::");
             let next_prefix = if prefix.is_empty() {
                 head.to_owned()
@@ -713,4 +713,9 @@ fn expand_use_tree(prefix: &str, expr: &str, out: &mut Vec<String>) {
     } else {
         out.push(format!("{prefix}::{expr}"));
     }
+}
+
+#[test]
+fn use_tree_closing_brace_before_opening_does_not_panic() {
+    expand_use_tree("", "a} b::{c", &mut Vec::new());
 }

@@ -4,8 +4,8 @@ use crate::graph::{CodeGraph, EdgeKind};
 use crate::ids::SymbolId;
 use crate::{is_safe_rel_path, resolve_slice_symbols, FcgError};
 
-use super::fs::is_sensitive_edit_path;
 use super::{BatchEditOp, ResolvedTarget, SymbolEditOp};
+use crate::fs_guard::is_sensitive_path;
 
 pub(crate) fn validate_op_body(op: SymbolEditOp, body: Option<&str>) -> Result<&str, FcgError> {
     match op {
@@ -36,7 +36,7 @@ pub(crate) fn resolve_edit_target(
             "invalid edit target: {raw_target}"
         )));
     }
-    if is_sensitive_edit_path(&rel_path) {
+    if is_sensitive_path(&rel_path) {
         return Err(FcgError::InvalidInput(format!(
             "refusing to edit sensitive path: {rel_path}"
         )));
