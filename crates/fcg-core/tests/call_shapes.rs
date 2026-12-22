@@ -61,7 +61,15 @@ const PHP: Files = &[(
 )];
 const SWIFT: Files = &[("lib/Svc.swift", "class Svc { func typedTarget() {} }\n")];
 
+const TS_NS: Files = &[
+    ("lib/util.ts", "export function plainTarget() {}\n"),
+    ("lib/index.ts", "export * as utilNs from './util'\n"),
+    ("lib/outer.ts", "export * from './index'\n"),
+];
+
 const CASES: &[(Files, &str, &str, &str)] = &[
+    (TS_NS, "app/main.ts", "import { utilNs } from '../lib'\nexport function caller() { utilNs.plainTarget() }\n", "plainTarget"),
+    (TS_NS, "app/main.ts", "import { utilNs as u } from '../lib/outer'\nexport function caller() { u.plainTarget() }\n", "plainTarget"),
     (PY_CHAIN, "app/main.py", "from lib.mid import Mid\nclass C(Mid):\n    def build_it(self):\n        super().build_it()\n", "lib/base.py#build_it"),
     (PHP, "app/Main.php", "<?php\nrequire \"../lib/Base.php\";\nclass Child extends Base { function render() {} function caller() { parent::render(); } }\n", "lib/Base.php#render"),
     (PHP, "app/Main.php", "<?php\nrequire \"../lib/Base.php\";\nfunction caller(Base|null $b) { $b->typedTarget(); }\n", "typedTarget"),

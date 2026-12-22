@@ -1,0 +1,55 @@
+//! A typed receiver reaches its own class's method and not the same-named one elsewhere.
+
+use std::fs;
+
+use fcg_core::graph::ImpactDirection;
+use fcg_core::Engine;
+use tempfile::tempdir;
+
+/// `(right file, wrong file, caller file, method)`, each as a path and its source.
+type Case = ([(&'static str, &'static str); 3], &'static str);
+
+const GO_MOD: &str = "module demo\n";
+const GO_SVC: &str = "package right\n\ntype Svc struct{}\n\nfunc NewSvc() (*Svc, error) { return nil, nil }\n\nfunc (s *Svc) Do() {}\n";
+const GO_OTHER: &str = "package wrong\n\ntype Other struct{}\n\nfunc (o *Other) Do() {}\n";
+
+const CASES: &[Case] = &[
+    ([("right/svc.py", "class Svc:\n    def run(self):\n        pass\n"), ("wrong/other.py", "class Other:\n    def run(self):\n        pass\n"), ("app/main.py", "from right.svc import Svc\nfrom wrong.other import Other\nclass M:\n    def __init__(self):\n        self.s = Svc()\n    def go(self):\n        self.s.run()\n")], "run"),
+    ([("right/svc.rb", "class Svc\n  def run\n  end\nend\n"), ("wrong/other.rb", "class Other\n  def run\n  end\nend\n"), ("app/main.rb", "require_relative '../right/svc'\nrequire_relative '../wrong/other'\nclass M\n  def initialize\n    @s = Svc.new\n  end\n  def go\n    @s.run\n  end\nend\n")], "run"),
+    ([("right/svc.php", "<?php\nclass Svc { function run() {} }\n"), ("wrong/other.php", "<?php\nclass Other { function run() {} }\n"), ("app/main.php", "<?php\nrequire \"../right/svc.php\";\nrequire \"../wrong/other.php\";\nclass M { function __construct() { $this->s = new Svc(); } function go() { $this->s->run(); } }\n")], "run"),
+    ([("right/svc.go", GO_SVC), ("wrong/other.go", GO_OTHER), ("app/main.go", "package app\n\nimport \"demo/right\"\n\nfunc Go() { s := &right.Svc{}; s.Do() }\n")], "Do"),
+    ([("right/svc.go", GO_SVC), ("wrong/other.go", GO_OTHER), ("app/main.go", "package app\n\nimport \"demo/right\"\n\nfunc Go() { s, err := right.NewSvc(); _ = err; s.Do() }\n")], "Do"),
+    ([("right/svc.cs", "namespace Right { public class Base { public void Run() {} } }\n"), ("wrong/other.cs", "namespace Wrong { public class Other { public void Run() {} } }\n"), ("app/main.cs", "using Right;\nclass M : Base { void Go() { this.Run(); } }\n")], "Run"),
+    ([("right/svc.cpp", "class Base { public: void run() {} };\n"), ("wrong/other.cpp", "class Other { public: void run() {} };\n"), ("app/main.cpp", "#include \"../right/svc.cpp\"\nclass M : public Base { public: void go() { this->run(); } };\n")], "run"),
+    ([("right/svc.cpp", "class Svc { public: void run(); };\nvoid Svc::run() {}\n"), ("wrong/other.cpp", "class Other { public: void run(); };\nvoid Other::run() {}\n"), ("app/main.cpp", "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nvoid go(Svc* s) { s->run(); }\n")], "run"),
+    ([("right/svc.ts", "export class Base { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import { Base } from '../right/svc'\nexport class M extends Base { run() { super.run() } }\n")], "run"),
+    ([("right/svc.ts", "export class Base { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import * as r from '../right/svc'\nexport class M extends r.Base { go() { this.run() } }\n")], "run"),
+];
+
+#[test]
+fn a_typed_receiver_reaches_its_own_class() {
+    let mut failed = Vec::new();
+    for &(files, method) in CASES {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("go.mod"), GO_MOD).unwrap();
+        for (rel, content) in files {
+            let full = dir.path().join(rel);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, content).unwrap();
+        }
+        let engine = Engine::open(dir.path()).unwrap();
+        engine.sync().unwrap();
+        let [(right, _), (wrong, _), (caller, source)] = files;
+        let calls = |file: &str| {
+            let target = format!("{file}#{method}");
+            let (hits, _) = engine
+                .impact(&target, ImpactDirection::Callers, 1, true)
+                .unwrap();
+            hits.iter().any(|hit| hit.file_path == caller)
+        };
+        if !calls(right) || calls(wrong) {
+            failed.push(format!("{caller}:\n{source}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

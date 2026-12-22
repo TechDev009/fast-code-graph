@@ -132,8 +132,13 @@ impl WorkspaceResolver {
             }
             "self" => self.walk_rust_segments(from_file, &segments[1..]),
             "super" => {
-                let parent = self.rust_parent_mod(from_file)?;
-                self.walk_rust_segments(&parent, &segments[1..])
+                let mut parent = self.rust_parent_mod(from_file)?;
+                let mut rest = &segments[1..];
+                while let Some(("super", tail)) = rest.split_first().map(|(s, t)| (*s, t)) {
+                    parent = self.rust_parent_mod(&parent)?;
+                    rest = tail;
+                }
+                self.walk_rust_segments(&parent, rest)
             }
             crate_name => {
                 // `use semaphore::Semaphore;` names a child module of this file.
@@ -440,14 +445,23 @@ impl WorkspaceResolver {
 
     fn rust_parent_mod(&self, from_file: &str) -> Option<String> {
         let p = Path::new(from_file);
-        let parent_dir = p.parent()?;
+        let name = p.file_name()?.to_str()?;
+        if matches!(name, "lib.rs" | "main.rs") {
+            return None;
+        }
+        let mut dir = p.parent()?;
+        // `a/b/mod.rs` is module `b`, so its parent lives beside `b/`, not inside it.
+        if name == "mod.rs" {
+            dir = dir.parent()?;
+        }
         [
-            normalize_joined_path(parent_dir, "mod.rs"),
-            normalize_joined_path(parent_dir, "lib.rs"),
-            normalize_joined_path(parent_dir, "main.rs"),
+            normalize_joined_path(dir, "mod.rs"),
+            normalize_joined_path(dir, "lib.rs"),
+            normalize_joined_path(dir, "main.rs"),
+            format!("{}.rs", normalize_joined_path(dir, "")),
         ]
         .into_iter()
-        .find(|cand| cand != from_file && self.file_id(cand).is_some())
+        .find(|cand| self.file_id(cand).is_some())
     }
 
     fn walk_rust_segments(&self, start_file: &str, segments: &[&str]) -> Option<FileId> {

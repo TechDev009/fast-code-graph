@@ -17,6 +17,11 @@ impl RustExtractCtx<'_> {
         let Some(func) = node.child_by_field_name("function") else {
             return;
         };
+        // `value.method::<T>()` wraps the callee it names.
+        let func = match func.kind() {
+            "generic_function" => func.child_by_field_name("function").unwrap_or(func),
+            _ => func,
+        };
         let line = Self::line_start(node);
         match func.kind() {
             "identifier" => {

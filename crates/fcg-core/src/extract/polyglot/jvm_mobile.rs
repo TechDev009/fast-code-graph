@@ -41,6 +41,7 @@ impl<'a> PolyCtx<'a> {
                     let prev_scope = std::mem::take(&mut self.class_scope);
                     self.class_scope.route_prefix = self.extract_spring_class_prefix(node);
                     self.record_java_di_fields(node, idx);
+                    self.collect_java_csharp_inheritance(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), flags);
                     self.class_scope = prev_scope;
                     return;
@@ -114,7 +115,7 @@ impl<'a> PolyCtx<'a> {
                             .get(field)
                             .or_else(|| self.class_scope.field_types.get(field))
                             .cloned()
-                            .unwrap_or_else(|| raw.to_owned())
+                            .unwrap_or_else(|| self.normalize_generic_receiver(raw))
                     });
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
@@ -132,6 +133,27 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn collect_java_csharp_inheritance(&mut self, class_node: Node<'_>, sym_idx: u32) {
+        let mut cursor = class_node.walk();
+        for child in class_node.named_children(&mut cursor) {
+            let is_impl = match child.kind() {
+                "superclass" | "extends_interfaces" => false,
+                "super_interfaces" | "base_list" => true,
+                _ => continue,
+            };
+            let mut inner = child.walk();
+            for ty in child.named_children(&mut inner) {
+                let raw = self.text(ty);
+                let base = raw
+                    .trim()
+                    .strip_prefix("extends ")
+                    .or_else(|| raw.trim().strip_prefix("implements "))
+                    .unwrap_or(raw);
+                self.push_supertype(sym_idx, base, is_impl, ty);
+            }
+        }
     }
 
     // ------------------------------------------------------------------

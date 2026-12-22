@@ -2,6 +2,7 @@ mod calls;
 mod jsx_routes;
 mod nestjs_di;
 mod nextjs;
+mod reexports;
 mod rpc;
 
 pub use nextjs::{attach_nextjs_app_route, attach_nextjs_middleware_routes};
@@ -12,7 +13,7 @@ use tree_sitter::{Language, Node, Parser};
 
 use super::shared::{unquote, AstCtx, ClassScope};
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawImport, RawReexport, RawTypeRef, SymbolKind,
+    compact_signature, Lang, ParsedFile, RawImport, RawTypeRef, SymbolKind,
     SYM_FLAG_DEFAULT_EXPORT, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
 };
 
@@ -276,42 +277,7 @@ impl<'a> ExtractCtx<'a> {
             };
 
         if let Some(source_node) = node.child_by_field_name("source") {
-            let spec = unquote(self.text(source_node)).to_owned();
-            let mut names = Vec::new();
-            let mut is_wildcard = false;
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                match child.kind() {
-                    "*" => is_wildcard = true,
-                    "export_clause" => {
-                        let mut c2 = child.walk();
-                        for spec_node in child.children(&mut c2) {
-                            if spec_node.kind() == "export_specifier" {
-                                let orig = spec_node
-                                    .child_by_field_name("name")
-                                    .map(|n| self.text(n).to_owned())
-                                    .unwrap_or_default();
-                                let alias = spec_node
-                                    .child_by_field_name("alias")
-                                    .map(|n| self.text(n).to_owned())
-                                    .unwrap_or_else(|| orig.clone());
-                                if !orig.is_empty() {
-                                    names.push((alias, orig));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !spec.is_empty() {
-                self.parsed.reexports.push(RawReexport {
-                    specifier: spec,
-                    names,
-                    is_wildcard,
-                    line: Self::line_start(node),
-                });
-            }
+            self.record_reexport(node, source_node);
             return;
         }
 
@@ -525,7 +491,14 @@ impl<'a> ExtractCtx<'a> {
                     }
                     let mut c3 = clause.walk();
                     for ident in clause.children(&mut c3) {
-                        if matches!(ident.kind(), "identifier" | "type_identifier") {
+                        // `ns.Base` keeps its namespace, which says which `Base` is meant.
+                        if matches!(
+                            ident.kind(),
+                            "identifier"
+                                | "type_identifier"
+                                | "member_expression"
+                                | "nested_type_identifier"
+                        ) {
                             self.parsed.type_refs.push(RawTypeRef {
                                 source_sym_idx: Some(sym_idx),
                                 target_name: self.text(ident).to_owned(),

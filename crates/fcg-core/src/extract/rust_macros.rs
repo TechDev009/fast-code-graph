@@ -103,7 +103,7 @@ pub(super) fn token_calls(invocation: Node<'_>) -> Vec<TokenCall<'_>> {
         let mut cursor = tree.walk();
         let tokens: Vec<Node<'_>> = tree.children(&mut cursor).collect();
         for (i, token) in tokens.iter().enumerate() {
-            if token.kind() == "token_tree" {
+            if matches!(token.kind(), "token_tree" | "token_repetition") {
                 stack.push(*token);
                 if token.child(0).is_some_and(|open| open.kind() == "(") {
                     calls.extend(call_before(&tokens, i));

@@ -5,6 +5,7 @@ mod impact;
 mod inherit;
 pub(crate) mod resolve;
 mod trace;
+mod trait_scope;
 mod types;
 
 use std::path::Path;

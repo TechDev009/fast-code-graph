@@ -16,6 +16,7 @@ use super::resolve::{
     resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, CallerScope,
     TraitDispatch,
 };
+use super::trait_scope::TraitScope;
 use super::types::{
     BuildSymbol, EdgeKind, PackedEdge, ReexportMap, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
     EDGE_FLAG_IS_TEST, EDGE_FLAG_LSP_VERIFIED, MAX_HEURISTIC_CANDIDATES, MAX_HEURISTIC_TARGETS,
@@ -151,8 +152,9 @@ impl CodeGraph {
                 } else if let Some(src_idx) = tref.source_sym_idx {
                     if let Some(&global_id) = local_to_global[fidx].get(src_idx as usize) {
                         let impl_name = symbols[global_id.index()].name.clone();
+                        let base = tref.target_name.rsplit('.').next().unwrap_or_default();
                         implementors_by_base
-                            .entry(tref.target_name.clone())
+                            .entry(base.to_owned())
                             .or_default()
                             .push(impl_name);
                     }
@@ -194,6 +196,7 @@ impl CodeGraph {
             // A Go package spans files.
             let mut namespace_bindings: HashMap<String, Vec<FileId>> = HashMap::new();
             let mut imported_fids: HashSet<FileId> = HashSet::new();
+            let mut glob_fids: Vec<FileId> = Vec::new();
             // Names bound to a module outside the repository: nothing here defines them.
             let mut external_names: HashSet<&str> = HashSet::new();
 
@@ -210,8 +213,12 @@ impl CodeGraph {
                 if pf.lang == Lang::Go {
                     let package = resolver.go_package_files(&imp.specifier);
                     imported_fids.extend(package);
-                    if let Some(ns) = imp.namespace.as_ref().filter(|_| !package.is_empty()) {
-                        namespace_bindings.insert(ns.clone(), package.to_vec());
+                    if !package.is_empty() {
+                        if imp.namespace.as_deref() == Some(".") {
+                            glob_fids.extend(package.iter().copied());
+                        } else if let Some(ns) = imp.namespace.as_ref() {
+                            namespace_bindings.insert(ns.clone(), package.to_vec());
+                        }
                     }
                 }
                 let Some(target_fid) =
@@ -224,6 +231,20 @@ impl CodeGraph {
                     continue;
                 };
                 imported_fids.insert(target_fid);
+                for (local, name) in &imp.names {
+                    if let Some(module) = exported_namespace(target_fid, name, &reexport_edges, 0) {
+                        namespace_bindings.insert(local.clone(), vec![module]);
+                        imported_fids.insert(module);
+                    }
+                }
+                if matches!(
+                    pf.lang,
+                    Lang::Rust | Lang::Python | Lang::Java | Lang::Kotlin | Lang::Scala
+                ) && imp.names.is_empty()
+                    && imp.namespace.is_none()
+                {
+                    glob_fids.push(target_fid);
+                }
                 let target_file_sym = file_root_sym[target_fid.index()];
                 let edge_flags = if file_is_test { EDGE_FLAG_IS_TEST } else { 0 };
                 raw_edges.push((
@@ -275,6 +296,18 @@ impl CodeGraph {
                 }
             }
 
+            let traits = TraitScope {
+                file_id,
+                imported: &imported_bindings,
+                globs: &glob_fids,
+                file_exports: &file_exports,
+                reexports: &reexport_edges,
+            };
+            let lookup = ScopedLookup {
+                dir_files: &dir_files,
+                file_exports: &file_exports,
+                file_export_collisions: &file_export_collisions,
+            };
             let scope = CallerScope {
                 file_id,
                 rel_path,
@@ -333,6 +366,29 @@ impl CodeGraph {
                             continue;
                         }
                     }
+                    if pf.lang != Lang::Rust && !glob_fids.is_empty() {
+                        if let Some(target_sym) = glob_fids.iter().find_map(|&gfid| {
+                            resolve_exported_symbol(
+                                gfid,
+                                &call.callee,
+                                &file_exports,
+                                &reexport_edges,
+                                0,
+                            )
+                        }) {
+                            raw_edges.push((
+                                caller_sym,
+                                PackedEdge {
+                                    target: target_sym,
+                                    line: call.line,
+                                    kind: edge_kind,
+                                    confidence: CONF_RESOLVED,
+                                    flags: edge_flags,
+                                },
+                            ));
+                            continue;
+                        }
+                    }
                 }
 
                 if call.receiver.as_deref() == Some("__tauri__") {
@@ -366,28 +422,33 @@ impl CodeGraph {
                 }
 
                 if let Some(recv) = &call.receiver {
-                    let exported = namespace_bindings.get(recv).and_then(|files| {
-                        files.iter().find_map(|&file| {
-                            resolve_exported_symbol(
+                    let mut ns_targets: Vec<SymbolId> = Vec::new();
+                    if let Some(ns_files) = namespace_bindings.get(recv) {
+                        let mut key = (file_id, call.callee.clone());
+                        for &file in ns_files {
+                            key.0 = file;
+                            if let Some(dups) = file_export_collisions.get(&key) {
+                                ns_targets.extend(dups.iter().copied());
+                            } else if let Some(target_sym) = resolve_exported_symbol(
                                 file,
                                 &call.callee,
                                 &file_exports,
                                 &reexport_edges,
                                 0,
-                            )
-                        })
-                    });
-                    if let Some(target_sym) = exported {
-                        raw_edges.push((
+                            ) {
+                                ns_targets.push(target_sym);
+                            }
+                        }
+                    }
+                    if !ns_targets.is_empty() && ns_targets.len() <= MAX_HEURISTIC_TARGETS {
+                        push_resolved_edges(
+                            &mut raw_edges,
                             caller_sym,
-                            PackedEdge {
-                                target: target_sym,
-                                line: call.line,
-                                kind: edge_kind,
-                                confidence: CONF_RESOLVED,
-                                flags: edge_flags,
-                            },
-                        ));
+                            &ns_targets,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
                         continue;
                     }
 
@@ -488,28 +549,31 @@ impl CodeGraph {
                     continue;
                 }
 
+                let provided = match global_by_name.get(&call.callee) {
+                    Some(cands) if pf.lang == Lang::Rust && call.receiver.is_some() => {
+                        traits.targets(&call.callee, cands, &symbols)
+                    }
+                    _ => Vec::new(),
+                };
+                if !provided.is_empty() && provided.len() <= MAX_HEURISTIC_TARGETS {
+                    push_dispatch_edges(
+                        &mut raw_edges,
+                        caller_sym,
+                        &provided,
+                        call.line,
+                        edge_kind,
+                        edge_flags,
+                    );
+                    continue;
+                }
+
                 if let Some(cands) = global_by_name.get(&call.callee) {
                     // For large ambiguous buckets, still probe the current file, imported files,
                     // and same-directory siblings (checking collision-only duplicates too).
-                    let mut scoped_cands: Vec<SymbolId>;
+                    let scoped_cands: Vec<SymbolId>;
                     let cands_slice: &[SymbolId] = if cands.len() > MAX_HEURISTIC_CANDIDATES {
-                        let parent_dir = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-                        let siblings = dir_files.get(parent_dir).map_or(&[][..], Vec::as_slice);
-                        scoped_cands = Vec::new();
-                        let mut key = (file_id, call.callee.clone());
-                        for fid in std::iter::once(file_id)
-                            .chain(imported_fids.iter().copied())
-                            .chain(siblings.iter().copied().take(MAX_HEURISTIC_CANDIDATES))
-                        {
-                            key.0 = fid;
-                            if let Some(dups) = file_export_collisions.get(&key) {
-                                scoped_cands.extend(dups.iter().copied());
-                            } else if let Some(&sid) = file_exports.get(&key) {
-                                scoped_cands.push(sid);
-                            }
-                        }
-                        scoped_cands.sort_unstable();
-                        scoped_cands.dedup();
+                        scoped_cands =
+                            lookup.candidates(file_id, rel_path, &call.callee, &imported_fids);
                         if scoped_cands.is_empty() {
                             continue;
                         }
@@ -630,7 +694,19 @@ impl CodeGraph {
                 } else {
                     EdgeKind::Inherits
                 };
-                if let Some(&target_sym) = imported_bindings.get(target_lookup) {
+                let ns_sym = tref
+                    .target_name
+                    .rsplit_once('.')
+                    .or_else(|| tref.target_name.rsplit_once("::"))
+                    .and_then(|(ns, leaf)| {
+                        namespace_bindings.get(ns)?.iter().find_map(|&fid| {
+                            resolve_exported_symbol(fid, leaf, &file_exports, &reexport_edges, 0)
+                        })
+                    });
+                if let Some(&target_sym) = ns_sym
+                    .as_ref()
+                    .or_else(|| imported_bindings.get(target_lookup))
+                {
                     raw_edges.push((
                         src_sym,
                         PackedEdge {
@@ -642,10 +718,18 @@ impl CodeGraph {
                         },
                     ));
                 } else if let Some(cands) = global_by_name.get(target_lookup) {
-                    if cands.len() > MAX_HEURISTIC_CANDIDATES {
-                        continue;
-                    }
-                    let compat: Vec<SymbolId> = cands
+                    let scoped: Vec<SymbolId>;
+                    let slice: &[SymbolId] = if cands.len() > MAX_HEURISTIC_CANDIDATES {
+                        scoped =
+                            lookup.candidates(file_id, rel_path, target_lookup, &imported_fids);
+                        if scoped.is_empty() {
+                            continue;
+                        }
+                        &scoped
+                    } else {
+                        cands.as_slice()
+                    };
+                    let compat: Vec<SymbolId> = slice
                         .iter()
                         .copied()
                         .filter(|&target_sym| {
@@ -691,5 +775,67 @@ impl CodeGraph {
             &rev_offsets,
             &rev_edges,
         )
+    }
+}
+
+/// The module behind a name that a barrel passes on as `export * as name from "./m"`.
+fn exported_namespace(
+    file: FileId,
+    name: &str,
+    barrels: &ReexportMap,
+    depth: u8,
+) -> Option<FileId> {
+    if depth > 8 {
+        return None;
+    }
+    barrels
+        .get(&file)?
+        .iter()
+        .find_map(|(from, names, wildcard)| {
+            let renamed = names.iter().find(|(exported, _)| exported == name);
+            match renamed {
+                Some((_, original)) if original == "*" => Some(*from),
+                Some((_, original)) => exported_namespace(*from, original, barrels, depth + 1),
+                None if *wildcard => exported_namespace(*from, name, barrels, depth + 1),
+                None => None,
+            }
+        })
+}
+
+struct ScopedLookup<'a> {
+    dir_files: &'a HashMap<&'a str, Vec<FileId>>,
+    file_exports: &'a HashMap<(FileId, String), SymbolId>,
+    file_export_collisions: &'a HashMap<(FileId, String), Vec<SymbolId>>,
+}
+
+impl ScopedLookup<'_> {
+    fn candidates(
+        &self,
+        file_id: FileId,
+        rel_path: &str,
+        name: &str,
+        imported_fids: &HashSet<FileId>,
+    ) -> Vec<SymbolId> {
+        let parent_dir = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+        let siblings = self
+            .dir_files
+            .get(parent_dir)
+            .map_or(&[][..], Vec::as_slice);
+        let mut out = Vec::new();
+        let mut key = (file_id, name.to_owned());
+        for fid in std::iter::once(file_id)
+            .chain(imported_fids.iter().copied())
+            .chain(siblings.iter().copied().take(MAX_HEURISTIC_CANDIDATES))
+        {
+            key.0 = fid;
+            if let Some(dups) = self.file_export_collisions.get(&key) {
+                out.extend(dups.iter().copied());
+            } else if let Some(&sid) = self.file_exports.get(&key) {
+                out.push(sid);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 }

@@ -40,6 +40,7 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
         parsed: &mut parsed,
         class_scope: ClassScope::default(),
         var_types: HashMap::new(),
+        fn_return_types: HashMap::new(),
         go_grpc_servers: HashMap::new(),
     };
     ctx.walk(tree.root_node(), None, None, 0);
@@ -76,6 +77,7 @@ pub(super) struct PolyCtx<'a> {
     pub(super) parsed: &'a mut ParsedFile,
     pub(super) class_scope: ClassScope,
     pub(super) var_types: HashMap<String, String>,
+    pub(super) fn_return_types: HashMap<String, String>,
     pub(super) go_grpc_servers: HashMap<String, String>,
 }
 
@@ -102,6 +104,11 @@ impl<'a> PolyCtx<'a> {
     ) -> u32 {
         let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
         let signature = self.sig_head(node);
+        if matches!(kind, SymbolKind::Function | SymbolKind::Method) {
+            if let Some(ret_ty) = extract_return_type(self.lang, &signature) {
+                self.fn_return_types.insert(name.clone(), ret_ty);
+            }
+        }
         self.parsed.symbols.push(RawSymbol {
             name,
             parent,
@@ -180,31 +187,36 @@ impl<'a> PolyCtx<'a> {
     }
 
     pub(super) fn record_var_type(&mut self, var: &str, raw_ty: &str) {
-        let var = var.trim().trim_start_matches('$');
-        if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return;
+        if let Some((v, leaf)) = extract_ident_and_type(var, raw_ty) {
+            self.var_types.insert(v, leaf);
         }
-        let first_ty = raw_ty
-            .split('|')
-            .map(str::trim)
-            .find(|t| !t.is_empty() && !t.eq_ignore_ascii_case("null"))
-            .unwrap_or(raw_ty);
-        let cleaned = first_ty
-            .trim()
-            .trim_start_matches(['?', '\\'])
-            .trim_end_matches('?');
-        let leaf = cleaned
-            .rsplit(['.', '\\'])
-            .next()
-            .unwrap_or(cleaned)
-            .rsplit("::")
-            .next()
-            .unwrap_or(cleaned)
-            .trim();
-        if leaf.starts_with(|c: char| c.is_ascii_uppercase())
-            && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            self.var_types.insert(var.to_owned(), leaf.to_owned());
+    }
+
+    pub(super) fn record_var_or_field(&mut self, is_field: bool, target: &str, raw_ty: &str) {
+        let clean = if is_field {
+            target
+                .trim()
+                .trim_start_matches("self.")
+                .trim_start_matches("this.")
+                .trim_start_matches("$this->")
+                .trim_start_matches('@')
+        } else {
+            target
+        };
+        let resolved = extract_ident_and_type(clean, raw_ty).or_else(|| {
+            let callee = raw_ty.trim().rsplit(['.', ':']).next()?.trim();
+            let ret = self.fn_return_types.get(callee)?;
+            let var = clean.trim().trim_start_matches('$');
+            (!var.is_empty() && var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                .then(|| (var.to_owned(), ret.clone()))
+        });
+        if let Some((name, leaf)) = resolved {
+            let map = if is_field {
+                &mut self.class_scope.field_types
+            } else {
+                &mut self.var_types
+            };
+            map.insert(name, leaf);
         }
     }
 
@@ -336,6 +348,16 @@ impl<'a> PolyCtx<'a> {
         {
             return "<expr>".to_owned();
         }
+        if let Some(field) = recv
+            .strip_prefix("self.")
+            .or_else(|| recv.strip_prefix("this."))
+            .or_else(|| recv.strip_prefix("this->"))
+            .or_else(|| recv.strip_prefix('@'))
+        {
+            if let Some(ty) = self.class_scope.field_types.get(field) {
+                return ty.clone();
+            }
+        }
         self.var_types
             .get(recv)
             .cloned()
@@ -375,4 +397,52 @@ pub(super) fn visibility_export_flag(head: &str, include_fileprivate: bool) -> u
     } else {
         SYM_FLAG_EXPORTED
     }
+}
+
+fn extract_ident_and_type(var: &str, raw_ty: &str) -> Option<(String, String)> {
+    let var = var.trim().trim_start_matches('$');
+    if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    let first_ty = raw_ty
+        .split('|')
+        .map(str::trim)
+        .find(|t| !t.is_empty() && !t.eq_ignore_ascii_case("null"))
+        .unwrap_or(raw_ty);
+    let cleaned = first_ty
+        .trim()
+        .trim_start_matches(['?', '\\'])
+        .trim_end_matches('?');
+    let leaf = cleaned
+        .rsplit(['.', '\\'])
+        .next()
+        .unwrap_or(cleaned)
+        .rsplit("::")
+        .next()
+        .unwrap_or(cleaned)
+        .trim();
+    (leaf.starts_with(|c: char| c.is_ascii_uppercase())
+        && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    .then(|| (var.to_owned(), leaf.to_owned()))
+}
+
+fn extract_return_type(lang: Lang, sig: &str) -> Option<String> {
+    let raw = match lang {
+        Lang::Python | Lang::Swift => sig.rsplit_once("->")?.1,
+        Lang::Kotlin | Lang::Scala | Lang::Php => sig.rsplit_once("):")?.1,
+        Lang::Go => sig.rsplit_once(')')?.1,
+        _ => return None,
+    };
+    let mut cleaned = raw.trim().trim_start_matches(['(', '*', '?']).trim();
+    if let Some(inner) = cleaned
+        .strip_prefix("Optional[")
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        cleaned = inner.trim();
+    }
+    let first = cleaned
+        .split([',', '[', '|', ' '])
+        .next()
+        .unwrap_or(cleaned);
+    extract_ident_and_type("r", first).map(|(_, ty)| ty)
 }

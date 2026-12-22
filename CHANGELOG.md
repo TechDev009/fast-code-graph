@@ -13,6 +13,11 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - **Python**: `src/` and `lib/` layouts, module-level re-exports, parameter and assignment types.
 - **TypeScript**: wildcard `exports` such as `"./*": "./src/*.ts"`.
 - **Go, PHP, Ruby, Scala, Kotlin, Swift**: package imports, inheritance and local variable types.
+- **Rust**: a trait method resolves once its trait is in scope, so extension methods on standard types are found (`use rayon::prelude::*`); `super::` from a `mod.rs`, turbofish methods and calls inside `macro_rules!` bodies.
+- **TypeScript**: `export * as ns` and `extends ns.Base`.
+- **Java, C#, C++, Go**: base classes and embedded structs; C++ out-of-line methods keep their class.
+- **Fields**: `self.x`, `@x` and `$this->x` take the type assigned to them.
+- A usage-stats record is no longer dropped when another thread is starting a process.
 - Existing indexes rebuild once after upgrading.
 
 ## [0.10.0] - 2026-12-22

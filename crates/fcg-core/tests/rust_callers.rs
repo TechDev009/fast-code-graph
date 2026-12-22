@@ -85,3 +85,88 @@ fn callers_are_found_through_macros_module_paths_and_wrappers() {
         "{method:?}"
     );
 }
+
+/// `use demo::prelude::*` puts an extension trait's methods on a standard type, as rayon does.
+#[test]
+fn a_trait_in_scope_puts_its_methods_on_outside_types() {
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n"),
+        ("src/lib.rs", "pub mod slice;\npub mod prelude;\n"),
+        ("src/prelude.rs", "pub use crate::slice::SliceExt;\n"),
+        (
+            "src/slice/mod.rs",
+            "pub trait SliceExt {\n    fn par_windows(&self) {}\n    fn filter_map(&self) {}\n}\nimpl SliceExt for [u8] {}\n",
+        ),
+        (
+            "tests/glob.rs",
+            "use demo::prelude::*;\nfn typed() { let v: Vec<u8> = Vec::new(); v.par_windows(); }\nfn untyped() { make().par_windows(); }\n",
+        ),
+        (
+            "tests/named.rs",
+            "use demo::slice::SliceExt;\nfn named(v: &[u8]) { v.par_windows(); }\n",
+        ),
+        ("tests/absent.rs", "fn absent(v: Vec<u8>) { v.par_windows(); }\n"),
+        (
+            "tests/std_name.rs",
+            "use demo::prelude::*;\nfn std_name(v: Vec<u8>) { v.iter().filter_map(Some); }\n",
+        ),
+    ];
+    let dir = tempdir().unwrap();
+    for (rel, body) in files {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let engine = Engine::open(dir.path()).unwrap();
+    let found = caller_files(&engine, "par_windows");
+    for file in ["tests/glob.rs", "tests/named.rs"] {
+        assert!(found.iter().any(|f| f == file), "{file}: {found:?}");
+    }
+    assert!(!found.iter().any(|f| f == "tests/absent.rs"), "{found:?}");
+    let std_named = caller_files(&engine, "filter_map");
+    assert!(std_named.is_empty(), "{std_named:?}");
+}
+
+/// Shapes rayon uses: `super::` from a `mod.rs`, turbofish methods and `macro_rules!` bodies.
+#[test]
+fn calls_resolve_from_mod_rs_turbofish_and_macro_rules() {
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n"),
+        ("src/lib.rs", "pub mod iter;\n"),
+        ("src/iter/mod.rs", "mod collect;\nmod unzip;\nmod deep;\n"),
+        (
+            "src/iter/unzip.rs",
+            "pub(super) fn unzip_part() {}\npub struct Parts;\nimpl Parts { pub fn windows_of<const N: usize>(&self) {} }\n",
+        ),
+        (
+            "src/iter/collect/mod.rs",
+            "use super::unzip::unzip_part;\npub fn into_vecs() { unzip_part(); }\n",
+        ),
+        (
+            "src/iter/deep/mod.rs",
+            "use super::super::iter::unzip::Parts;\npub fn turbo(p: Parts) { p.windows_of::<3>(); }\n",
+        ),
+        (
+            "src/iter/deep/rules.rs",
+            "use crate::iter::unzip::unzip_part;\npub fn expand() { macro_rules! run { ($($t:ty),*) => {{ $( unzip_part(); )* }}; } run!(u8); }\n",
+        ),
+    ];
+    let dir = tempdir().unwrap();
+    for (rel, body) in files {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let engine = Engine::open(dir.path()).unwrap();
+    for (target, file) in [
+        ("unzip_part", "src/iter/collect/mod.rs"),
+        ("unzip_part", "src/iter/deep/rules.rs"),
+        ("windows_of", "src/iter/deep/mod.rs"),
+    ] {
+        let found = caller_files(&engine, target);
+        assert!(
+            found.iter().any(|f| f == file),
+            "{target}: {file} missing from {found:?}"
+        );
+    }
+}

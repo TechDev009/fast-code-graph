@@ -216,9 +216,9 @@ impl<'a> ExtractCtx<'a> {
             "member_expression" => {
                 let receiver = func.child_by_field_name("object").and_then(|o| {
                     if o.kind() == "this" {
-                        parent_name
-                            .map(str::to_owned)
-                            .or_else(|| Some("this".to_owned()))
+                        Some(parent_name.unwrap_or("this").to_owned())
+                    } else if o.kind() == "super" {
+                        Some("super".to_owned())
                     } else if o.kind() == "identifier" {
                         let raw = self.text(o);
                         Some(

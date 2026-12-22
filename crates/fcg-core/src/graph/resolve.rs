@@ -304,7 +304,8 @@ pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {
 
 /// An import specifier known to refer outside the repository: JS/TS package names, Rust
 /// `std`/`core`/`alloc`, Go domain-qualified external modules, and JVM/.NET platform namespaces.
-/// Python is intentionally omitted until `src/`/`lib/` package root resolution is enabled.
+/// Python is intentionally omitted because stdlib and local top-level names are ambiguous without
+/// a stdlib list.
 pub(crate) fn is_package_specifier(lang: Lang, specifier: &str) -> bool {
     match lang {
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte => {

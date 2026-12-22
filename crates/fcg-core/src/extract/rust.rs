@@ -104,74 +104,7 @@ impl<'a> RustExtractCtx<'a> {
             kind @ ("function_item" | "function_signature_item")
                 if kind == "function_item" || parent_name.is_some() =>
             {
-                if let Some(name_node) = node.child_by_field_name("name") {
-                    let name = self.text(name_node).to_owned();
-                    let kind = if parent_name.is_some() {
-                        SymbolKind::Method
-                    } else {
-                        SymbolKind::Function
-                    };
-                    let sym_idx = self.push_symbol_with_sig(
-                        name.clone(),
-                        parent_name.map(str::to_owned),
-                        kind,
-                        node,
-                        self.sig_before_body(node),
-                        flags,
-                    );
-                    for (method, route_path) in attr_routes {
-                        let sig =
-                            compact_signature(&format!("{method} {route_path} -> {name}"), 150);
-                        let route_idx = self.push_symbol_with_sig(
-                            route_path,
-                            None,
-                            SymbolKind::Route,
-                            node,
-                            sig,
-                            SYM_FLAG_EXPORTED,
-                        );
-                        self.parsed.calls.push(RawCall {
-                            caller_sym_idx: Some(route_idx),
-                            receiver: None,
-                            callee: name.clone(),
-                            line: Self::line_start(node),
-                        });
-                    }
-                    // Tonic gRPC server handler: `impl BillingService for MyBilling { async fn charge_card(...) }`
-                    if let Some(ref trait_name) = self.impl_trait.clone() {
-                        if trait_name.ends_with("Service") || trait_name.ends_with("Server") {
-                            if let Some(grpc_key) =
-                                crate::extract::grpc_route_key(trait_name, &name)
-                            {
-                                let sig = compact_signature(
-                                    &format!("GRPC_HANDLER {grpc_key} -> {name}"),
-                                    150,
-                                );
-                                let route_idx = self.push_symbol_with_sig(
-                                    grpc_key,
-                                    None,
-                                    SymbolKind::Route,
-                                    node,
-                                    sig,
-                                    SYM_FLAG_EXPORTED,
-                                );
-                                self.parsed.calls.push(RawCall {
-                                    caller_sym_idx: Some(route_idx),
-                                    receiver: parent_name.map(str::to_owned),
-                                    callee: name.clone(),
-                                    line: Self::line_start(node),
-                                });
-                            }
-                        }
-                    }
-                    let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
-                    self.record_fn_param_types(node);
-                    self.walk_children(node, Some(sym_idx), parent_name, flags);
-                    if let Some(prev) = saved_types {
-                        self.var_types = prev;
-                    } else {
-                        self.var_types.clear();
-                    }
+                if self.visit_fn_item(node, parent_name, flags, attr_routes) {
                     return;
                 }
             }
@@ -180,80 +113,17 @@ impl<'a> RustExtractCtx<'a> {
             }
             "struct_item" | "enum_item" | "trait_item" | "type_item" | "const_item"
             | "static_item" => {
-                if let Some(name_node) = node.child_by_field_name("name") {
-                    let name = self.text(name_node).to_owned();
-                    let kind = match node.kind() {
-                        "struct_item" => SymbolKind::Struct,
-                        "enum_item" => SymbolKind::Enum,
-                        "trait_item" => SymbolKind::Trait,
-                        "type_item" => SymbolKind::TypeAlias,
-                        _ => SymbolKind::Const,
-                    };
-                    let _ = self.push_symbol_with_sig(
-                        name.clone(),
-                        parent_name.map(str::to_owned),
-                        kind,
-                        node,
-                        self.sig_before_body(node),
-                        flags,
-                    );
-                    if kind == SymbolKind::Trait {
-                        if let Some(body) = node.child_by_field_name("body") {
-                            self.walk_children(body, enclosing_sym, Some(&name), flags);
-                        }
-                    } else if let Some(value) = node.child_by_field_name("value") {
-                        self.walk_node(value, enclosing_sym, parent_name, flags);
-                    }
+                if self.visit_type_item(node, enclosing_sym, parent_name, flags) {
                     return;
                 }
             }
             "mod_item" => {
-                if let Some(name_node) = node.child_by_field_name("name") {
-                    let name = self.text(name_node).to_owned();
-                    let sym_idx = self.push_symbol_with_sig(
-                        name.clone(),
-                        parent_name.map(str::to_owned),
-                        SymbolKind::Module,
-                        node,
-                        self.sig_before_body(node),
-                        flags,
-                    );
-                    // External `mod foo;` declaration creates an import edge to `foo.rs` or `foo/mod.rs`.
-                    if node.child_by_field_name("body").is_none() {
-                        self.parsed.imports.push(RawImport {
-                            specifier: format!("mod::{name}"),
-                            names: vec![(name.clone(), name)],
-                            namespace: None,
-                            line: Self::line_start(node),
-                            is_type_only: false,
-                        });
-                    } else {
-                        self.walk_children(node, Some(sym_idx), Some(&name), flags);
-                    }
+                if self.visit_mod_item(node, parent_name, flags) {
                     return;
                 }
             }
             "impl_item" => {
-                let type_name = node
-                    .child_by_field_name("type")
-                    .map(|n| simple_type_name(self.text(n)));
-                let trait_name = node
-                    .child_by_field_name("trait")
-                    .map(|n| simple_type_name(self.text(n)));
-                if let (Some(ty), Some(tr)) = (&type_name, &trait_name) {
-                    let line = Self::line_start(node);
-                    // Emit a synthetic type ref linking the struct/type to the trait.
-                    self.parsed.type_refs.push(RawTypeRef {
-                        source_sym_idx: enclosing_sym,
-                        target_name: format!("{ty}::{tr}"),
-                        is_implements: true,
-                        line,
-                    });
-                }
-                let prev_trait = self.impl_trait.take();
-                self.impl_trait = trait_name;
-                self.walk_children(node, enclosing_sym, type_name.as_deref(), flags);
-                self.impl_trait = prev_trait;
+                self.visit_impl_item(node, enclosing_sym, flags);
                 return;
             }
             "use_declaration" => {
@@ -263,11 +133,179 @@ impl<'a> RustExtractCtx<'a> {
             "call_expression" => {
                 self.handle_call(node, enclosing_sym, parent_name);
             }
-            "macro_invocation" => self.handle_macro_calls(node, enclosing_sym, parent_name),
+            // A rule's body is where the calls a `macro_rules!` expands to are written.
+            "macro_invocation" | "macro_rule" => {
+                self.handle_macro_calls(node, enclosing_sym, parent_name)
+            }
             _ => {}
         }
 
         self.walk_children(node, enclosing_sym, parent_name, flags);
+    }
+
+    #[inline(never)]
+    fn visit_fn_item(
+        &mut self,
+        node: Node<'_>,
+        parent_name: Option<&str>,
+        flags: u8,
+        attr_routes: Vec<(String, String)>,
+    ) -> bool {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return false;
+        };
+        let name = self.text(name_node).to_owned();
+        let kind = if parent_name.is_some() {
+            SymbolKind::Method
+        } else {
+            SymbolKind::Function
+        };
+        let sym_idx = self.push_symbol_with_sig(
+            name.clone(),
+            parent_name.map(str::to_owned),
+            kind,
+            node,
+            self.sig_before_body(node),
+            flags,
+        );
+        for (method, route_path) in attr_routes {
+            let sig = compact_signature(&format!("{method} {route_path} -> {name}"), 150);
+            let route_idx = self.push_symbol_with_sig(
+                route_path,
+                None,
+                SymbolKind::Route,
+                node,
+                sig,
+                SYM_FLAG_EXPORTED,
+            );
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: Some(route_idx),
+                receiver: None,
+                callee: name.clone(),
+                line: Self::line_start(node),
+            });
+        }
+        // Tonic gRPC server handler: `impl BillingService for MyBilling { async fn charge_card(...) }`
+        if let Some(ref trait_name) = self.impl_trait.clone() {
+            if trait_name.ends_with("Service") || trait_name.ends_with("Server") {
+                if let Some(grpc_key) = crate::extract::grpc_route_key(trait_name, &name) {
+                    let sig = compact_signature(&format!("GRPC_HANDLER {grpc_key} -> {name}"), 150);
+                    let route_idx = self.push_symbol_with_sig(
+                        grpc_key,
+                        None,
+                        SymbolKind::Route,
+                        node,
+                        sig,
+                        SYM_FLAG_EXPORTED,
+                    );
+                    self.parsed.calls.push(RawCall {
+                        caller_sym_idx: Some(route_idx),
+                        receiver: parent_name.map(str::to_owned),
+                        callee: name.clone(),
+                        line: Self::line_start(node),
+                    });
+                }
+            }
+        }
+        let saved_types = (!self.var_types.is_empty()).then(|| self.var_types.clone());
+        self.record_fn_param_types(node);
+        self.walk_children(node, Some(sym_idx), parent_name, flags);
+        if let Some(prev) = saved_types {
+            self.var_types = prev;
+        } else {
+            self.var_types.clear();
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn visit_type_item(
+        &mut self,
+        node: Node<'_>,
+        enclosing_sym: Option<u32>,
+        parent_name: Option<&str>,
+        flags: u8,
+    ) -> bool {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return false;
+        };
+        let name = self.text(name_node).to_owned();
+        let kind = match node.kind() {
+            "struct_item" => SymbolKind::Struct,
+            "enum_item" => SymbolKind::Enum,
+            "trait_item" => SymbolKind::Trait,
+            "type_item" => SymbolKind::TypeAlias,
+            _ => SymbolKind::Const,
+        };
+        let _ = self.push_symbol_with_sig(
+            name.clone(),
+            parent_name.map(str::to_owned),
+            kind,
+            node,
+            self.sig_before_body(node),
+            flags,
+        );
+        if kind == SymbolKind::Trait {
+            if let Some(body) = node.child_by_field_name("body") {
+                self.walk_children(body, enclosing_sym, Some(&name), flags);
+            }
+        } else if let Some(value) = node.child_by_field_name("value") {
+            self.walk_node(value, enclosing_sym, parent_name, flags);
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn visit_mod_item(&mut self, node: Node<'_>, parent_name: Option<&str>, flags: u8) -> bool {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return false;
+        };
+        let name = self.text(name_node).to_owned();
+        let sym_idx = self.push_symbol_with_sig(
+            name.clone(),
+            parent_name.map(str::to_owned),
+            SymbolKind::Module,
+            node,
+            self.sig_before_body(node),
+            flags,
+        );
+        // External `mod foo;` declaration creates an import edge to `foo.rs` or `foo/mod.rs`.
+        if node.child_by_field_name("body").is_none() {
+            self.parsed.imports.push(RawImport {
+                specifier: format!("mod::{name}"),
+                names: vec![(name.clone(), name)],
+                namespace: None,
+                line: Self::line_start(node),
+                is_type_only: false,
+            });
+        } else {
+            self.walk_children(node, Some(sym_idx), Some(&name), flags);
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn visit_impl_item(&mut self, node: Node<'_>, enclosing_sym: Option<u32>, flags: u8) {
+        let type_name = node
+            .child_by_field_name("type")
+            .map(|n| simple_type_name(self.text(n)));
+        let trait_name = node
+            .child_by_field_name("trait")
+            .map(|n| simple_type_name(self.text(n)));
+        if let (Some(ty), Some(tr)) = (&type_name, &trait_name) {
+            let line = Self::line_start(node);
+            // Emit a synthetic type ref linking the struct/type to the trait.
+            self.parsed.type_refs.push(RawTypeRef {
+                source_sym_idx: enclosing_sym,
+                target_name: format!("{ty}::{tr}"),
+                is_implements: true,
+                line,
+            });
+        }
+        let prev_trait = self.impl_trait.take();
+        self.impl_trait = trait_name;
+        self.walk_children(node, enclosing_sym, type_name.as_deref(), flags);
+        self.impl_trait = prev_trait;
     }
 
     fn handle_use(&mut self, node: Node<'_>, is_pub_use: bool) {

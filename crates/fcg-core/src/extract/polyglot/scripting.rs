@@ -80,7 +80,9 @@ impl<'a> PolyCtx<'a> {
                             }
                         }
                     }
+                    let prev = std::mem::take(&mut self.class_scope);
                     self.walk_children(node, Some(idx), Some(&name), flags);
+                    self.class_scope = prev;
                     return;
                 }
             }
@@ -206,25 +208,23 @@ impl<'a> PolyCtx<'a> {
         let Some(left) = node.child_by_field_name("left") else {
             return;
         };
-        if left.kind() != "identifier" {
-            return;
-        }
         let var = self.text(left).trim();
-        if var.is_empty() {
+        let is_self_attr = left.kind() == "attribute" && var.starts_with("self.");
+        if var.is_empty() || (left.kind() != "identifier" && !is_self_attr) {
             return;
         }
-        if let Some(ty_node) = node.child_by_field_name("type") {
-            if let Some(ty) = python_simple_type_name(self.text(ty_node)) {
-                self.var_types.insert(var.to_owned(), ty);
-                return;
-            }
-        }
-        if let Some(right) = node.child_by_field_name("right") {
-            if right.kind() == "call" {
-                if let Some(func) = right.child_by_field_name("function") {
-                    self.record_var_type(var, self.text(func));
-                }
-            }
+        let raw_ty = node
+            .child_by_field_name("type")
+            .map(|t| self.text(t))
+            .or_else(|| {
+                let r = node.child_by_field_name("right")?;
+                (r.kind() == "call")
+                    .then(|| r.child_by_field_name("function"))
+                    .flatten()
+                    .map(|f| self.text(f))
+            });
+        if let Some(ty) = raw_ty {
+            self.record_var_or_field(is_self_attr, var, ty);
         }
     }
 
@@ -283,7 +283,9 @@ impl<'a> PolyCtx<'a> {
                             }
                         }
                     }
+                    let prev = std::mem::take(&mut self.class_scope);
                     self.walk_children(node, Some(idx), Some(&name), inherited_flags);
+                    self.class_scope = prev;
                     return;
                 }
             }
@@ -292,12 +294,16 @@ impl<'a> PolyCtx<'a> {
                     node.child_by_field_name("left"),
                     node.child_by_field_name("right"),
                 ) {
-                    if lhs.kind() == "identifier"
+                    if matches!(lhs.kind(), "identifier" | "instance_variable")
                         && rhs.kind() == "call"
                         && rhs.child_by_field_name("method").map(|m| self.text(m)) == Some("new")
                     {
                         if let Some(recv) = rhs.child_by_field_name("receiver") {
-                            self.record_var_type(self.text(lhs), self.text(recv));
+                            self.record_var_or_field(
+                                lhs.kind() == "instance_variable",
+                                self.text(lhs),
+                                self.text(recv),
+                            );
                         }
                     }
                 }
@@ -394,8 +400,10 @@ impl<'a> PolyCtx<'a> {
                         node,
                         inherited_flags | SYM_FLAG_EXPORTED,
                     );
+                    let prev = std::mem::take(&mut self.class_scope);
                     self.collect_php_inheritance(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), inherited_flags);
+                    self.class_scope = prev;
                     return;
                 }
             }
@@ -521,7 +529,8 @@ impl<'a> PolyCtx<'a> {
             return;
         }
         if let Some(ty_node) = right.named_child(0) {
-            self.record_var_type(self.text(left), self.text(ty_node));
+            let ltxt = self.text(left);
+            self.record_var_or_field(ltxt.trim().starts_with("$this->"), ltxt, self.text(ty_node));
         }
     }
 
