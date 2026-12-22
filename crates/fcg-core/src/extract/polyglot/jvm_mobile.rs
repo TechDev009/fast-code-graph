@@ -125,6 +125,12 @@ impl<'a> PolyCtx<'a> {
                     });
                 }
             }
+            "local_variable_declaration" | "local_declaration_statement" => {
+                let raw = self.text(node).trim_start();
+                if raw.starts_with("var ") || raw.starts_with("final var ") {
+                    self.record_bound_call(node);
+                }
+            }
             "invocation_expression" => {
                 if let Some(func) = node.child_by_field_name("function") {
                     self.record_generic_call(func, enclosing_sym, Self::line_start(node));

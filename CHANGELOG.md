@@ -16,6 +16,11 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - **Rust**: a trait method resolves once its trait is in scope, so extension methods on standard types are found (`use rayon::prelude::*`); `super::` from a `mod.rs`, turbofish methods and calls inside `macro_rules!` bodies.
 - **TypeScript**: `export * as ns` and `extends ns.Base`.
 - **Java, C#, C++, Go**: base classes and embedded structs; C++ out-of-line methods keep their class.
+- **Java, C#, C++, Scala**: `var`, `val` and `auto` locals take the declared return type of the function that made them.
+- **All languages**: a bare call reaches every same-named definition it can see; classes that share a name keep their own bases.
+- **Python**: an import of a standard-library module no longer binds to a repository file of the same name; nested functions see the enclosing locals.
+- **Elixir, Lua**: `alias`, `defdelegate` and `require` aliases resolve.
+- Indexing no longer slows sharply on barrel files that re-export one another.
 - **Fields**: `self.x`, `@x` and `$this->x` take the type assigned to them.
 - A usage-stats record is no longer dropped when another thread is starting a process.
 - Existing indexes rebuild once after upgrading.

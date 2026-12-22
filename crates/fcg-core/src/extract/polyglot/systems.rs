@@ -214,6 +214,12 @@ impl<'a> PolyCtx<'a> {
                 }
                 return;
             }
+            "declaration" => {
+                let raw = self.text(node).trim_start();
+                if raw.starts_with("auto ") || raw.starts_with("const auto ") {
+                    self.record_bound_call(node);
+                }
+            }
             "call_expression" => {
                 if let Some(func) = node.child_by_field_name("function") {
                     self.record_generic_call(func, enclosing_sym, Self::line_start(node));

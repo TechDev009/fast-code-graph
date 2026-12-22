@@ -148,3 +148,35 @@ fn dense_star_exports_index_quickly() {
     Engine::open(dir.path()).unwrap().sync().unwrap();
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
+
+/// A call through an interface or trait object may land on an implementor anywhere.
+#[test]
+fn an_implementor_far_from_the_caller_keeps_its_callers() {
+    let files = [
+        ("core/Runner.java", "public interface Runner {}\n"),
+        (
+            "core/Local.java",
+            "public class Local implements Runner { public void launch() {} }\n",
+        ),
+        (
+            "plugins/Far.java",
+            "public class Far implements Runner { public void launch() {} }\n",
+        ),
+        (
+            "core/Main.java",
+            "public class Main { void go(Runner r) { r.launch(); } }\n",
+        ),
+    ];
+    let dir = tempdir().unwrap();
+    for (rel, content) in files {
+        let full = dir.path().join(rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, content).unwrap();
+    }
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+    let (hits, _) = engine
+        .impact("plugins/Far.java#launch", ImpactDirection::Callers, 1, true)
+        .unwrap();
+    assert!(hits.iter().any(|hit| hit.file_path == "core/Main.java"));
+}

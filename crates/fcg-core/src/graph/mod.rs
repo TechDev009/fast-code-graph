@@ -1,9 +1,13 @@
 mod build;
 mod codec;
+mod dispatch;
 mod export;
 mod impact;
 mod inherit;
+mod python_stdlib;
 pub(crate) mod resolve;
+#[cfg(test)]
+mod resolve_tests;
 mod trace;
 mod trait_scope;
 mod types;

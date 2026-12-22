@@ -33,6 +33,10 @@ const CASES: &[Case] = &[
     ([("right/svc.py", "class Svc:\n    def run(self):\n        pass\n"), ("wrong/other.py", "class Other:\n    def run(self):\n        pass\n"), ("app/main.py", "from right.svc import Svc\nfrom wrong.other import Other\ndef make(x: int) -> Svc:\n    return Svc()\ndef go():\n    h = make(1)\n    def inner():\n        h.run()\n    inner()\n")], "run"),
     ([("right/base.py", "class RightBase:\n    def run(self):\n        pass\n"), ("wrong/base.py", "class WrongBase:\n    def run(self):\n        pass\n"), ("app/child.py", "from right.base import RightBase\nclass Child(RightBase):\n    def go(self):\n        self.run()\n")], "run"),
     ([("right/svc.ex", "defmodule Right.Svc do\n  def run(x), do: x\nend\n"), ("wrong/other.ex", "defmodule Wrong.Other do\n  def run(x), do: x\nend\n"), ("app/main.ex", "defmodule App.Main do\n  alias Right.Svc\n  def go(y), do: Svc.run(y)\nend\n")], "run"),
+    ([("right/svc.java", "public class Svc { public void run() {} }\n"), ("wrong/other.java", "public class Other { public void run() {} }\n"), ("app/Main.java", "public class Main { static Svc make() { return new Svc(); } void go() { var h = make(); h.run(); } }\n")], "run"),
+    ([("right/svc.cs", "public class Svc { public void Run() {} }\n"), ("wrong/other.cs", "public class Other { public void Run() {} }\n"), ("app/Main.cs", "public class Main { static Svc Make() { return new Svc(); } void Go() { var h = Make(); h.Run(); } }\n")], "Run"),
+    ([("right/svc.scala", "class Svc { def run(): Unit = () }\n"), ("wrong/other.scala", "class Other { def run(): Unit = () }\n"), ("app/Main.scala", "object Main { def make(): Svc = new Svc(); def go(): Unit = { val h = make(); h.run() } }\n")], "run"),
+    ([("right/svc.cpp", "class Svc { public: void run() {} };\n"), ("wrong/other.cpp", "class Other { public: void run() {} };\n"), ("app/main.cpp", "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nSvc* make() { return nullptr; }\nvoid go() { auto h = make(); h->run(); }\n")], "run"),
 ];
 
 #[test]

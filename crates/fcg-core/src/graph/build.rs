@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use crate::graph::dispatch::TraitDispatch;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use crate::ids::{FileId, SymbolId};
@@ -14,7 +15,6 @@ use super::resolve::{
     file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
     names_one_thing, push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
     resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, CallerScope,
-    TraitDispatch,
 };
 use super::trait_scope::TraitScope;
 use super::types::{
@@ -371,11 +371,22 @@ impl CodeGraph {
                         ));
                         continue;
                     }
-                    if let Some(&local_sym) = file_exports.get(&(file_id, call.callee.clone())) {
-                        let kind = symbols[local_sym.index()].kind;
-                        if kind != SymbolKind::Route
-                            && !(bare_skips_methods && kind == SymbolKind::Method)
-                        {
+                    let local_key = (file_id, call.callee.clone());
+                    let local_hits: Vec<SymbolId> = file_export_collisions
+                        .get(&local_key)
+                        .map_or_else(
+                            || file_exports.get(&local_key).copied().into_iter().collect(),
+                            |dups| dups.clone(),
+                        )
+                        .into_iter()
+                        .filter(|&sid| {
+                            let kind = symbols[sid.index()].kind;
+                            kind != SymbolKind::Route
+                                && !(bare_skips_methods && kind == SymbolKind::Method)
+                        })
+                        .collect();
+                    if !local_hits.is_empty() {
+                        for local_sym in local_hits {
                             if local_sym != caller_sym {
                                 raw_edges.push((
                                     caller_sym,
@@ -388,29 +399,41 @@ impl CodeGraph {
                                     },
                                 ));
                             }
-                            continue;
                         }
+                        continue;
                     }
                     if pf.lang != Lang::Rust && !glob_fids.is_empty() {
-                        if let Some(target_sym) = glob_fids.iter().find_map(|&gfid| {
-                            resolve_exported_symbol(
-                                gfid,
-                                &call.callee,
-                                &file_exports,
-                                &reexport_edges,
-                                0,
-                            )
-                        }) {
-                            raw_edges.push((
+                        let glob_hits: Vec<SymbolId> = glob_fids
+                            .iter()
+                            .flat_map(|&gfid| {
+                                let key = (gfid, call.callee.clone());
+                                file_export_collisions.get(&key).map_or_else(
+                                    || {
+                                        resolve_exported_symbol(
+                                            gfid,
+                                            &call.callee,
+                                            &file_exports,
+                                            &reexport_edges,
+                                            0,
+                                        )
+                                        .into_iter()
+                                        .collect()
+                                    },
+                                    |dups| dups.clone(),
+                                )
+                            })
+                            .collect::<BTreeSet<SymbolId>>()
+                            .into_iter()
+                            .collect();
+                        if !glob_hits.is_empty() && glob_hits.len() <= MAX_HEURISTIC_TARGETS {
+                            push_resolved_edges(
+                                &mut raw_edges,
                                 caller_sym,
-                                PackedEdge {
-                                    target: target_sym,
-                                    line: call.line,
-                                    kind: edge_kind,
-                                    confidence: CONF_RESOLVED,
-                                    flags: edge_flags,
-                                },
-                            ));
+                                &glob_hits,
+                                call.line,
+                                edge_kind,
+                                edge_flags,
+                            );
                             continue;
                         }
                     }
@@ -518,8 +541,15 @@ impl CodeGraph {
                     }
 
                     // Tier 1c: Interface / trait polymorphic dispatch (`runner.run()` -> concrete implementors)
-                    let mut resolved_impls = dispatch.others(recv, &call.callee, caller_sym);
-                    resolved_impls.retain(|t| scope.may_call(symbols[t.index()].file_id));
+                    let declared = global_by_name.get(recv).map_or(&[][..], Vec::as_slice);
+                    let resolved_impls = dispatch.others_scoped(
+                        recv,
+                        &call.callee,
+                        caller_sym,
+                        &scope,
+                        &symbols,
+                        declared,
+                    );
                     if !resolved_impls.is_empty() && resolved_impls.len() <= MAX_HEURISTIC_TARGETS {
                         push_dispatch_edges(
                             &mut raw_edges,

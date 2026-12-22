@@ -69,6 +69,8 @@ impl<'a> PolyCtx<'a> {
                     node.child_by_field_name("type"),
                 ) {
                     self.record_var_type(self.text(p), self.text(t));
+                } else {
+                    self.record_bound_call(node);
                 }
             }
             "import_declaration" => {

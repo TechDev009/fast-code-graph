@@ -100,7 +100,7 @@ impl<'a> Inheritance<'a> {
             }
             level = level
                 .iter()
-                .flat_map(|base| self.bases.get(base).into_iter().flatten().copied())
+                .flat_map(|base| self.first_level(base, false, scope))
                 .filter(|base| seen.insert(base))
                 .collect();
             if level.is_empty() {

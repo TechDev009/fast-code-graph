@@ -303,9 +303,8 @@ pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {
 }
 
 /// An import specifier known to refer outside the repository: JS/TS package names, Rust
-/// `std`/`core`/`alloc`, Go domain-qualified external modules, and JVM/.NET platform namespaces.
-/// Python is intentionally omitted because stdlib and local top-level names are ambiguous without
-/// a stdlib list.
+/// `std`/`core`/`alloc`, Go domain-qualified external modules, JVM/.NET platform namespaces, and
+/// Python standard-library top-level modules (only checked after local resolution misses).
 pub(crate) fn is_package_specifier(lang: Lang, specifier: &str) -> bool {
     match lang {
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte => {
@@ -334,6 +333,14 @@ pub(crate) fn is_package_specifier(lang: Lang, specifier: &str) -> bool {
                     | "System"
             )
         ),
+        Lang::Python => {
+            !specifier.starts_with('.')
+                && specifier.split('.').next().is_some_and(|top| {
+                    super::python_stdlib::PYTHON_STDLIB
+                        .binary_search(&top)
+                        .is_ok()
+                })
+        }
         _ => false,
     }
 }
@@ -443,58 +450,6 @@ impl CallerScope<'_> {
     }
 }
 
-/// Methods a call on a trait or interface name may reach, computed once per name pair: generated
-/// code can give one trait thousands of implementors, called from thousands of places.
-pub(crate) struct TraitDispatch<'a> {
-    implementors: &'a HashMap<String, Vec<String>>,
-    methods: &'a HashMap<(String, String), Vec<SymbolId>>,
-    cache: HashMap<(String, String), Vec<SymbolId>>,
-}
-
-impl<'a> TraitDispatch<'a> {
-    pub(crate) fn new(
-        implementors: &'a HashMap<String, Vec<String>>,
-        methods: &'a HashMap<(String, String), Vec<SymbolId>>,
-    ) -> Self {
-        Self {
-            implementors,
-            methods,
-            cache: HashMap::new(),
-        }
-    }
-
-    /// [`Self::methods`] without the caller itself.
-    pub(crate) fn others(&mut self, base: &str, callee: &str, caller: SymbolId) -> Vec<SymbolId> {
-        let found = self.methods(base, callee).iter().copied();
-        found.filter(|&target| target != caller).collect()
-    }
-
-    /// Stops two past the edge cap, so dropping the caller still shows the set was too large.
-    pub(crate) fn methods(&mut self, base: &str, callee: &str) -> &[SymbolId] {
-        let Some(types) = self.implementors.get(base) else {
-            return &[];
-        };
-        let methods = self.methods;
-        self.cache
-            .entry((base.to_owned(), callee.to_owned()))
-            .or_insert_with(|| {
-                let mut found = Vec::new();
-                for implementor in types {
-                    let key = (implementor.clone(), callee.to_owned());
-                    for &target in methods.get(&key).into_iter().flatten() {
-                        if !found.contains(&target) {
-                            found.push(target);
-                        }
-                    }
-                    if found.len() >= super::types::MAX_HEURISTIC_TARGETS + 2 {
-                        break;
-                    }
-                }
-                found
-            })
-    }
-}
-
 pub(crate) fn resolve_canonical_route_targets<'a>(
     callee: &str,
     canonical_routes: &'a HashMap<String, Vec<SymbolId>>,
@@ -560,26 +515,5 @@ pub(crate) fn push_resolved_edges(
                 },
             ));
         }
-    }
-}
-
-#[cfg(test)]
-mod export_search_tests {
-    use super::*;
-
-    #[test]
-    fn dense_wildcard_reexports_finish() {
-        // Every file re-exports every other: unmemoized this is 39^8 visits.
-        let ids: Vec<FileId> = (0..40).map(FileId::from_index).collect();
-        let reexports: ReexportMap = ids
-            .iter()
-            .map(|&from| {
-                let to = ids.iter().filter(|&&t| t != from);
-                (from, to.map(|&t| (t, Vec::new(), true)).collect())
-            })
-            .collect();
-        assert!(
-            resolve_exported_symbol(ids[0], "missing", &HashMap::new(), &reexports, 0).is_none()
-        );
     }
 }

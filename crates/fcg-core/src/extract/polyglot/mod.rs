@@ -106,7 +106,9 @@ impl<'a> PolyCtx<'a> {
         let signature = self.sig_head(node);
         if matches!(kind, SymbolKind::Function | SymbolKind::Method) {
             if let Some(ret_ty) = extract_return_type(self.lang, &signature) {
-                self.fn_return_types.insert(name.clone(), ret_ty);
+                if parent.is_none() || !self.fn_return_types.contains_key(&name) {
+                    self.fn_return_types.insert(name.clone(), ret_ty);
+                }
             }
         }
         self.parsed.symbols.push(RawSymbol {
@@ -203,13 +205,18 @@ impl<'a> PolyCtx<'a> {
         } else {
             target
         };
-        let resolved = extract_ident_and_type(clean, raw_ty).or_else(|| {
-            let callee = raw_ty.trim().rsplit(['.', ':']).next()?.trim();
-            let ret = self.fn_return_types.get(callee)?;
-            let var = clean.trim().trim_start_matches('$');
-            (!var.is_empty() && var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-                .then(|| (var.to_owned(), ret.clone()))
-        });
+        // A function's declared return comes first: `Make()` in C# or Go is not a type `Make`.
+        let returned = raw_ty
+            .trim()
+            .rsplit(['.', ':'])
+            .next()
+            .and_then(|callee| self.fn_return_types.get(callee.trim()))
+            .filter(|_| {
+                let var = clean.trim().trim_start_matches('$');
+                !var.is_empty() && var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .map(|ret| (clean.trim().trim_start_matches('$').to_owned(), ret.clone()));
+        let resolved = returned.or_else(|| extract_ident_and_type(clean, raw_ty));
         if let Some((name, leaf)) = resolved {
             let map = if is_field {
                 &mut self.class_scope.field_types
@@ -249,6 +256,7 @@ impl<'a> PolyCtx<'a> {
         else {
             return;
         };
+        let var = var.trim_start_matches(['*', '&']);
         let callee = callee.trim();
         if !bound.contains(':')
             && callee
@@ -486,6 +494,35 @@ fn extract_return_type(lang: Lang, sig: &str) -> Option<String> {
             .rmatch_indices(')')
             .find_map(|(at, _)| sig[at + 1..].trim_start().strip_prefix(':'))?,
         Lang::Go => sig.rsplit_once(')')?.1,
+        Lang::Java | Lang::CSharp | Lang::C | Lang::Cpp => {
+            let before_paren = sig.split_once('(')?.0;
+            let mut toks = before_paren.split_whitespace().rev();
+            let _name = toks.next()?;
+            toks.find(|t| {
+                !matches!(
+                    *t,
+                    "public"
+                        | "private"
+                        | "protected"
+                        | "internal"
+                        | "static"
+                        | "final"
+                        | "virtual"
+                        | "override"
+                        | "abstract"
+                        | "async"
+                        | "inline"
+                        | "constexpr"
+                        | "const"
+                        | "extern"
+                        | "explicit"
+                        | "synchronized"
+                        | "default"
+                )
+            })?
+            // `Svc*` and `Svc&` are still a `Svc`.
+            .trim_end_matches(['*', '&'])
+        }
         _ => return None,
     };
     let mut cleaned = raw.trim().trim_start_matches(['(', '*', '?']).trim();
