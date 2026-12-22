@@ -169,7 +169,7 @@ steps:
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       fetch-depth: 0
-  - uses: TechDev009/fast-code-graph/.github/actions/fcg-pr-gate@v0.9.0
+  - uses: TechDev009/fast-code-graph/.github/actions/fcg-pr-gate@v0.10.0
     with:
       fail-on-risk: high
       fail-on-audit: high
@@ -351,7 +351,7 @@ Language servers treat the workspace as untrusted: rust-analyzer runs without bu
 <summary>Full CLI command reference</summary>
 
 ```bash
-fcg index [PATH]                                   # Build or incrementally sync index (alias: sync)
+fcg index [PATH] [--scip FILE...]                  # Build or sync index (optional SCIP overlay; alias: sync)
 fcg init [PATH] [--force] [--no-index]             # Scaffold .fcg.toml + .fcgignore and index
 fcg watch [PATH]                                   # Foreground OS file watcher with live sync logs
 fcg ui [PATH] [--target SYM] [--hops 2] [--open]   # Interactive HTML5 Canvas graph explorer

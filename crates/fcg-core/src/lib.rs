@@ -24,6 +24,7 @@ pub mod overlap;
 pub mod refs;
 pub mod resolve;
 pub mod review;
+pub mod scip;
 pub mod sem_cas;
 pub mod stats;
 pub mod struct_query;
