@@ -1,0 +1,67 @@
+name: Benchmark
+
+# Downloads and runs third-party tools, so it starts only by hand: from the Actions tab, or by
+# putting the `benchmark` label on a pull request. It holds no secrets and a read-only token.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Compare MCP servers
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rust-analyzer
+      - name: Build fcg
+        run: cargo build --release --locked -p fcg-cli
+      - name: Fetch tools and repositories
+        run: |
+          sudo ln -sf "$(rustup which rust-analyzer)" /usr/local/bin/rust-analyzer
+          bench/ci/setup.sh "$RUNNER_TEMP/bench"
+          cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"
+      - name: Run with the network removed
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          b=$RUNNER_TEMP/bench
+          export PATH=$b/tools/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          run() { python3 -u bench/compare.py --tools-dir "$b/tools" --work "$b/work" "$@"; }
+          run --corpus "tokio=$b/corpora/tokio:rs" --corpus "rayon=$b/corpora/rayon:rs" \
+              --corpus "serde_json=$b/corpora/serde_json:rs" --corpus "sqlalchemy=$b/corpora/sqlalchemy:py" \
+              --corpus "rich=$b/corpora/rich:py" --out "$b/accuracy.json"
+          run --corpus "nifra=$b/corpora/nifra:ts,tsx" --runs 5 --out "$b/cost.json"
+          SCRIPT
+          # A new network namespace has no route out; only loopback is brought up.
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" bash "$3/run.sh"' \
+            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+      - name: Print results
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/bench/accuracy.json "$RUNNER_TEMP"/bench/cost.json; do
+            [ -f "$f" ] && echo "RESULT ${f##*/} $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-results
+          path: |
+            ${{ runner.temp }}/bench/accuracy*.json
+            ${{ runner.temp }}/bench/cost*.json
+          if-no-files-found: ignore

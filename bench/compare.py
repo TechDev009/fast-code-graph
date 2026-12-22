@@ -5,7 +5,8 @@ Every tool gets its own copy of each corpus and answers the same questions over 
 default settings. The answer key is built by plain text search, independent of any tool: a
 function whose name is defined exactly once, and the files that call it.
 
-Install the competitors under one directory, then run with the network blocked (macOS):
+Install the competitors under one directory, then run with the network blocked. The GitHub
+workflow `benchmark.yml` does this on Linux with pinned downloads; by hand on macOS:
 
     npm install --ignore-scripts --prefix T/codegraph @colbymchenry/codegraph@1.6.7
     gh release download v0.13.0 -R DeusData/codebase-memory-mcp -p '*darwin-arm64.tar.gz'  # unpack to T/cbm/x
@@ -463,7 +464,7 @@ class PeakMemory:
 
     def _watch(self):
         while not self.done.wait(0.1):
-            listing = subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True, text=True).stdout
+            listing = subprocess.run(["ps", "axwwo", "rss=,command="], capture_output=True, text=True).stdout
             total = sum(int(l.split()[0]) for l in listing.splitlines() if self.marker in l and "compare.py" not in l)
             self.peak = max(self.peak, total)
 
@@ -536,7 +537,9 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     if kind is Serena and cached.is_dir():
         shutil.copytree(cached, home / ".serena/language_servers", symlinks=True)
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
-           "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1"}
+           "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1",
+           # A language server that drives cargo needs the toolchain, which the new HOME hides.
+           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME") if k in os.environ}}
     tool = kind(tools_dir, repo, home)
     result = {"tool": tool.name, "corpus": corpus_name}
 
@@ -598,7 +601,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
         [home / d[2:] if d.startswith("~/") else repo / d for d in tool.index_dirs]
     )
     # Daemons outlive their client; stop the ones this run started.
-    for line in subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+    for line in subprocess.run(["ps", "axwwo", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
         pid, command = line.strip().split(None, 1)
         if str(run) in command and "compare.py" not in command:
             try:
@@ -608,6 +611,24 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     return settle(result, answers)
 
 
+def machine():
+    if platform.system() == "Darwin":
+        system = f"macOS {platform.mac_ver()[0]}"
+    else:
+        system = platform.freedesktop_os_release()["PRETTY_NAME"]
+    return f"{platform.machine()} {system}, {os.cpu_count()} cores"
+
+
+def median_of(results):
+    """The first run's answers, with each timing and the peak memory taken as the median."""
+    merged = dict(results[0], timed_runs=len(results))
+    for key in merged:
+        if key.endswith("_ms") or key == "peak_memory_mb":
+            values = [r[key] for r in results if r.get(key) is not None]
+            merged[key] = statistics.median(values) if values else None
+    return merged
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tools-dir", type=pathlib.Path, required=True)
@@ -615,6 +636,7 @@ def main():
     parser.add_argument("--corpus", action="append", required=True, help="name=path:ext[,ext]")
     parser.add_argument("--sandbox", type=pathlib.Path, help="sandbox-exec profile for every tool process")
     parser.add_argument("--only", help="comma-separated tool names")
+    parser.add_argument("--runs", type=int, default=1, help="repeat each tool and report median timings")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args()
@@ -622,7 +644,7 @@ def main():
     sandbox = ["sandbox-exec", "-f", str(args.sandbox)] if args.sandbox else []
     tools_dir, work = args.tools_dir.resolve(), args.work.resolve()
 
-    report = {"machine": f"{platform.machine()} macOS {platform.mac_ver()[0]}, {os.cpu_count()} cores",
+    report = {"machine": machine(),
               "symbols_per_corpus": SYMBOLS_PER_CORPUS, "seed": args.seed, "versions": {}, "corpora": {}, "runs": []}
     for spec in args.corpus:
         name, rest = spec.split("=", 1)
@@ -637,7 +659,8 @@ def main():
             version = subprocess.run(probe.version(), capture_output=True, text=True, env={**os.environ, "HOME": str(work)})
             report["versions"][kind.name] = (version.stdout or version.stderr).strip().split("\n")[0]
             try:
-                result = run_tool(kind, tools_dir, work, sandbox, name, path, key)
+                repeats = [run_tool(kind, tools_dir, work, sandbox, name, path, key) for _ in range(args.runs)]
+                result = median_of(repeats)
             except Exception as error:  # a tool that cannot run is a result, not a crash
                 result = {"tool": kind.name, "corpus": name, "failed": f"{type(error).__name__}: {error}"}
             # Raw answers hold local paths, so they stay out of the publishable report.
