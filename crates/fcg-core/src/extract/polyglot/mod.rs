@@ -5,6 +5,7 @@ mod scripting;
 mod systems;
 mod web_shell;
 
+use crate::returns::{declared_return, extract_ident_and_type, pending};
 use std::collections::HashMap;
 
 use tree_sitter::{Language, Node, Parser};
@@ -105,7 +106,7 @@ impl<'a> PolyCtx<'a> {
         let idx = u32::try_from(self.parsed.symbols.len()).unwrap_or(u32::MAX);
         let signature = self.sig_head(node);
         if matches!(kind, SymbolKind::Function | SymbolKind::Method) {
-            if let Some(ret_ty) = extract_return_type(self.lang, &signature) {
+            if let Some(ret_ty) = declared_return(self.lang, &signature) {
                 if parent.is_none() || !self.fn_return_types.contains_key(&name) {
                     self.fn_return_types.insert(name.clone(), ret_ty);
                 }
@@ -227,6 +228,14 @@ impl<'a> PolyCtx<'a> {
         }
     }
 
+    /// Leaves `var` for the graph build to type when this file does not say what `callee` returns.
+    pub(super) fn record_pending(&mut self, var: &str, callee: &str) {
+        let var = var.trim().trim_start_matches('$');
+        if let Some(mark) = pending(var, callee.trim()) {
+            self.var_types.entry(var.to_owned()).or_insert(mark);
+        }
+    }
+
     pub(super) fn collect_php_assignment_type(&mut self, node: Node<'_>) {
         let (Some(left), Some(right)) = (
             node.child_by_field_name("left"),
@@ -243,6 +252,9 @@ impl<'a> PolyCtx<'a> {
         if let Some(ty_node) = named {
             let ltxt = self.text(left);
             self.record_var_or_field(ltxt.trim().starts_with("$this->"), ltxt, self.text(ty_node));
+            if right.kind() == "function_call_expression" {
+                self.record_pending(ltxt, self.text(ty_node));
+            }
         }
     }
 
@@ -258,12 +270,14 @@ impl<'a> PolyCtx<'a> {
         };
         let var = var.trim_start_matches(['*', '&']);
         let callee = callee.trim();
-        if !bound.contains(':')
-            && callee
+        if !bound.contains(':') {
+            if callee
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            self.record_var_or_field(false, var, callee);
+            {
+                self.record_var_or_field(false, var, callee);
+            }
+            self.record_pending(var, callee);
         }
     }
 
@@ -446,33 +460,6 @@ pub(super) fn visibility_export_flag(head: &str, include_fileprivate: bool) -> u
     }
 }
 
-fn extract_ident_and_type(var: &str, raw_ty: &str) -> Option<(String, String)> {
-    let var = var.trim().trim_start_matches('$');
-    if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return None;
-    }
-    let first_ty = raw_ty
-        .split('|')
-        .map(str::trim)
-        .find(|t| !t.is_empty() && !t.eq_ignore_ascii_case("null"))
-        .unwrap_or(raw_ty);
-    let cleaned = first_ty
-        .trim()
-        .trim_start_matches(['?', '\\'])
-        .trim_end_matches('?');
-    let leaf = cleaned
-        .rsplit(['.', '\\'])
-        .next()
-        .unwrap_or(cleaned)
-        .rsplit("::")
-        .next()
-        .unwrap_or(cleaned)
-        .trim();
-    (leaf.starts_with(|c: char| c.is_ascii_uppercase())
-        && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-    .then(|| (var.to_owned(), leaf.to_owned()))
-}
-
 fn python_sig_head(raw: &str) -> &str {
     let mut depth = 0usize;
     for (idx, ch) in raw.char_indices() {
@@ -484,57 +471,4 @@ fn python_sig_head(raw: &str) -> &str {
         }
     }
     raw.lines().next().unwrap_or(raw)
-}
-
-fn extract_return_type(lang: Lang, sig: &str) -> Option<String> {
-    let raw = match lang {
-        Lang::Python | Lang::Swift => sig.rsplit_once("->")?.1,
-        // `): T` or `) : T`; an expression body puts later parentheses after it.
-        Lang::Kotlin | Lang::Scala | Lang::Php => sig
-            .rmatch_indices(')')
-            .find_map(|(at, _)| sig[at + 1..].trim_start().strip_prefix(':'))?,
-        Lang::Go => sig.rsplit_once(')')?.1,
-        Lang::Java | Lang::CSharp | Lang::C | Lang::Cpp => {
-            let before_paren = sig.split_once('(')?.0;
-            let mut toks = before_paren.split_whitespace().rev();
-            let _name = toks.next()?;
-            toks.find(|t| {
-                !matches!(
-                    *t,
-                    "public"
-                        | "private"
-                        | "protected"
-                        | "internal"
-                        | "static"
-                        | "final"
-                        | "virtual"
-                        | "override"
-                        | "abstract"
-                        | "async"
-                        | "inline"
-                        | "constexpr"
-                        | "const"
-                        | "extern"
-                        | "explicit"
-                        | "synchronized"
-                        | "default"
-                )
-            })?
-            // `Svc*` and `Svc&` are still a `Svc`.
-            .trim_end_matches(['*', '&'])
-        }
-        _ => return None,
-    };
-    let mut cleaned = raw.trim().trim_start_matches(['(', '*', '?']).trim();
-    if let Some(inner) = cleaned
-        .strip_prefix("Optional[")
-        .and_then(|s| s.strip_suffix(']'))
-    {
-        cleaned = inner.trim();
-    }
-    let first = cleaned
-        .split([',', '[', '|', ' '])
-        .next()
-        .unwrap_or(cleaned);
-    extract_ident_and_type("r", first).map(|(_, ty)| ty)
 }

@@ -48,6 +48,8 @@ impl<'a> Inheritance<'a> {
                 near.extend(list.iter().map(String::as_str));
             }
         }
+        // `class X(mod.X)` names itself here; only the other `X` says what it inherits.
+        near.retain(|&base| base != ty);
         if !near.is_empty() {
             near.sort_unstable();
             near.dedup();

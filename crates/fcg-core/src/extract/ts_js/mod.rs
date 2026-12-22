@@ -1,4 +1,5 @@
 mod calls;
+mod declared;
 mod jsx_routes;
 mod nestjs_di;
 mod nextjs;
@@ -378,22 +379,7 @@ impl<'a> ExtractCtx<'a> {
             }
             let name = self.text(name_node).to_owned();
             let value = child.child_by_field_name("value");
-            // Track static type from annotation (`const svc: BillingService = ...`) or `new BillingService(...)`.
-            if let Some(ty_ann) = child.child_by_field_name("type") {
-                let ty = extract_ts_type_name(self.text(ty_ann));
-                if !ty.is_empty() {
-                    self.var_types.insert(name.clone(), ty);
-                }
-            } else if let Some(v) = value {
-                if v.kind() == "new_expression" {
-                    if let Some(ctor) = v.child_by_field_name("constructor") {
-                        let ty = extract_ts_type_name(self.text(ctor));
-                        if !ty.is_empty() {
-                            self.var_types.insert(name.clone(), ty);
-                        }
-                    }
-                }
-            }
+            self.record_declared_type(&name, child, value);
             let is_fn = value.is_some_and(|v| {
                 matches!(
                     v.kind(),
@@ -513,7 +499,7 @@ impl<'a> ExtractCtx<'a> {
     }
 }
 
-pub(super) fn extract_ts_type_name(raw: &str) -> String {
+pub(crate) fn extract_ts_type_name(raw: &str) -> String {
     let s = raw.trim().trim_start_matches(':').trim();
     let s = if let Some((outer, rest)) = s.split_once('<') {
         let outer = outer.trim();

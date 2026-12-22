@@ -218,6 +218,8 @@ impl<'a> PolyCtx<'a> {
                 let raw = self.text(node).trim_start();
                 if raw.starts_with("auto ") || raw.starts_with("const auto ") {
                     self.record_bound_call(node);
+                } else {
+                    self.record_declared_type(node);
                 }
             }
             "call_expression" => {
@@ -228,6 +230,31 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    /// `Svc h;`, `Svc h(1);` and `Svc* h = ..` name the type outright.
+    fn record_declared_type(&mut self, node: Node<'_>) {
+        let (Some(ty), Some(mut decl)) = (
+            node.child_by_field_name("type"),
+            node.child_by_field_name("declarator"),
+        ) else {
+            return;
+        };
+        while matches!(
+            decl.kind(),
+            "init_declarator" | "pointer_declarator" | "reference_declarator" | "array_declarator"
+        ) {
+            let Some(inner) = decl
+                .child_by_field_name("declarator")
+                .or_else(|| decl.named_child(0))
+            else {
+                return;
+            };
+            decl = inner;
+        }
+        if decl.kind() == "identifier" {
+            self.record_var_type(self.text(decl), self.text(ty));
+        }
     }
 
     fn record_go_struct_literal_type(&mut self, node: Node<'_>) {
@@ -252,6 +279,8 @@ impl<'a> PolyCtx<'a> {
                 }
             } else if let Some(ret) = self.fn_return_types.get(leaf).cloned() {
                 self.record_var_type(self.text(lhs), &ret);
+            } else {
+                self.record_pending(self.text(lhs), head);
             }
         }
     }

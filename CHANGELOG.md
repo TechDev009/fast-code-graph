@@ -21,6 +21,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - **Python**: an import of a standard-library module no longer binds to a repository file of the same name; nested functions see the enclosing locals.
 - **Elixir, Lua**: `alias`, `defdelegate` and `require` aliases resolve.
 - Indexing no longer slows sharply on barrel files that re-export one another.
+- **Factories in other files**: a variable made by `make()`, `pkg.Make()` or `Factory::make()` takes the return type that function declares, wherever it is declared.
+- **Python** `Optional[T]`, **PHP** promoted constructor properties and **C++** locals such as `Svc h;` are typed.
 - **Fields**: `self.x`, `@x` and `$this->x` take the type assigned to them.
 - A usage-stats record is no longer dropped when another thread is starting a process.
 - Existing indexes rebuild once after upgrading.

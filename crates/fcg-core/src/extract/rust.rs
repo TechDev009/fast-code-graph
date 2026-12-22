@@ -419,7 +419,13 @@ impl<'a> RustExtractCtx<'a> {
                             let ty = simple_type_name(prefix);
                             if ty.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
                                 self.var_types.insert(var, ty);
+                                return;
                             }
+                        }
+                    }
+                    if matches!(func.kind(), "identifier" | "scoped_identifier") {
+                        if let Some(mark) = crate::returns::pending(&var, self.text(func)) {
+                            self.var_types.insert(var, mark);
                         }
                     }
                 }
@@ -463,7 +469,7 @@ pub(super) fn simple_type_name(raw: &str) -> String {
     base.rsplit("::").next().unwrap_or(base).trim().to_owned()
 }
 
-fn unwrap_rust_type_name(raw: &str) -> String {
+pub(crate) fn unwrap_rust_type_name(raw: &str) -> String {
     let mut s = raw.trim();
     loop {
         if let Some(rest) = s.strip_prefix('&') {

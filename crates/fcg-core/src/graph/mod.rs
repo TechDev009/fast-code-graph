@@ -4,6 +4,7 @@ mod dispatch;
 mod export;
 mod impact;
 mod inherit;
+mod producers;
 mod python_stdlib;
 pub(crate) mod resolve;
 #[cfg(test)]

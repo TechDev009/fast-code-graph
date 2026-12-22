@@ -1,4 +1,5 @@
 use crate::graph::dispatch::TraitDispatch;
+use crate::graph::producers::Producers;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
@@ -341,8 +342,21 @@ impl CodeGraph {
                 files: &files,
             };
 
+            let producers = Producers {
+                scope: &scope,
+                lang: pf.lang,
+                imported: &imported_bindings,
+                namespaces: &namespace_bindings,
+                file_exports: &file_exports,
+                reexports: &reexport_edges,
+                by_name: &global_by_name,
+                symbols: &symbols,
+                files: parsed_files,
+            };
+
             // 2. Calls (Tier 0 Exact -> Tier 1 Resolved -> Tier 2 Heuristic capped at <= 8)
             for call in &pf.calls {
+                let call = &producers.settle(call);
                 let caller_sym = call
                     .caller_sym_idx
                     .and_then(|idx| local_to_global[fidx].get(idx as usize).copied())

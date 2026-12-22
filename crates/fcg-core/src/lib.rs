@@ -37,6 +37,7 @@ mod engine;
 mod error;
 mod fs_guard;
 mod git;
+mod returns;
 mod seeds;
 mod threads;
 mod types;

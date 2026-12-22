@@ -228,6 +228,9 @@ impl<'a> PolyCtx<'a> {
             });
         if let Some(ty) = raw_ty {
             self.record_var_or_field(is_self_attr, var, ty);
+            if !is_self_attr && node.child_by_field_name("type").is_none() {
+                self.record_pending(var, ty);
+            }
         }
     }
 
@@ -517,6 +520,10 @@ impl<'a> PolyCtx<'a> {
                 param.child_by_field_name("name"),
             ) {
                 self.record_var_type(self.text(name_node), self.text(ty_node));
+                // A promoted constructor parameter is a property too.
+                if param.kind() == "property_promotion_parameter" {
+                    self.record_var_or_field(true, self.text(name_node), self.text(ty_node));
+                }
             }
         }
     }
@@ -571,7 +578,7 @@ fn strip_python_comments(raw: &str) -> String {
 }
 
 fn python_simple_type_name(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    let trimmed = crate::returns::unwrap_optional(raw);
     let base = trimmed.split(['[', '|']).next().unwrap_or(trimmed).trim();
     let leaf = base.rsplit('.').next().unwrap_or(base).trim();
     const BUILTINS: &[&str] = &[
