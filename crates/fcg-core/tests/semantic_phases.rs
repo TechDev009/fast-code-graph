@@ -3,7 +3,7 @@ use std::fs;
 
 use fcg_core::extract::extract_file;
 use fcg_core::graph::{CodeGraph, CONF_RESOLVED, EDGE_FLAG_LSP_VERIFIED};
-use fcg_core::sem_cas::{EdgeOverlayMap, SemanticEdgeRecord, NS_LSP_EDGES};
+use fcg_core::sem_cas::{edges_key, EdgeOverlayMap, SemanticEdgeRecord, NS_LSP_EDGES};
 use fcg_core::Engine;
 
 #[test]
@@ -99,7 +99,7 @@ fn phase1_engine_persists_overlay_in_sem_cas_and_rebuilds_graph() {
         .sem_cas()
         .put(
             NS_LSP_EDGES,
-            &site.file_hash,
+            &edges_key(&site.file_path, &site.file_hash),
             &vec![SemanticEdgeRecord {
                 line: site.line,
                 callee: "run".to_owned(),
@@ -155,7 +155,7 @@ fn phase1_overlay_is_dropped_when_target_file_changes() {
         .sem_cas()
         .put(
             NS_LSP_EDGES,
-            &site.file_hash,
+            &edges_key(&site.file_path, &site.file_hash),
             &vec![SemanticEdgeRecord {
                 line: site.line,
                 callee: "run".to_owned(),

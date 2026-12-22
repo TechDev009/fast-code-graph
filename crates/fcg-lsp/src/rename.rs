@@ -109,7 +109,8 @@ pub fn plan_and_optionally_apply_workspace_edit(
     let mut file_plans: Vec<LspFileRenamePlan> = Vec::with_capacity(grouped.len());
     let mut total_edits = 0usize;
 
-    // Preflight 100% of files in memory before writing anything to disk.
+    // Grouped by file, not URI: two spellings of one file must not overwrite each other's edits.
+    let mut by_file: BTreeMap<PathBuf, (String, Vec<RawTextEdit>)> = BTreeMap::new();
     for (uri, edits) in grouped {
         if edits.is_empty() {
             continue;
@@ -120,6 +121,15 @@ pub fn plan_and_optionally_apply_workspace_edit(
         if is_sensitive_rel_path(&rel_path) {
             return Err(LspError::PathEscape(PathBuf::from(&rel_path)));
         }
+        by_file
+            .entry(canonical_file)
+            .or_insert_with(|| (rel_path, Vec::new()))
+            .1
+            .extend(edits);
+    }
+
+    // Preflight 100% of files in memory before writing anything to disk.
+    for (canonical_file, (rel_path, edits)) in by_file {
         let orig_text = read_bounded_utf8(&canonical_file, MAX_DOCUMENT_BYTES)?;
         let old_hash = blake3::hash(orig_text.as_bytes()).to_hex().to_string();
 
@@ -478,5 +488,28 @@ mod tests {
         assert!(applied.applied);
         let text = std::fs::read_to_string(root.join("a.rs")).expect("read");
         assert!(text.starts_with("fn bar()"), "{text}");
+    }
+
+    #[test]
+    fn two_uri_spellings_of_one_file_keep_both_edits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = canonicalize_root(dir.path()).expect("root");
+        fs::write(root.join("a.ts"), "x x\n").expect("write");
+        let plain = path_to_file_uri(&root.join("a.ts")).expect("uri");
+        let encoded = plain.replace("a.ts", "%61.ts");
+        let at = |col: u32| {
+            json!([{
+                "range": { "start": { "line": 0, "character": col }, "end": { "line": 0, "character": col + 1 } },
+                "newText": "y"
+            }])
+        };
+        let edit = json!({ "changes": { plain: at(0), encoded: at(2) } });
+        let result =
+            plan_and_optionally_apply_workspace_edit(&root, "y", &edit, true).expect("apply");
+        assert_eq!((result.total_files, result.total_edits), (1, 2));
+        assert_eq!(
+            fs::read_to_string(root.join("a.ts")).expect("read"),
+            "y y\n"
+        );
     }
 }

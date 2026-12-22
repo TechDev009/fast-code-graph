@@ -2,7 +2,7 @@ use tree_sitter::Node;
 
 use crate::ir::{compact_signature, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED};
 
-use super::super::shared::{unquote, AstCtx};
+use super::super::shared::{member_receiver, unquote, AstCtx};
 use super::{
     is_http_route_method, is_ident_name, is_noisy_dom_event, is_tauri_wrapper_name,
     normalize_http_client_path, DeferredWrapperCall, ExtractCtx,
@@ -381,7 +381,7 @@ impl<'a> ExtractCtx<'a> {
                     }
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
-                        receiver,
+                        receiver: member_receiver(receiver, func, self.src),
                         callee: prop_name.to_owned(),
                         line,
                     });

@@ -262,11 +262,11 @@ impl<'a> PolyCtx<'a> {
                 }
                 return;
             }
-            "data_type" | "newtype" | "type_synomym" | "class" => {
+            "data_type" | "newtype" | "type_synonym" | "class" => {
                 let kind = match node.kind() {
                     "data_type" => SymbolKind::Enum,
                     "newtype" => SymbolKind::Struct,
-                    "type_synomym" => SymbolKind::TypeAlias,
+                    "type_synonym" => SymbolKind::TypeAlias,
                     _ => SymbolKind::Trait,
                 };
                 if let Some(name) = self

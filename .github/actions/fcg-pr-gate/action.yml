@@ -30,6 +30,10 @@ inputs:
     description: "Pinned fcg GitHub Release tag (e.g. v0.9.0)."
     required: false
     default: "v0.9.0"
+  verify-attestation:
+    description: "Require the release's build attestation (needs the GitHub CLI). 'false' relies on the checksum alone."
+    required: false
+    default: "true"
   github-token:
     description: "Token with contents: read and pull-requests: write (defaults to github.token)."
     required: false
@@ -43,6 +47,7 @@ runs:
       shell: bash
       env:
         FCG_VERSION: ${{ inputs.version }}
+        FCG_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
@@ -87,11 +92,19 @@ runs:
           exit 1
         fi
 
+        # The checksum ships with the release; the attestation proves the release workflow built it.
+        if [[ "$FCG_VERIFY_ATTESTATION" != "false" ]] &&
+          ! gh attestation verify "${tmp_dir}/${archive}" --hostname github.com \
+            --repo TechDev009/fast-code-graph \
+            --signer-workflow TechDev009/fast-code-graph/.github/workflows/release.yml >/dev/null; then
+          echo "::error::Build attestation check failed for ${archive}. It needs a recent GitHub CLI; verify-attestation: 'false' relies on the checksum alone."
+          exit 1
+        fi
+
         install_dir="${RUNNER_TEMP}/fcg-bin"
         mkdir -p "$install_dir"
         tar -xzf "${tmp_dir}/${archive}" -C "$install_dir" fcg
         chmod 0755 "${install_dir}/fcg"
-        echo "${install_dir}" >> "$GITHUB_PATH"
         echo "bin=${install_dir}/fcg" >> "$GITHUB_OUTPUT"
 
     - name: Run FCG checks and upsert sticky PR comment
@@ -169,15 +182,17 @@ runs:
         fi
         set -e
 
-        sanitize_fence() {
-          python3 - <<'PY'
+        # `-c` leaves stdin for the report; `-I` keeps the checkout's modules off `sys.path`.
+        sanitize_py='
         import re, sys
-        text = sys.stdin.read(16000)
-        text = text.replace("<!--", "<\\!--").replace("-->", "--\\>").replace("```", "'''")
+        text = sys.stdin.buffer.read(16000).decode("utf-8", "replace")
+        text = text.replace("<!--", "<\\!--").replace("-->", "--\\>").replace("```", "\x27\x27\x27")
         text = re.sub(r"</\s*details\s*>", "&lt;/details&gt;", text, flags=re.IGNORECASE)
         text = re.sub(r"<\s*script\b", "&lt;script", text, flags=re.IGNORECASE)
-        sys.stdout.write(text)
-        PY
+        sys.stdout.buffer.write(text.encode("utf-8"))
+        '
+        sanitize_fence() {
+          python3 -I -c "$sanitize_py"
         }
 
         body_file="${work_dir}/comment.md"

@@ -29,6 +29,12 @@ impl Engine {
             let line_range = raw_span.rsplit_once(':').filter(|(_, r)| {
                 !r.is_empty() && r.bytes().all(|b| b.is_ascii_digit() || b == b'-')
             });
+            // `path:Symbol` reads like `path#Symbol`; `Type::method` has no indexed file before it.
+            let symbol_span = raw_span.rsplit_once('#').or_else(|| {
+                raw_span
+                    .rsplit_once(':')
+                    .filter(|(path, _)| graph.file_id_by_path(path).is_some())
+            });
             if let Some((rel_path, range_str)) = line_range {
                 let (start_req, end_req) = match range_str.split_once('-') {
                     Some((s, e)) => {
@@ -47,7 +53,7 @@ impl Engine {
                 if seen.insert((rel_path.to_owned(), start_req, end_req)) {
                     resolved.push((raw_span.clone(), rel_path.to_owned(), start_req, end_req));
                 }
-            } else if let Some((rel_path, sym_name)) = raw_span.rsplit_once('#') {
+            } else if let Some((rel_path, sym_name)) = symbol_span {
                 if !is_safe_rel_path(rel_path) || graph.file_id_by_path(rel_path).is_none() {
                     continue;
                 }

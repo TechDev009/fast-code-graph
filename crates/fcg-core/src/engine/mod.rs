@@ -1,6 +1,7 @@
 mod explore;
 mod graph_ops;
 mod health;
+mod missing;
 mod outline;
 pub(crate) mod search;
 mod slice;

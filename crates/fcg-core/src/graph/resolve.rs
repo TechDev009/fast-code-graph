@@ -170,6 +170,20 @@ pub(crate) fn resolve_exported_symbol(
     reexports: &ReexportMap,
     depth: u8,
 ) -> Option<SymbolId> {
+    let mut visited = HashMap::new();
+    search_exports(file_id, name, file_exports, reexports, depth, &mut visited)
+}
+
+/// `visited` holds the shallowest depth each failed `(file, name)` was searched from; without it
+/// wildcard re-exports revisit the same files exponentially often.
+fn search_exports<'a>(
+    file_id: FileId,
+    name: &'a str,
+    file_exports: &HashMap<(FileId, String), SymbolId>,
+    reexports: &'a ReexportMap,
+    depth: u8,
+    visited: &mut HashMap<(FileId, &'a str), u8>,
+) -> Option<SymbolId> {
     if depth > 8 {
         return None;
     }
@@ -177,20 +191,34 @@ pub(crate) fn resolve_exported_symbol(
         return Some(sym_id);
     }
     let list = reexports.get(&file_id)?;
+    if visited.get(&(file_id, name)).is_some_and(|&d| d <= depth) {
+        return None;
+    }
+    visited.insert((file_id, name), depth);
     for (target_fid, named_list, is_wildcard) in list {
         for (exported, orig) in named_list {
             if exported == name {
-                if let Some(found) =
-                    resolve_exported_symbol(*target_fid, orig, file_exports, reexports, depth + 1)
-                {
+                if let Some(found) = search_exports(
+                    *target_fid,
+                    orig,
+                    file_exports,
+                    reexports,
+                    depth + 1,
+                    visited,
+                ) {
                     return Some(found);
                 }
             }
         }
         if *is_wildcard {
-            if let Some(found) =
-                resolve_exported_symbol(*target_fid, name, file_exports, reexports, depth + 1)
-            {
+            if let Some(found) = search_exports(
+                *target_fid,
+                name,
+                file_exports,
+                reexports,
+                depth + 1,
+                visited,
+            ) {
                 return Some(found);
             }
         }
@@ -258,6 +286,177 @@ pub(crate) fn build_canonical_route_map(symbols: &[BuildSymbol]) -> HashMap<Stri
     map
 }
 
+/// Whether `name(..)` with no receiver can reach a method: not in these languages, which all
+/// need `this.`, `self.` or a qualifier. Java, C++, Ruby and others resolve it implicitly.
+pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::TypeScript
+            | Lang::Tsx
+            | Lang::JavaScript
+            | Lang::Vue
+            | Lang::Svelte
+            | Lang::Python
+            | Lang::Rust
+            | Lang::Go
+    )
+}
+
+/// A JavaScript package name. Relative paths and the usual path aliases are excluded: failing to
+/// resolve one of those says nothing about where the name is defined.
+pub(crate) fn is_package_specifier(lang: Lang, specifier: &str) -> bool {
+    matches!(
+        lang,
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
+    ) && !specifier.starts_with(['.', '/', '~', '#'])
+        && !specifier.starts_with("@/")
+}
+
+/// Method names every collection, stream, emitter and promise has: on their own they say nothing
+/// about which object a call is made on.
+const UBIQUITOUS_METHODS: &[&str] = &[
+    "add", "apply", "call", "catch", "clear", "close", "concat", "delete", "emit", "end",
+    "entries", "every", "filter", "find", "flush", "forEach", "get", "has", "includes", "join",
+    "keys", "map", "off", "on", "once", "open", "pop", "push", "read", "reduce", "remove", "run",
+    "send", "set", "slice", "some", "sort", "split", "start", "stop", "test", "then", "toString",
+    "update", "values", "write",
+];
+
+/// Calls that cannot land in this repository: builtins, package imports, and members of a type
+/// nothing here declares.
+pub(crate) fn calls_outside_repo(
+    recv: Option<&str>,
+    callee: &str,
+    external: &HashSet<&str>,
+    declared: &HashMap<String, Vec<SymbolId>>,
+) -> bool {
+    match recv {
+        None => external.contains(callee),
+        Some(recv) => {
+            is_builtin_receiver(recv)
+                || external.contains(recv)
+                || (recv.starts_with(|c: char| c.is_ascii_uppercase())
+                    && !declared.contains_key(recv))
+        }
+    }
+}
+
+/// Whether `recv.callee()` may be a guess at `owner`'s method. A ubiquitous name needs more: the
+/// caller importing `owner`, or a variable named after it, as `cache` is after `MemoryCache`.
+pub(crate) fn may_guess_member(
+    recv: &str,
+    callee: &str,
+    owner: Option<&str>,
+    imports: &HashMap<String, SymbolId>,
+) -> bool {
+    if matches!(recv, "this" | "self" | "super" | "cls")
+        || !UBIQUITOUS_METHODS.contains(&callee)
+        || owner.is_some_and(|name| imports.contains_key(name))
+    {
+        return true;
+    }
+    let recv = recv.to_ascii_lowercase();
+    let owner = owner.unwrap_or_default().to_ascii_lowercase();
+    recv.len() >= 3 && owner.len() >= 3 && (owner.contains(&recv) || recv.contains(&owner))
+}
+
+/// What the calling file can plausibly name.
+pub(crate) struct CallerScope<'a> {
+    pub(crate) file_id: FileId,
+    pub(crate) rel_path: &'a str,
+    pub(crate) is_test: bool,
+    pub(crate) imported: &'a HashSet<FileId>,
+    pub(crate) files: &'a [String],
+}
+
+impl CallerScope<'_> {
+    /// The same file, an imported one or a sibling.
+    pub(crate) fn is_near(&self, target: FileId) -> bool {
+        target == self.file_id
+            || self.imported.contains(&target)
+            || same_parent_dir(self.rel_path, &self.files[target.index()])
+    }
+
+    /// Production code does not call into tests.
+    pub(crate) fn may_call(&self, target: FileId) -> bool {
+        self.is_test || !Lang::is_test_path(&self.files[target.index()])
+    }
+
+    /// `recv.callee()` matched on the parent's name. A lowercase receiver is a variable, so it
+    /// names nothing outside what is near.
+    pub(crate) fn parent_scoped(
+        &self,
+        recv: &str,
+        callee: &str,
+        by_parent_name: &HashMap<(String, String), Vec<SymbolId>>,
+        symbols: &[BuildSymbol],
+    ) -> Vec<SymbolId> {
+        let variable = recv.starts_with(|c: char| c.is_ascii_lowercase());
+        by_parent_name
+            .get(&(recv.to_owned(), callee.to_owned()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|target| {
+                let fid = symbols[target.index()].file_id;
+                (!variable || self.is_near(fid)) && self.may_call(fid)
+            })
+            .collect()
+    }
+}
+
+/// Methods a call on a trait or interface name may reach, computed once per name pair: generated
+/// code can give one trait thousands of implementors, called from thousands of places.
+pub(crate) struct TraitDispatch<'a> {
+    implementors: &'a HashMap<String, Vec<String>>,
+    methods: &'a HashMap<(String, String), Vec<SymbolId>>,
+    cache: HashMap<(String, String), Vec<SymbolId>>,
+}
+
+impl<'a> TraitDispatch<'a> {
+    pub(crate) fn new(
+        implementors: &'a HashMap<String, Vec<String>>,
+        methods: &'a HashMap<(String, String), Vec<SymbolId>>,
+    ) -> Self {
+        Self {
+            implementors,
+            methods,
+            cache: HashMap::new(),
+        }
+    }
+
+    /// [`Self::methods`] without the caller itself.
+    pub(crate) fn others(&mut self, base: &str, callee: &str, caller: SymbolId) -> Vec<SymbolId> {
+        let found = self.methods(base, callee).iter().copied();
+        found.filter(|&target| target != caller).collect()
+    }
+
+    /// Stops two past the edge cap, so dropping the caller still shows the set was too large.
+    pub(crate) fn methods(&mut self, base: &str, callee: &str) -> &[SymbolId] {
+        let Some(types) = self.implementors.get(base) else {
+            return &[];
+        };
+        let methods = self.methods;
+        self.cache
+            .entry((base.to_owned(), callee.to_owned()))
+            .or_insert_with(|| {
+                let mut found = Vec::new();
+                for implementor in types {
+                    let key = (implementor.clone(), callee.to_owned());
+                    for &target in methods.get(&key).into_iter().flatten() {
+                        if !found.contains(&target) {
+                            found.push(target);
+                        }
+                    }
+                    if found.len() >= super::types::MAX_HEURISTIC_TARGETS + 2 {
+                        break;
+                    }
+                }
+                found
+            })
+    }
+}
+
 pub(crate) fn resolve_canonical_route_targets<'a>(
     callee: &str,
     canonical_routes: &'a HashMap<String, Vec<SymbolId>>,
@@ -270,6 +469,29 @@ pub(crate) fn resolve_canonical_route_targets<'a>(
         .get(&norm)
         .filter(|v| !v.is_empty() && v.len() <= super::types::MAX_HEURISTIC_TARGETS)
         .map(Vec::as_slice)
+}
+
+/// Edges to methods picked by the receiver's name or type, never back to the caller itself.
+pub(crate) fn push_dispatch_edges(
+    raw_edges: &mut Vec<(SymbolId, super::types::PackedEdge)>,
+    caller: SymbolId,
+    targets: &[SymbolId],
+    line: u32,
+    kind: super::types::EdgeKind,
+    flags: u16,
+) {
+    for &target in targets.iter().filter(|&&target| target != caller) {
+        raw_edges.push((
+            caller,
+            super::types::PackedEdge {
+                target,
+                line,
+                kind,
+                confidence: super::types::CONF_RESOLVED,
+                flags,
+            },
+        ));
+    }
 }
 
 pub(crate) fn push_resolved_edges(
@@ -300,5 +522,26 @@ pub(crate) fn push_resolved_edges(
                 },
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod export_search_tests {
+    use super::*;
+
+    #[test]
+    fn dense_wildcard_reexports_finish() {
+        // Every file re-exports every other: unmemoized this is 39^8 visits.
+        let ids: Vec<FileId> = (0..40).map(FileId::from_index).collect();
+        let reexports: ReexportMap = ids
+            .iter()
+            .map(|&from| {
+                let to = ids.iter().filter(|&&t| t != from);
+                (from, to.map(|&t| (t, Vec::new(), true)).collect())
+            })
+            .collect();
+        assert!(
+            resolve_exported_symbol(ids[0], "missing", &HashMap::new(), &reexports, 0).is_none()
+        );
     }
 }

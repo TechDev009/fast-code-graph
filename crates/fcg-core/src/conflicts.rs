@@ -5,8 +5,6 @@
 //! hunks with exact line spans, enclosing symbol, `ours`, optional `diff3` `base`,
 //! and `theirs` sides so agents never have to read conflicted files line-by-line.
 
-use std::process::Command;
-
 use serde::{Deserialize, Serialize};
 
 use crate::budget::BudgetedWriter;
@@ -273,16 +271,8 @@ pub fn format_conflicts(report: &ConflictsReport, max_tokens: usize) -> String {
 }
 
 fn discover_unmerged_files(repo_root: &std::path::Path) -> Result<Vec<String>, FcgError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--name-only",
-            "--diff-filter=U",
-        ])
+    let output = crate::git_command(repo_root)
+        .args(["diff", "--name-only", "--diff-filter=U"])
         .output()
         .map_err(FcgError::Io)?;
     if !output.status.success() {

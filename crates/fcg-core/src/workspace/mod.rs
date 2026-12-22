@@ -18,7 +18,10 @@ const MAX_TRACE_PATHS: usize = 10;
 
 mod bridge;
 mod format;
+mod members;
 mod types;
+
+use members::Boundary;
 
 pub use format::{
     format_workspace_affected_text, format_workspace_find_text, format_workspace_impact_text,
@@ -69,6 +72,7 @@ impl WorkspaceEngine {
                 "workspace exceeds maximum of {MAX_WORKSPACE_REPOS} repositories"
             )));
         }
+        let boundary = Boundary::new(base_dir)?;
         let mut members = Vec::with_capacity(repos.len());
         let mut seen_names: HashSet<String> = HashSet::new();
         let mut seen_roots: HashSet<PathBuf> = HashSet::new();
@@ -92,6 +96,7 @@ impl WorkspaceEngine {
                     cfg.path
                 )));
             }
+            boundary.check(&canonical, &cfg.path)?;
             if !seen_roots.insert(canonical.clone()) {
                 return Err(FcgError::InvalidInput(format!(
                     "duplicate workspace repo path: {}",

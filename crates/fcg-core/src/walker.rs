@@ -35,7 +35,7 @@ const PRUNED_DIRS: &[&str] = &[
 /// pruned only at the root or next to a project manifest.
 const OUTPUT_DIRS: &[&str] = &["target", "dist", "build", "out", "coverage", "Pods"];
 
-const PROJECT_MANIFESTS: &[&str] = &[
+pub(crate) const PROJECT_MANIFESTS: &[&str] = &[
     "package.json",
     "Cargo.toml",
     "pom.xml",
@@ -466,7 +466,7 @@ fn load_fcgignore_negations(repo_root: &Path, cfg: &FcgConfig) -> (Vec<String>, 
     let mut combined = cfg.include.force_include.clone();
     let mut has_negations = false;
     let path = repo_root.join(".fcgignore");
-    if let Ok(raw) = fs::read_to_string(&path) {
+    if let Ok(Some(raw)) = crate::fs_guard::read_repo_config(&path) {
         for line in raw.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -511,7 +511,7 @@ fn classify_walked_file(
         return ClassifiedFile::Ignored;
     };
     let rel_path = normalize_rel_path(rel);
-    if rel_path.is_empty() {
+    if rel_path.is_empty() || crate::fs_guard::is_sensitive_path(&rel_path) {
         return ClassifiedFile::Ignored;
     }
     if force_include_only {

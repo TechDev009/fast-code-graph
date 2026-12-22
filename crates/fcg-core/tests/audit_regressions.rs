@@ -337,3 +337,119 @@ fn concurrent_syncs_from_separate_engines_agree() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn find_alternation_and_unanswered_targets_are_not_silent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".github/actions/gate")).expect("mkdir");
+    std::fs::write(
+        root.join("notes.md"),
+        "alpha one\nbeta two\nliteral a|b here\n",
+    )
+    .expect("write");
+    std::fs::write(root.join("m.py"), "def gamma():\n    pass\n").expect("write");
+    std::fs::write(
+        root.join(".github/actions/gate/action.yml"),
+        "name: delta\n",
+    )
+    .expect("write");
+    let engine = fcg_core::Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+
+    let lines = |query: &str| {
+        let hits = engine
+            .find(query, fcg_core::FindKind::Text, None)
+            .expect("find");
+        hits.iter()
+            .map(|h| format!("{}:{}", h.path, h.line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("alpha one\\|beta two"), ["notes.md:1", "notes.md:2"]);
+    assert_eq!(lines("alpha|delta").len(), 2);
+    assert_eq!(lines("a|b"), ["notes.md:3"]);
+
+    let spans: Vec<String> = ["m.py:gamma", "nope.py:1-2", "m.py#nothing"]
+        .map(str::to_owned)
+        .to_vec();
+    let slices = engine.slice(&spans, 0).expect("slice");
+    let note = engine.missing_note(&spans, slices.iter().map(|s| s.span.as_str()));
+    assert!(
+        !note.contains("gamma:") && note.contains("nope.py:1-2: no such file"),
+        "{note}"
+    );
+    assert!(note.contains("m.py#nothing: file is indexed"), "{note}");
+}
+
+#[test]
+fn typescript_calls_do_not_bind_to_unreachable_targets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).expect("mkdir");
+    std::fs::create_dir_all(root.join("test")).expect("mkdir");
+    for (rel, body) in [
+        (
+            "src/box.ts",
+            "export class Box {\n  get() { return 1 }\n  draw() { return 2 }\n}\n\
+             export class MemoryCache {\n  set() {}\n}\n\
+             export const t = { object() {} };\n\
+             export interface Sink { drain(): void }\n",
+        ),
+        (
+            "src/use.ts",
+            "import { z } from \"some-schema\";\n\
+             export function use(map, cache, socket: WebSocket) {\n  map.get();\n  \
+             cache.set();\n  z.object();\n  socket.draw();\n}\n\
+             export function empty(sink: Sink) {\n  sink.drain();\n}\n",
+        ),
+        ("src/paint.ts", "export function paint() {}\n"),
+        (
+            "src/app.ts",
+            "import { paint } from \"some-library\";\n\
+             export class View {\n  draw() { return 0 }\n  show(deps) {\n    \
+             deps.bucket.draw();\n    get();\n    paint();\n    fake.put();\n  }\n}\n",
+        ),
+        (
+            "test/fake.test.ts",
+            "export const fake = {\n  put() {},\n};\n\
+             export class FakeSink implements Sink {\n  drain() {}\n}\n",
+        ),
+    ] {
+        std::fs::write(root.join(rel), body).expect("write");
+    }
+    let engine = fcg_core::Engine::open(root).expect("open");
+    engine.sync().expect("sync");
+    let graph = fcg_core::graph::CodeGraph::load(&engine.paths().worktree_dir.join("graph.csr"))
+        .expect("graph");
+
+    let mut calls = Vec::new();
+    for (file_id, path) in graph.files_iter() {
+        for id in graph.file_symbol_ids(file_id) {
+            let caller = graph.symbol(id).expect("symbol");
+            for edge in graph.outgoing_edges(id) {
+                if edge.kind != fcg_core::graph::EdgeKind::Calls {
+                    continue;
+                }
+                let target = graph.symbol(edge.target).expect("target");
+                let target_path = graph.file_path(target.file_id).expect("path");
+                calls.push(format!(
+                    "{path}#{} -> {target_path}#{}",
+                    caller.name, target.name
+                ));
+            }
+        }
+    }
+    calls.sort();
+    // Only the member call on an object of unknown type still reaches methods, as guesses: the
+    // bare `get()`, the external `paint()` and the call into a test file link nowhere.
+    assert_eq!(
+        calls,
+        [
+            "src/app.ts#show -> src/app.ts#draw",
+            "src/app.ts#show -> src/box.ts#draw",
+            // `cache` is named after its owner; `map.get()`, `z.object()` and a `WebSocket`
+            // are not calls on anything here.
+            "src/use.ts#use -> src/box.ts#set"
+        ]
+    );
+}

@@ -401,10 +401,12 @@ pub(crate) fn handle_tool_call(
                     )
                 } else {
                     let body_budget = max_tokens.saturating_sub(banner_tokens);
-                    (
-                        engine.format_outline_with_options(&entries, body_budget, true),
-                        Some(max_tokens),
-                    )
+                    let mut text = engine.format_outline_with_options(&entries, body_budget, true);
+                    text.push_str(
+                        &engine
+                            .missing_note(&outline_paths, entries.iter().map(|e| e.path.as_str())),
+                    );
+                    (text, Some(max_tokens))
                 }
             } else if all_conflicts {
                 let conflict_paths: Vec<String> = spans
@@ -513,10 +515,11 @@ pub(crate) fn handle_tool_call(
                     )
                 } else {
                     let body_budget = max_tokens.saturating_sub(banner_tokens);
-                    (
-                        format_slice_deduped(&slices, body_budget, seen_slices),
-                        Some(max_tokens),
-                    )
+                    let mut text = format_slice_deduped(&slices, body_budget, seen_slices);
+                    text.push_str(
+                        &engine.missing_note(&spans, slices.iter().map(|s| s.span.as_str())),
+                    );
+                    (text, Some(max_tokens))
                 }
             }
         }

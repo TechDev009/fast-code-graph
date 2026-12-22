@@ -1,11 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rayon::prelude::*;
-
 use crate::budget::BudgetedWriter;
 use crate::error::FcgError;
-use crate::fs_guard::{contains_ascii_ignore_case, read_confined_text, ScanBudget};
+use crate::fs_guard::{contains_ascii_ignore_case, read_confined_text, scan_in_order};
 use crate::ids::FileId;
 use crate::ir::SymbolKind;
 use crate::types::{FindHit, FindKind, FindOptions, FIND_TRUNCATED_KIND};
@@ -15,6 +13,8 @@ use super::Engine;
 
 const MAX_TEXT_CANDIDATE_FILES: usize = 5_000;
 const MAX_TEXT_SCAN_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TEXT_HITS: usize = 80;
+const MAX_ALTERNATIVES: usize = 8;
 
 impl Engine {
     pub fn find(
@@ -26,7 +26,38 @@ impl Engine {
         self.find_with_options(query, kind, path_prefix, FindOptions::default())
     }
 
+    /// The query is literal. Only when that finds nothing are `a|b` and grep's `a\|b` read as
+    /// alternatives, so code containing a pipe still matches itself.
     pub fn find_with_options(
+        &self,
+        query: &str,
+        kind: FindKind,
+        path_prefix: Option<&str>,
+        opts: FindOptions,
+    ) -> Result<Vec<FindHit>, FcgError> {
+        let mut hits = self.find_literal(query, kind, path_prefix, opts)?;
+        let alternatives: Vec<&str> = query
+            .split('|')
+            .map(|part| part.strip_suffix('\\').unwrap_or(part))
+            .filter(|part| !part.trim().is_empty())
+            .take(MAX_ALTERNATIVES)
+            .collect();
+        if alternatives.len() < 2 || hits.iter().any(|h| h.kind != FIND_TRUNCATED_KIND) {
+            return Ok(hits);
+        }
+        let mut seen: HashSet<(String, u32)> = HashSet::new();
+        for part in alternatives {
+            for hit in self.find_literal(part, kind, path_prefix, opts)? {
+                if seen.insert((hit.path.clone(), hit.line)) {
+                    hits.push(hit);
+                }
+            }
+        }
+        sort_and_limit_find_hits(&mut hits, opts.limit);
+        Ok(hits)
+    }
+
+    fn find_literal(
         &self,
         query: &str,
         kind: FindKind,
@@ -168,19 +199,13 @@ impl Engine {
                 &self.config,
                 paths.iter().copied(),
             )?;
-            let budget = ScanBudget::new(MAX_TEXT_SCAN_BYTES, 80, unscanned > 0);
             let repo_root = &self.paths.repo_root;
             let max_file_bytes = self.config.index.max_file_size_bytes;
             let exact_mode = opts.exact;
 
-            let batches: Vec<Vec<FindHit>> = paths
-                .par_iter()
-                .filter_map(|&path| {
-                    if budget.exhausted() || !readable.contains(path) {
-                        return None;
-                    }
+            let (found, capped) =
+                scan_in_order(&paths, MAX_TEXT_SCAN_BYTES, MAX_TEXT_HITS, |&path| {
                     let content = read_confined_text(&readable, repo_root, path, max_file_bytes)?;
-                    budget.record_bytes(content.len());
                     let mut local = Vec::new();
                     for (idx, line) in content.lines().enumerate() {
                         let line_matched = if exact_mode {
@@ -189,29 +214,25 @@ impl Engine {
                             contains_ascii_ignore_case(line.as_bytes(), q_bytes)
                         };
                         if line_matched {
-                            if !budget.claim_hit() {
-                                break;
-                            }
-                            let line_no = u32::try_from(idx + 1).unwrap_or(u32::MAX);
-                            let snippet = crate::ir::compact_signature(line, 110);
                             local.push(FindHit {
                                 score: 0.55,
                                 kind: "text".to_owned(),
                                 path: path.to_owned(),
-                                line: line_no,
-                                label: snippet,
+                                line: u32::try_from(idx + 1).unwrap_or(u32::MAX),
+                                label: crate::ir::compact_signature(line, 110),
                             });
+                            // One past the cap tells `scan_in_order` the list was cut.
+                            if local.len() > MAX_TEXT_HITS {
+                                break;
+                            }
                         }
                     }
-                    (!local.is_empty()).then_some(local)
-                })
-                .collect();
-            text_incomplete = budget.was_capped();
-            for batch in batches {
-                for h in batch {
-                    if seen.insert((h.path.clone(), h.line)) {
-                        hits.push(h);
-                    }
+                    Some((content.len(), local))
+                });
+            text_incomplete = capped || unscanned > 0;
+            for h in found {
+                if seen.insert((h.path.clone(), h.line)) {
+                    hits.push(h);
                 }
             }
         }

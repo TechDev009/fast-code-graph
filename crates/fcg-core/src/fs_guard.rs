@@ -2,10 +2,11 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
-use crate::walker;
+use rayon::prelude::*;
+
+use crate::{walker, FcgError};
 
 pub(crate) fn file_stamp(path: &Path) -> (u64, u64) {
     let Ok(meta) = fs::metadata(path) else {
@@ -74,52 +75,111 @@ pub(crate) fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>>
     Some(buf)
 }
 
-pub(crate) struct ScanBudget {
-    bytes: AtomicUsize,
-    hits: AtomicUsize,
-    capped: AtomicBool,
-    max_bytes: usize,
-    max_hits: usize,
+/// Files that hold credentials or VCS internals. They are never indexed, read or edited,
+/// whatever the repository's own config says.
+pub(crate) fn is_sensitive_path(rel_path: &str) -> bool {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower
+        .split(['/', '\\'])
+        .any(|seg| matches!(seg, ".git" | ".jj" | ".ssh" | ".aws" | ".gnupg"))
+    {
+        return true;
+    }
+    let name = Path::new(&lower)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if name == ".env" || name.starts_with(".env.") {
+        return !matches!(
+            name,
+            ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
+        );
+    }
+    matches!(
+        name,
+        "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | ".npmrc" | ".pypirc" | ".netrc"
+    ) || name == "vault.json"
+        || matches!(
+            Path::new(name).extension().and_then(|e| e.to_str()),
+            Some("pem" | "key" | "p8" | "p12" | "pfx" | "jwk" | "kdbx" | "jks" | "keystore")
+        )
 }
 
-impl ScanBudget {
-    pub(crate) fn new(max_bytes: usize, max_hits: usize, already_capped: bool) -> Self {
-        Self {
-            bytes: AtomicUsize::new(0),
-            hits: AtomicUsize::new(0),
-            capped: AtomicBool::new(already_capped),
-            max_bytes,
-            max_hits,
+const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+
+/// Reads a config file the repository controls. Symlinks are refused so a repository cannot
+/// point fcg at another file and have it echoed or interpreted.
+pub(crate) fn read_repo_config(path: &Path) -> Result<Option<String>, FcgError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let refuse = |why: &str| FcgError::InvalidInput(format!("{}: {why}", path.display()));
+    if meta.file_type().is_symlink() {
+        return Err(refuse("refusing a symlinked repository config"));
+    }
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let bytes = read_bounded_bytes(path, MAX_CONFIG_BYTES)
+        .ok_or_else(|| refuse("unreadable or larger than 256 KiB"))?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| refuse("not valid UTF-8"))
+}
+
+/// Parses repository TOML, reporting the line but never quoting the file.
+pub(crate) fn parse_repo_toml<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    raw: &str,
+) -> Result<T, FcgError> {
+    toml::from_str(raw).map_err(|e: toml::de::Error| {
+        let line = e.span().map_or(1, |span| {
+            1 + raw.as_bytes()[..span.start.min(raw.len())]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+        });
+        FcgError::InvalidInput(format!(
+            "{}: invalid TOML at line {line}: {}",
+            path.display(),
+            e.message()
+        ))
+    })
+}
+
+const SCAN_BATCH: usize = 64;
+
+/// Scans `items` in parallel but applies both caps in item order, so the same input always
+/// yields the same hits. `scan` returns the bytes it read and what it found.
+pub(crate) fn scan_in_order<I: Sync, T: Send>(
+    items: &[I],
+    max_bytes: usize,
+    max_hits: usize,
+    scan: impl Fn(&I) -> Option<(usize, Vec<T>)> + Sync,
+) -> (Vec<T>, bool) {
+    let mut hits = Vec::new();
+    let mut bytes = 0usize;
+    for batch in items.chunks(SCAN_BATCH) {
+        if hits.len() >= max_hits || bytes >= max_bytes {
+            return (hits, true);
+        }
+        let scanned: Vec<_> = batch.par_iter().map(&scan).collect();
+        for (read, found) in scanned.into_iter().flatten() {
+            if hits.len() >= max_hits || bytes >= max_bytes {
+                return (hits, true);
+            }
+            bytes = bytes.saturating_add(read);
+            let room = max_hits - hits.len();
+            let overflow = found.len() > room;
+            hits.extend(found.into_iter().take(room));
+            if overflow {
+                return (hits, true);
+            }
         }
     }
-
-    pub(crate) fn exhausted(&self) -> bool {
-        if self.bytes.load(Ordering::Relaxed) >= self.max_bytes
-            || self.hits.load(Ordering::Relaxed) >= self.max_hits
-        {
-            self.capped.store(true, Ordering::Relaxed);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn record_bytes(&self, n: usize) {
-        self.bytes.fetch_add(n, Ordering::Relaxed);
-    }
-
-    pub(crate) fn claim_hit(&self) -> bool {
-        if self.hits.fetch_add(1, Ordering::Relaxed) >= self.max_hits {
-            self.capped.store(true, Ordering::Relaxed);
-            false
-        } else {
-            true
-        }
-    }
-
-    pub(crate) fn was_capped(&self) -> bool {
-        self.capped.load(Ordering::Relaxed)
-    }
+    (hits, false)
 }
 
 /// Reads a UTF-8 text file strictly confined inside `repo_root` with symlink-escape protection
@@ -163,6 +223,26 @@ pub(crate) fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn force_include_cannot_expose_secrets() {
+        let dir = tempdir().expect("tempdir");
+        for name in [".env", "server.pem", ".env.example"] {
+            fs::write(dir.path().join(name), "A=1").expect("write");
+        }
+        let config = parse_repo_toml(
+            dir.path(),
+            "[include]\nforce_include = [\".env\", \"server.pem\", \".env.example\"]\n",
+        )
+        .expect("config");
+        let readable = walker::readable_paths_with_config(
+            dir.path(),
+            &config,
+            [".env", "server.pem", ".env.example"].into_iter(),
+        )
+        .expect("walk");
+        assert_eq!(readable.into_iter().collect::<Vec<_>>(), [".env.example"]);
+    }
+
     use super::*;
     use std::fs;
     use tempfile::tempdir;
@@ -179,19 +259,31 @@ mod tests {
     }
 
     #[test]
-    fn scan_budget_enforces_byte_and_hit_caps() {
-        let budget = ScanBudget::new(100, 2, false);
-        assert!(!budget.exhausted());
-        assert!(!budget.was_capped());
-        assert!(budget.claim_hit());
-        assert!(budget.claim_hit());
-        assert!(!budget.claim_hit());
-        assert!(budget.was_capped());
+    fn scan_in_order_caps_by_item_order() {
+        let items: Vec<usize> = (0..500).collect();
+        let scan = |&i: &usize| Some((1, vec![i, i]));
+        let (hits, capped) = scan_in_order(&items, usize::MAX, 5, scan);
+        assert_eq!((hits, capped), (vec![0, 0, 1, 1, 2], true));
+        let (hits, capped) = scan_in_order(&items, 2, usize::MAX, scan);
+        assert_eq!((hits, capped), (vec![0, 0, 1, 1], true));
+        assert!(!scan_in_order(&items, usize::MAX, 1_000, scan).1);
+    }
 
-        let byte_budget = ScanBudget::new(10, 5, false);
-        byte_budget.record_bytes(12);
-        assert!(byte_budget.exhausted());
-        assert!(byte_budget.was_capped());
+    #[test]
+    fn repo_config_is_not_followed_or_quoted() {
+        let dir = tempdir().expect("tempdir");
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "TOKEN-do-not-print = = 1").expect("write");
+        let err = parse_repo_toml::<toml::Table>(&secret, "a = 1\nTOKEN-do-not-print = = 1")
+            .expect_err("invalid");
+        assert!(err.to_string().contains("line 2"));
+        assert!(!err.to_string().contains("do-not-print"));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join(".fcg.toml");
+            std::os::unix::fs::symlink(&secret, &link).expect("symlink");
+            assert!(read_repo_config(&link).is_err());
+        }
     }
 
     #[test]

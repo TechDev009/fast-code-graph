@@ -1,9 +1,11 @@
 mod config_json;
 mod config_toml;
 mod fs_util;
+mod jsonc;
 mod rules;
 mod targets;
 
+use fs_util::{confine_writes, resolve_write_target};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -151,6 +153,7 @@ pub fn run_install(
     let bin = resolve_bin_path(bin_override, scope);
     let ctx = prepare_install_context(positional_targets, all, target_flag, scope, repo_path)?;
     let project_root = ctx.project_root(scope);
+    let _confine = confine_writes(project_root);
     if ctx.targets.is_empty() {
         println!(
             "No supported coding agent config directories detected.\n\
@@ -265,6 +268,7 @@ pub fn run_uninstall(
 ) -> Result<(), FcgError> {
     let ctx = prepare_install_context(positional_targets, all, target_flag, scope, repo_path)?;
     let project_root = ctx.project_root(scope);
+    let _confine = confine_writes(project_root);
     let mut removed = 0usize;
 
     for &agent in &ctx.targets {
@@ -299,6 +303,7 @@ pub fn run_uninstall(
                     AgentTarget::Zed => remove_json_key_mcp(&cfg_path, "context_servers")?,
                     AgentTarget::Amp => remove_json_key_mcp(&cfg_path, "amp.mcpServers")?,
                     AgentTarget::Continue if is_project => {
+                        resolve_write_target(&cfg_path)?;
                         fs::remove_file(&cfg_path)?;
                         true
                     }

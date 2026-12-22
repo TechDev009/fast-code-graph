@@ -6,44 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::FcgError;
 
-pub(crate) fn is_sensitive_edit_path(rel_path: &str) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
-    for seg in lower.split(['/', '\\']) {
-        if matches!(seg, ".git" | ".jj" | ".ssh" | ".aws" | ".gnupg") {
-            return true;
-        }
-    }
-    let file_name = Path::new(&lower)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    if (file_name == ".env" || file_name.starts_with(".env."))
-        && !matches!(
-            file_name,
-            ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
-        )
-    {
-        return true;
-    }
-    if matches!(
-        file_name,
-        "id_rsa"
-            | "id_ed25519"
-            | "id_ecdsa"
-            | "id_dsa"
-            | ".npmrc"
-            | ".pypirc"
-            | ".netrc"
-            | "vault.json"
-    ) {
-        return true;
-    }
-    matches!(
-        Path::new(file_name).extension().and_then(|e| e.to_str()),
-        Some("pem" | "key" | "p8" | "p12" | "pfx" | "jwk" | "kdbx" | "jks" | "keystore")
-    )
-}
-
 pub(crate) fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), FcgError> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);

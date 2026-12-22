@@ -2,6 +2,8 @@ pub mod broker;
 pub mod client;
 pub mod error;
 pub mod framing;
+mod inbound;
+mod outbound;
 pub mod process;
 pub mod registry;
 pub mod rename;
@@ -9,6 +11,7 @@ pub mod security;
 pub mod serve;
 pub mod speculative;
 pub mod translate;
+pub mod trust;
 pub mod user_config;
 
 pub use broker::{LspBroker, LspBrokerConfig};

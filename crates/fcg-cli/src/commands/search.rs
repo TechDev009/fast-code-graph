@@ -141,12 +141,14 @@ pub(crate) fn run_outline(
     } else {
         engine.format_outline_with_options(&entries, max_tokens, compact)
     };
+    let missing = engine.missing_note(paths, entries.iter().map(|e| e.path.as_str()));
     let baseline = baseline_tokens_for_paths(&engine, entries.iter().map(|e| e.path.as_str()));
     engine.record_stat("outline", estimate_tokens(&rendered), baseline);
     if as_json {
         println!("{rendered}");
+        eprint!("{missing}");
     } else {
-        print!("{rendered}");
+        print!("{rendered}{missing}");
     }
     Ok(())
 }
@@ -166,12 +168,14 @@ pub(crate) fn run_slice(
     } else {
         engine.format_slice(&slices, max_tokens)
     };
+    let missing = engine.missing_note(spans, slices.iter().map(|s| s.span.as_str()));
     let baseline = baseline_tokens_for_paths(&engine, slices.iter().map(|s| s.path.as_str()));
     engine.record_stat("slice", estimate_tokens(&rendered), baseline);
     if as_json {
         println!("{rendered}");
+        eprint!("{missing}");
     } else {
-        print!("{rendered}");
+        print!("{rendered}{missing}");
     }
     Ok(())
 }

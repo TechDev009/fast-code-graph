@@ -196,7 +196,7 @@ pub fn prune_stale_worktrees(common_dir: &Path, current_id: &str) -> Result<usiz
     Ok(pruned)
 }
 
-/// `.fcg.toml` ships with the repository, so it may only name a directory inside it.
+/// The index directory is chosen by the repository, so it must stay inside it.
 fn confined_override(
     raw: &str,
     root: &Path,
@@ -204,18 +204,20 @@ fn confined_override(
 ) -> Result<PathBuf, FcgError> {
     let dir = root.join(raw);
     let climbs = dir.components().any(|c| c == Component::ParentDir);
-    // `cas/` is what gets written and cleaned, so resolve symlinks down to it.
-    let existing = dir.join("cas");
-    let resolved = existing.ancestors().find_map(|a| fs::canonicalize(a).ok());
-    let inside = resolved.is_some_and(|real| {
-        std::iter::once(root)
-            .chain(git_common)
-            .filter_map(|base| fs::canonicalize(base).ok())
-            .any(|base| real.starts_with(base))
+    // These are what get written and cleaned, so resolve symlinks down to each.
+    let inside = ["cas", "cas-sem", "worktrees"].iter().all(|sub| {
+        let existing = dir.join(sub);
+        let resolved = existing.ancestors().find_map(|a| fs::canonicalize(a).ok());
+        resolved.is_some_and(|real| {
+            std::iter::once(root)
+                .chain(git_common)
+                .filter_map(|base| fs::canonicalize(base).ok())
+                .any(|base| real.starts_with(base))
+        })
     });
     if climbs || !inside {
         return Err(FcgError::InvalidInput(format!(
-            "cas_dir_override `{raw}` points outside the repository; set {CAS_DIR_ENV} instead"
+            "index directory `{raw}` points outside the repository; set {CAS_DIR_ENV} instead"
         )));
     }
     Ok(dir)
@@ -246,10 +248,10 @@ pub fn resolve_storage_paths(
     } else if cfg.shared_cas {
         match git_common {
             Some(common) => common.join("fcg"),
-            None => canonical_root.join(".fcg"),
+            None => confined_override(".fcg", &canonical_root, None)?,
         }
     } else {
-        canonical_root.join(".fcg")
+        confined_override(".fcg", &canonical_root, git_common.as_deref())?
     };
 
     let cas_dir = base_dir.join("cas");
@@ -515,5 +517,17 @@ mod tests {
         assert!(!is_safe_git_ref_path("/etc/passwd"));
         assert!(!is_safe_git_ref_path("refs\\heads\\main"));
         assert!(!is_safe_git_ref_path("HEAD"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_index_directory_cannot_lead_outside() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, outside) = (dir.path().join("repo"), dir.path().join("outside"));
+        fs::create_dir_all(&repo).expect("mkdir");
+        fs::create_dir_all(&outside).expect("mkdir");
+        std::os::unix::fs::symlink(&outside, repo.join(".fcg")).expect("symlink");
+        let err = resolve_storage_paths(&repo, &WorktreeConfig::default()).expect_err("refused");
+        assert!(err.to_string().contains("outside the repository"), "{err}");
     }
 }

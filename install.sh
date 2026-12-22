@@ -76,6 +76,27 @@ if [ "$EXPECTED" != "$ACTUAL" ]; then
   exit 1
 fi
 
+# The checksums ship with the release, so they only catch corruption. The attestation proves
+# the release workflow built the file. stdin is closed so `curl | sh` is not consumed.
+if [ "${FCG_SKIP_ATTESTATION:-}" = "1" ]; then
+  echo "Skipping the build attestation check (FCG_SKIP_ATTESTATION=1)." >&2
+elif command -v gh >/dev/null 2>&1 &&
+  gh attestation --help </dev/null >/dev/null 2>&1 &&
+  gh auth status --hostname github.com </dev/null >/dev/null 2>&1; then
+  if ! gh attestation verify "${TMP_DIR}/${ASSET}" --repo "$REPO" \
+    --signer-workflow "${REPO}/.github/workflows/release.yml" </dev/null >/dev/null; then
+    echo "Build attestation check failed for ${ASSET}; not installing." >&2
+    echo "For a release published without attestations, set FCG_SKIP_ATTESTATION=1." >&2
+    exit 1
+  fi
+  echo "Verified the build attestation."
+elif [ "${FCG_REQUIRE_ATTESTATION:-}" = "1" ]; then
+  echo "FCG_REQUIRE_ATTESTATION=1 needs a signed-in GitHub CLI (gh auth login)." >&2
+  exit 1
+else
+  echo "Checksum verified only. Sign in to the GitHub CLI (gh) to also verify who built it." >&2
+fi
+
 mkdir -p "$INSTALL_DIR"
 tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
 install -m 755 "${TMP_DIR}/fcg" "${INSTALL_DIR}/fcg"

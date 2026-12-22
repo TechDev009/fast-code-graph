@@ -37,6 +37,9 @@ impl LspProcess {
         for (k, v) in build_safe_env(spec) {
             cmd.env(k, v);
         }
+        if !crate::trust::workspace_trusted() {
+            cmd.envs(crate::trust::untrusted_env(spec.language).iter().copied());
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -132,6 +135,8 @@ impl LspProcess {
                 unsafe {
                     libc::kill(-self.pgid, libc::SIGKILL);
                 }
+                // Once reaped the id can be reused, so a second call must not signal it.
+                self.pgid = 0;
             }
         }
         let _ = self.child.kill();

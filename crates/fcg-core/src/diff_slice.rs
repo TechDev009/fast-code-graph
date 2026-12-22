@@ -5,8 +5,6 @@
 //! the code graph, and enforces strict git-ref, path-confinement, and live-ignore
 //! checks so agents never have to read whole files just to inspect recent changes.
 
-use std::process::Command;
-
 use serde::{Deserialize, Serialize};
 
 use crate::budget::BudgetedWriter;
@@ -76,37 +74,30 @@ pub fn extract_diff_hunks(
         .take(MAX_DIFF_FILES)
         .collect();
 
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(&engine.paths.repo_root)
-        .args(["-c", "core.quotePath=false", "diff"])
-        .arg(format!("-U{ctx}"))
-        .arg("--no-color")
-        .arg("--no-ext-diff");
+    let mut cmd = crate::git_command(&engine.paths.repo_root);
+    cmd.arg("diff").arg(format!("-U{ctx}")).args([
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ]);
     if let Some(ref r) = clean_ref {
         cmd.arg(r);
     }
     if !clean_paths.is_empty() {
         cmd.arg("--");
-        for p in &clean_paths {
-            cmd.arg(p);
-        }
+        cmd.args(&clean_paths);
     }
 
-    let output = cmd.output().map_err(FcgError::Io)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = crate::output_capped(cmd, MAX_DIFF_BYTES as u64).map_err(FcgError::Io)?;
+    if !output.success && !output.truncated {
         return Err(FcgError::InvalidInput(format!(
             "git diff failed: {}",
-            stderr.trim()
+            output.stderr
         )));
     }
-
-    let raw = if output.stdout.len() > MAX_DIFF_BYTES {
-        String::from_utf8_lossy(&output.stdout[..MAX_DIFF_BYTES])
-    } else {
-        String::from_utf8_lossy(&output.stdout)
-    };
+    let raw = String::from_utf8_lossy(&output.stdout);
 
     let mut parsed_files = parse_unified_diff(&raw);
     if parsed_files.is_empty() {

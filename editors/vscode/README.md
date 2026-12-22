@@ -4,7 +4,7 @@ Zero-runtime-dependency extension that connects your editor to the local `fcg` b
 
 ## Features
 
-- **Native MCP Server Registration:** Automatically exposes `fcg mcp` via VS Code's `vscode.lm.registerMcpServerDefinitionProvider` (with graceful fallback on older editor forks).
+- **Native MCP Server Registration:** Automatically exposes `fcg mcp` via VS Code's `vscode.lm.registerMcpServerDefinitionProvider`.
 - **Live Index Health Status Bar:** Displays indexed file count and worktree disk usage (`fcg status --json`) right in the status bar; click to run `fcg doctor`.
 - **Command Palette Commands:**
   - `FCG: Find Symbol or Text` — sub-millisecond hybrid symbol/BM25/trigram search with instant jump-to-line.
@@ -14,7 +14,7 @@ Zero-runtime-dependency extension that connects your editor to the local `fcg` b
 
 ## Prerequisites
 
-Install the `fcg` CLI binary first (see the root [README](../../README.md)), or point `fcg.binaryPath` in VS Code Settings to your compiled binary.
+VS Code 1.150 or later, or an editor fork built on it. Install the `fcg` CLI binary first (see the root [README](../../README.md)), or point `fcg.binaryPath` in VS Code Settings to your compiled binary.
 
 ## Build & Package Locally
 
