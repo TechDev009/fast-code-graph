@@ -19,7 +19,7 @@ npm install --ignore-scripts --no-audit --no-fund --before="$as_of" \
   --prefix "$tools/codegraph" @colbymchenry/codegraph@1.6.7
 
 mkdir -p "$tools/cbm/x" "$tools/narsil/x"
-tar -xzf "$downloads/codebase-memory-mcp-linux-amd64.tar.gz" -C "$tools/cbm/x"
+tar -xzf "$downloads/codebase-memory-mcp-linux-amd64-portable.tar.gz" -C "$tools/cbm/x"
 tar -xzf "$downloads/narsil-mcp-v1.9.0-linux-x86_64.tar.gz" -C "$tools/narsil/x"
 
 python3 -m venv "$out/uv"
@@ -45,6 +45,13 @@ git clone --quiet https://github.com/nifrajs/nifra "$corpora/nifra"
 git -C "$corpora/nifra" checkout --quiet 8b4d4b56e31d5ac30860e78f23b54c3c76344b62
 rm -rf "$corpora/nifra/.git"
 
+# A tool that cannot start fails here, not half an hour into the run.
+"$tools/cbm/x/codebase-memory-mcp" --version
+"$tools/narsil/x/narsil-mcp" --version
+"$tools/serena/v/bin/serena" --version
+"$tools/bin/code-review-graph" --version
+node "$tools/codegraph/node_modules/@colbymchenry/codegraph/npm-shim.js" --version
+
 # Some tools need a repository; each corpus becomes one with a single commit.
 for corpus in "$corpora"/*; do
   git -C "$corpus" init --quiet
@@ -64,4 +71,5 @@ mkdir -p "$warm"
 printf 'export function a() {}\n' >"$warm/a.ts"
 printf 'pub fn b() {}\n' >"$warm/b.rs"
 printf 'def c():\n    pass\n' >"$warm/c.py"
-timeout 600 "$tools/serena/v/bin/serena" project index "$warm" </dev/null || echo "serena warm-up failed; its cells may be n/a"
+# It asks before enabling each language; here every one is wanted.
+timeout 600 "$tools/serena/v/bin/serena" project index "$warm" < <(yes) || echo "serena warm-up failed; its cells may be n/a"

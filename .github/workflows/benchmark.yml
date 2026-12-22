@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           b=$RUNNER_TEMP/bench
-          export PATH=$b/tools/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          export PATH=$b/tools/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo CARGO_NET_OFFLINE=true
           run() { python3 -u bench/compare.py --tools-dir "$b/tools" --work "$b/work" "$@"; }
           run --corpus "tokio=$b/corpora/tokio:rs" --corpus "rayon=$b/corpora/rayon:rs" \
               --corpus "serde_json=$b/corpora/serde_json:rs" --corpus "sqlalchemy=$b/corpora/sqlalchemy:py" \

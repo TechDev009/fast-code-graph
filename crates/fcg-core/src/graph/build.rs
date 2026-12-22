@@ -247,8 +247,16 @@ impl CodeGraph {
                     continue;
                 };
                 imported_fids.insert(target_fid);
-                for (local, name) in &imp.names {
-                    if let Some(module) = exported_namespace(target_fid, name, &reexport_edges, 0) {
+                // Only JavaScript has `export * as ns`.
+                let barrel_names = matches!(
+                    pf.lang,
+                    Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
+                );
+                for (local, name) in imp.names.iter().filter(|_| barrel_names) {
+                    let mut seen = HashMap::new();
+                    if let Some(module) =
+                        exported_namespace(target_fid, name, &reexport_edges, 0, &mut seen)
+                    {
                         namespace_bindings.insert(local.clone(), vec![module]);
                         imported_fids.insert(module);
                     }
@@ -818,27 +826,32 @@ impl CodeGraph {
 }
 
 /// The module behind a name that a barrel passes on as `export * as name from "./m"`.
-fn exported_namespace(
+///
+/// `seen` holds the shallowest depth each `(file, name)` was searched from: without it, barrels
+/// that star-export one another are walked exponentially.
+fn exported_namespace<'a>(
     file: FileId,
-    name: &str,
-    barrels: &ReexportMap,
+    name: &'a str,
+    barrels: &'a ReexportMap,
     depth: u8,
+    seen: &mut HashMap<(FileId, &'a str), u8>,
 ) -> Option<FileId> {
-    if depth > 8 {
+    if depth > 8 || seen.get(&(file, name)).is_some_and(|&at| at <= depth) {
         return None;
     }
-    barrels
-        .get(&file)?
-        .iter()
-        .find_map(|(from, names, wildcard)| {
-            let renamed = names.iter().find(|(exported, _)| exported == name);
-            match renamed {
-                Some((_, original)) if original == "*" => Some(*from),
-                Some((_, original)) => exported_namespace(*from, original, barrels, depth + 1),
-                None if *wildcard => exported_namespace(*from, name, barrels, depth + 1),
-                None => None,
-            }
-        })
+    seen.insert((file, name), depth);
+    for (from, names, wildcard) in barrels.get(&file)? {
+        let found = match names.iter().find(|(exported, _)| exported == name) {
+            Some((_, original)) if original == "*" => Some(*from),
+            Some((_, original)) => exported_namespace(*from, original, barrels, depth + 1, seen),
+            None if *wildcard => exported_namespace(*from, name, barrels, depth + 1, seen),
+            None => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 struct ScopedLookup<'a> {

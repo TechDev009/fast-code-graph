@@ -518,6 +518,10 @@ def settle(result, answers):
     if "index_error" in result:
         result["index_error"] = "the index command failed"  # its output holds local paths
         result.update(cold_index_ms=None, warm_index_ms=None)
+    # An empty reference list from Serena means its language server never loaded the workspace.
+    if result["tool"] == "serena" and result.get("callers_tokens") == 0:
+        result["no_references"] = "it returned no references, so its caller columns are not scored"
+        result.update(recall_score=None, precision_score=None, callers_ms=None, callers_tokens=None)
     # Narsil indexes behind the server; the wait for it is this script's polling, not its speed.
     if result["tool"] == "narsil-mcp":
         result["cold_index_ms"] = None
@@ -539,7 +543,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
            "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1",
            # A language server that drives cargo needs the toolchain, which the new HOME hides.
-           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME") if k in os.environ}}
+           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME", "CARGO_NET_OFFLINE") if k in os.environ}}
     tool = kind(tools_dir, repo, home)
     result = {"tool": tool.name, "corpus": corpus_name}
 
@@ -547,8 +551,9 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
         if tool.index():
             for label in ("cold_index_ms", "warm_index_ms"):
                 started = time.perf_counter()
+                # A question from an index command gets its default, never a wait for a person.
                 done = subprocess.run(sandbox + tool.index(), cwd=repo, env=env, capture_output=True, timeout=1800,
-                                      stdin=subprocess.DEVNULL)  # an index command must not wait for a person
+                                      input=b"\n" * 100)
                 result[label] = round((time.perf_counter() - started) * 1000)
                 if done.returncode != 0:
                     result["index_error"] = (done.stderr or done.stdout).decode(errors="replace")[-400:]

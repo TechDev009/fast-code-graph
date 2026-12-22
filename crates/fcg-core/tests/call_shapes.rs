@@ -126,3 +126,25 @@ fn a_standard_library_import_does_not_bind_to_a_repository_file_of_the_same_name
     ];
     assert!(caller_files(&files, "cast").is_empty());
 }
+
+/// Barrels that star-export one another must not be walked once per path through them.
+#[test]
+fn dense_star_exports_index_quickly() {
+    let dir = tempdir().unwrap();
+    const BARRELS: usize = 12;
+    for i in 0..BARRELS {
+        let body: String = (0..BARRELS)
+            .filter(|&j| j != i)
+            .map(|j| format!("export * from './b{j}'\n"))
+            .collect();
+        fs::write(dir.path().join(format!("b{i}.ts")), body).unwrap();
+    }
+    fs::write(
+        dir.path().join("main.ts"),
+        "import { absent } from './b0'\nexport function caller() { absent.run() }\n",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    Engine::open(dir.path()).unwrap().sync().unwrap();
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
