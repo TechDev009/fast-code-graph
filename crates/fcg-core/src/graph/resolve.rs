@@ -302,14 +302,39 @@ pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {
     )
 }
 
-/// A JavaScript package name. Relative paths and the usual path aliases are excluded: failing to
-/// resolve one of those says nothing about where the name is defined.
+/// An import specifier known to refer outside the repository: JS/TS package names, Rust
+/// `std`/`core`/`alloc`, Go domain-qualified external modules, and JVM/.NET platform namespaces.
+/// Python is intentionally omitted until `src/`/`lib/` package root resolution is enabled.
 pub(crate) fn is_package_specifier(lang: Lang, specifier: &str) -> bool {
-    matches!(
-        lang,
-        Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
-    ) && !specifier.starts_with(['.', '/', '~', '#'])
-        && !specifier.starts_with("@/")
+    match lang {
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte => {
+            !specifier.starts_with(['.', '/', '~', '#']) && !specifier.starts_with("@/")
+        }
+        Lang::Rust => {
+            matches!(specifier.split("::").next(), Some("std" | "core" | "alloc"))
+        }
+        Lang::Go => {
+            !specifier.starts_with('.')
+                && specifier
+                    .split('/')
+                    .next()
+                    .is_some_and(|host| host.contains('.'))
+        }
+        Lang::Java | Lang::Kotlin | Lang::CSharp => matches!(
+            specifier.split('.').next(),
+            Some(
+                "java"
+                    | "javax"
+                    | "jakarta"
+                    | "kotlin"
+                    | "kotlinx"
+                    | "android"
+                    | "androidx"
+                    | "System"
+            )
+        ),
+        _ => false,
+    }
 }
 
 /// Method names every collection, stream, emitter and promise has: on their own they say nothing
@@ -339,6 +364,18 @@ pub(crate) fn calls_outside_repo(
                     && !declared.contains_key(recv))
         }
     }
+}
+
+/// Whether a variable's `callee` is distinctive enough to mean the repository's only method of
+/// that name: long and of several words, unlike `get` or `unwrap`.
+pub(crate) fn names_one_thing(recv: &str, callee: &str) -> bool {
+    let words = callee.trim_matches('_');
+    let several = words.contains('_')
+        || words
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
+    words.len() >= 12 && several && !matches!(recv, "this" | "self" | "super" | "cls")
 }
 
 /// Whether `recv.callee()` may be a guess at `owner`'s method. A ubiquitous name needs more: the

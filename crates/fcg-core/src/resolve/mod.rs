@@ -1,4 +1,5 @@
 mod manifests;
+mod modules;
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -15,6 +16,8 @@ pub struct WorkspaceResolver {
     by_file_name: HashMap<String, Vec<(String, FileId)>>,
     /// Non-leading directory name -> paths beneath it, sorted.
     by_dir_name: HashMap<String, Vec<(String, FileId)>>,
+    /// Go package directory -> its non-test files.
+    go_dirs: HashMap<String, Vec<FileId>>,
     /// Package name (e.g. `@nifrajs/core` or `@nifrajs/core/server`) -> repo-relative target path.
     ts_package_exports: HashMap<String, String>,
     /// `tsconfig.json` path alias prefixes: `(prefix, replacement_dir)`.
@@ -28,6 +31,7 @@ pub struct WorkspaceResolver {
 impl WorkspaceResolver {
     pub fn build(repo_root: &Path, files: &[String]) -> Self {
         let mut resolver = Self::default();
+        resolver.index_go_dirs(files);
         for (idx, rel) in files.iter().enumerate() {
             resolver
                 .file_ids
@@ -90,6 +94,11 @@ impl WorkspaceResolver {
                 return Some(id);
             }
         }
+        if let Some(target) = self.ts_pattern_target(specifier) {
+            if let Some(id) = self.probe_ts_candidates(&target) {
+                return Some(id);
+            }
+        }
 
         // tsconfig path aliases (e.g. `@/*` -> `src/*`).
         for (prefix, repl) in &self.ts_path_aliases {
@@ -127,6 +136,10 @@ impl WorkspaceResolver {
                 self.walk_rust_segments(&parent, &segments[1..])
             }
             crate_name => {
+                // `use semaphore::Semaphore;` names a child module of this file.
+                if self.resolve_rust_child_mod(from_file, crate_name).is_some() {
+                    return self.walk_rust_segments(from_file, &segments);
+                }
                 let norm = crate_name.replace('-', "_");
                 let root = self.rust_crate_roots.get(&norm)?;
                 if segments.len() == 1 {
@@ -165,16 +178,36 @@ impl WorkspaceResolver {
                 let bases: Vec<String> = if dots > 0 {
                     vec![normalize_joined_path(&dir, &tail)]
                 } else {
-                    vec![tail.clone(), normalize_joined_path(base_dir, &tail)]
+                    vec![
+                        tail.clone(),
+                        format!("src/{tail}"),
+                        format!("lib/{tail}"),
+                        normalize_joined_path(base_dir, &tail),
+                    ]
                 };
                 for b in bases {
                     let b = b.trim_matches('/');
+                    if b.is_empty() {
+                        continue;
+                    }
                     for cand in [
                         format!("{b}.py"),
                         format!("{b}/__init__.py"),
                         format!("{b}.pyi"),
                     ] {
                         if let Some(id) = self.file_id(&cand) {
+                            return Some(id);
+                        }
+                    }
+                }
+                // Only dotted names: `import typing` must not land on a repository's `util/typing.py`.
+                if dots == 0 && tail.contains('/') && !tail.contains("..") {
+                    for suffix in [
+                        format!("/{tail}.py"),
+                        format!("/{tail}/__init__.py"),
+                        format!("/{tail}.pyi"),
+                    ] {
+                        if let Some(id) = self.find_suffix_match(&suffix) {
                             return Some(id);
                         }
                     }

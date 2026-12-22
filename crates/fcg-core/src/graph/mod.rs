@@ -2,6 +2,7 @@ mod build;
 mod codec;
 mod export;
 mod impact;
+mod inherit;
 pub(crate) mod resolve;
 mod trace;
 mod types;

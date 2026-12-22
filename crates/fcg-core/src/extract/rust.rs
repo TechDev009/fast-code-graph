@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use tree_sitter::{Language, Node, Parser};
 
+use super::rust_macros::parse_unwrapped;
 use super::shared::{record_param_types, AstCtx};
 use crate::ir::{
     compact_signature, Lang, ParsedFile, RawCall, RawImport, RawReexport, RawTypeRef, SymbolKind,
@@ -16,7 +17,7 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
     if parser.set_language(&rust_lang).is_err() {
         return parsed;
     }
-    let Some(tree) = parser.parse(bytes, None) else {
+    let Some((source, tree)) = parse_unwrapped(&mut parser, bytes) else {
         return parsed;
     };
     if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), Lang::Rust, bytes) {
@@ -24,7 +25,7 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
     }
 
     let mut ctx = RustExtractCtx {
-        src: bytes,
+        src: &source,
         parsed: &mut parsed,
         var_types: HashMap::new(),
         impl_trait: None,
@@ -33,10 +34,10 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
     parsed
 }
 
-struct RustExtractCtx<'a> {
-    src: &'a [u8],
-    parsed: &'a mut ParsedFile,
-    var_types: HashMap<String, String>,
+pub(super) struct RustExtractCtx<'a> {
+    pub(super) src: &'a [u8],
+    pub(super) parsed: &'a mut ParsedFile,
+    pub(super) var_types: HashMap<String, String>,
     impl_trait: Option<String>,
 }
 
@@ -99,7 +100,10 @@ impl<'a> RustExtractCtx<'a> {
         }
 
         match node.kind() {
-            "function_item" => {
+            // A signature is a symbol only as a trait's method, not as an `extern` declaration.
+            kind @ ("function_item" | "function_signature_item")
+                if kind == "function_item" || parent_name.is_some() =>
+            {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let name = self.text(name_node).to_owned();
                     let kind = if parent_name.is_some() {
@@ -186,13 +190,20 @@ impl<'a> RustExtractCtx<'a> {
                         _ => SymbolKind::Const,
                     };
                     let _ = self.push_symbol_with_sig(
-                        name,
+                        name.clone(),
                         parent_name.map(str::to_owned),
                         kind,
                         node,
                         self.sig_before_body(node),
                         flags,
                     );
+                    if kind == SymbolKind::Trait {
+                        if let Some(body) = node.child_by_field_name("body") {
+                            self.walk_children(body, enclosing_sym, Some(&name), flags);
+                        }
+                    } else if let Some(value) = node.child_by_field_name("value") {
+                        self.walk_node(value, enclosing_sym, parent_name, flags);
+                    }
                     return;
                 }
             }
@@ -252,6 +263,7 @@ impl<'a> RustExtractCtx<'a> {
             "call_expression" => {
                 self.handle_call(node, enclosing_sym, parent_name);
             }
+            "macro_invocation" => self.handle_macro_calls(node, enclosing_sym, parent_name),
             _ => {}
         }
 
@@ -336,6 +348,7 @@ impl<'a> RustExtractCtx<'a> {
             }
         }
         if let Some(mut val) = let_node.child_by_field_name("value") {
+            val = self.pointee(val);
             // Unwrap `.await`, `?`, and `.unwrap()` / `.expect(...)` chains
             // (e.g. `BillingServiceClient::connect(url).await?` or `.await.unwrap()`).
             for _ in 0..6 {
@@ -383,251 +396,31 @@ impl<'a> RustExtractCtx<'a> {
         }
     }
 
-    fn handle_call(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-    ) {
-        let Some(func) = node.child_by_field_name("function") else {
-            return;
-        };
-        let line = Self::line_start(node);
-        match func.kind() {
-            "identifier" => {
-                self.parsed.calls.push(RawCall {
-                    caller_sym_idx: enclosing_sym,
-                    receiver: None,
-                    callee: self.text(func).to_owned(),
-                    line,
-                });
-            }
-            "scoped_identifier" => {
-                let txt = self.text(func);
-                if let Some((recv, callee)) = txt.rsplit_once("::") {
-                    self.parsed.calls.push(RawCall {
-                        caller_sym_idx: enclosing_sym,
-                        receiver: Some(simple_type_name(recv)),
-                        callee: callee.to_owned(),
-                        line,
-                    });
-                }
-            }
-            "field_expression" => {
-                let receiver = func.child_by_field_name("value").and_then(|v| {
-                    if v.kind() == "self" {
-                        parent_name
-                            .map(str::to_owned)
-                            .or_else(|| Some("self".to_owned()))
-                    } else if v.kind() == "identifier" {
-                        let raw = self.text(v);
-                        Some(
-                            self.var_types
-                                .get(raw)
-                                .cloned()
-                                .unwrap_or_else(|| raw.to_owned()),
-                        )
-                    } else {
-                        None
-                    }
-                });
-                if let Some(field) = func.child_by_field_name("field") {
-                    let field_name = self.text(field);
-                    let mut tauri_handled = false;
-                    if field_name == "route" {
-                        self.maybe_record_axum_route(node, line);
-                    } else if matches!(field_name, "emit" | "emit_to" | "listen" | "once") {
-                        tauri_handled =
-                            self.maybe_record_tauri_event(node, field_name, enclosing_sym, line);
-                    }
-                    // A Tauri event is already recorded as `tauri:event:<name>`; recording it again as
-                    // `event:<name>` would double every edge.
-                    if !tauri_handled {
-                        crate::extract::framework::record_polyglot_event_call(
-                            self.src,
-                            node,
-                            field_name,
-                            enclosing_sym,
-                            self.parsed,
-                        );
-                    }
-                    // Tonic gRPC client call: `billing_client.charge_card(req)` -> `grpc:BillingService.ChargeCard`
-                    if let Some(ref recv_ty) = receiver {
-                        if recv_ty.ends_with("Client")
-                            && !matches!(field_name, "connect" | "with_interceptor" | "clone")
-                        {
-                            if let Some(grpc_key) =
-                                crate::extract::grpc_route_key(recv_ty, field_name)
-                            {
-                                self.parsed.calls.push(RawCall {
-                                    caller_sym_idx: enclosing_sym,
-                                    receiver: None,
-                                    callee: grpc_key,
-                                    line,
-                                });
-                            }
-                        }
-                    }
-                    self.parsed.calls.push(RawCall {
-                        caller_sym_idx: enclosing_sym,
-                        receiver,
-                        callee: field_name.to_owned(),
-                        line,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-    fn maybe_record_tauri_event(
-        &mut self,
-        call_node: Node<'_>,
-        method: &str,
-        enclosing_sym: Option<u32>,
-        line: u32,
-    ) -> bool {
-        let Some(args) = call_node.child_by_field_name("arguments") else {
-            return false;
-        };
-        let mut cursor = args.walk();
-        let mut ev_name: Option<String> = None;
-        for arg in args.children(&mut cursor) {
-            if arg.kind() == "string_literal" {
-                let s = self.text(arg).trim().trim_matches('"');
-                if !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
-                {
-                    ev_name = Some(s.to_owned());
-                }
-                break;
-            }
-        }
-        let Some(ev) = ev_name else {
-            return false;
-        };
-        let event_sym = format!("tauri:event:{ev}");
-        if matches!(method, "listen" | "once") {
-            let _ = self.push_symbol_with_sig(
-                event_sym,
-                None,
-                SymbolKind::Route,
-                call_node,
-                compact_signature(&format!("TAURI_EVENT {ev}"), 150),
-                SYM_FLAG_EXPORTED,
-            );
-        } else {
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: enclosing_sym,
-                receiver: None,
-                callee: event_sym,
-                line,
+    /// The value inside `Arc::new(..)` and its like, which method calls deref to.
+    fn pointee<'tree>(&self, mut value: Node<'tree>) -> Node<'tree> {
+        while value.kind() == "call_expression" {
+            let wraps = value.child_by_field_name("function").is_some_and(|f| {
+                // With or without the leading path: `std::sync::Arc::new`.
+                let mut path = self.text(f).rsplit("::");
+                matches!(
+                    (path.next(), path.next()),
+                    (Some("new"), Some("Arc" | "Rc" | "Box" | "Pin"))
+                        | (Some("pin"), Some("Box" | "Pin"))
+                )
             });
-        }
-        true
-    }
-
-    fn maybe_record_axum_route(&mut self, call_node: Node<'_>, line: u32) {
-        let Some(args) = call_node.child_by_field_name("arguments") else {
-            return;
-        };
-        let mut cursor = args.walk();
-        let mut route_path: Option<String> = None;
-        let mut handlers: Vec<(String, String)> = Vec::new();
-        for arg in args.children(&mut cursor) {
-            if route_path.is_none() {
-                if arg.kind() == "string_literal" {
-                    let s = self.text(arg).trim().trim_matches('"');
-                    if s.starts_with('/') {
-                        route_path = Some(s.to_owned());
-                    } else {
-                        return;
-                    }
-                }
-                continue;
-            }
-            self.collect_axum_handlers(arg, &mut handlers);
-        }
-        let Some(route_path) = route_path else {
-            return;
-        };
-        let sig = if handlers.is_empty() {
-            format!("ROUTE {route_path}")
-        } else {
-            let parts: Vec<String> = handlers
-                .iter()
-                .map(|(m, h)| format!("{m} -> {h}"))
-                .collect();
-            compact_signature(&format!("{route_path} ({})", parts.join(", ")), 150)
-        };
-        let route_idx = self.push_symbol_with_sig(
-            route_path,
-            None,
-            SymbolKind::Route,
-            call_node,
-            sig,
-            SYM_FLAG_EXPORTED,
-        );
-        for (_, handler) in handlers {
-            self.parsed.calls.push(RawCall {
-                caller_sym_idx: Some(route_idx),
-                receiver: None,
-                callee: handler,
-                line,
-            });
-        }
-    }
-
-    fn collect_axum_handlers(&self, node: Node<'_>, out: &mut Vec<(String, String)>) {
-        if node.kind() == "call_expression" {
-            if let Some(func) = node.child_by_field_name("function") {
-                let method_name = match func.kind() {
-                    "identifier" => self.text(func),
-                    "scoped_identifier" => self
-                        .text(func)
-                        .rsplit_once("::")
-                        .map_or("", |(_, leaf)| leaf),
-                    "field_expression" => func
-                        .child_by_field_name("field")
-                        .map_or("", |f| self.text(f)),
-                    _ => "",
-                };
-                if matches!(
-                    method_name,
-                    "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "any"
-                ) {
-                    if let Some(args) = node.child_by_field_name("arguments") {
-                        let mut c = args.walk();
-                        for arg in args.children(&mut c) {
-                            match arg.kind() {
-                                "identifier" => {
-                                    out.push((
-                                        method_name.to_ascii_uppercase(),
-                                        self.text(arg).to_owned(),
-                                    ));
-                                    break;
-                                }
-                                "scoped_identifier" => {
-                                    let txt = self.text(arg);
-                                    let leaf = txt.rsplit("::").next().unwrap_or(txt);
-                                    out.push((method_name.to_ascii_uppercase(), leaf.to_owned()));
-                                    break;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
+            let first = value
+                .child_by_field_name("arguments")
+                .and_then(|args| args.named_child(0));
+            match first {
+                Some(inner) if wraps => value = inner,
+                _ => break,
             }
         }
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            self.collect_axum_handlers(child, out);
-        }
+        value
     }
 }
 
-fn simple_type_name(raw: &str) -> String {
+pub(super) fn simple_type_name(raw: &str) -> String {
     let base = raw.split('<').next().unwrap_or(raw).trim();
     base.rsplit("::").next().unwrap_or(base).trim().to_owned()
 }

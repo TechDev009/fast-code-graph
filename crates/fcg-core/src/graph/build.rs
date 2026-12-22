@@ -8,10 +8,11 @@ use crate::ir::{
 use crate::resolve::WorkspaceResolver;
 
 use super::codec::{build_csr, encode_fcgcsr03};
+use super::inherit::Inheritance;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, calls_outside_repo, camel_to_snake,
     file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
-    push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
+    names_one_thing, push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
     resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, CallerScope,
     TraitDispatch,
 };
@@ -38,6 +39,14 @@ impl CodeGraph {
             .enumerate()
             .map(|(idx, p)| (p.as_str(), FileId::from_index(idx)))
             .collect();
+        let mut dir_files: HashMap<&str, Vec<FileId>> = HashMap::new();
+        for (idx, p) in files.iter().enumerate() {
+            let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
+            dir_files
+                .entry(dir)
+                .or_default()
+                .push(FileId::from_index(idx));
+        }
         let file_langs: Vec<Lang> = parsed_files.iter().map(|(_, pf)| pf.lang).collect();
         let resolver = WorkspaceResolver::build(repo_root, &files);
 
@@ -45,6 +54,8 @@ impl CodeGraph {
         let mut file_root_sym: Vec<SymbolId> = Vec::with_capacity(files.len());
         let mut local_to_global: Vec<Vec<SymbolId>> = Vec::with_capacity(files.len());
         let mut file_exports: HashMap<(FileId, String), SymbolId> = HashMap::new();
+        // Allocated only when two symbols share the same `(file_id, name)`.
+        let mut file_export_collisions: HashMap<(FileId, String), Vec<SymbolId>> = HashMap::new();
         let mut global_by_name: HashMap<String, Vec<SymbolId>> = HashMap::new();
         let mut by_parent_name: HashMap<(String, String), Vec<SymbolId>> = HashMap::new();
         let mut tauri_commands: HashMap<String, Vec<SymbolId>> = HashMap::new();
@@ -83,10 +94,26 @@ impl CodeGraph {
                 });
                 local_map.push(sym_id);
 
-                if (flags & SYM_FLAG_EXPORTED) != 0
-                    || !file_exports.contains_key(&(file_id, raw.name.clone()))
-                {
-                    file_exports.insert((file_id, raw.name.clone()), sym_id);
+                // `mod read_dir;` beside `pub use read_dir::read_dir;`: the name means the item.
+                let shadowed = raw.kind == SymbolKind::Module
+                    && pf
+                        .reexports
+                        .iter()
+                        .any(|r| r.names.iter().any(|(local, _)| *local == raw.name));
+                if !shadowed {
+                    let key = (file_id, raw.name.clone());
+                    if let Some(&prev) = file_exports.get(&key) {
+                        let list = file_export_collisions.entry(key.clone()).or_default();
+                        if list.is_empty() {
+                            list.push(prev);
+                        }
+                        list.push(sym_id);
+                        if (flags & SYM_FLAG_EXPORTED) != 0 {
+                            file_exports.insert(key, sym_id);
+                        }
+                    } else {
+                        file_exports.insert(key, sym_id);
+                    }
                 }
                 global_by_name
                     .entry(raw.name.clone())
@@ -158,18 +185,35 @@ impl CodeGraph {
         let mut raw_edges: Vec<(SymbolId, PackedEdge)> = Vec::new();
 
         let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
+        let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name);
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             let file_sym = file_root_sym[fidx];
             let file_is_test = Lang::is_test_path(rel_path);
             let mut imported_bindings: HashMap<String, SymbolId> = HashMap::new();
-            let mut namespace_bindings: HashMap<String, FileId> = HashMap::new();
+            // A Go package spans files.
+            let mut namespace_bindings: HashMap<String, Vec<FileId>> = HashMap::new();
             let mut imported_fids: HashSet<FileId> = HashSet::new();
             // Names bound to a module outside the repository: nothing here defines them.
             let mut external_names: HashSet<&str> = HashSet::new();
 
             // 1. Imports
             for imp in &pf.imports {
+                // `from pkg import util` binds the module, with or without a `pkg/__init__.py`.
+                for (local, name) in &imp.names {
+                    let module = resolver.resolve_module(pf.lang, rel_path, &imp.specifier, name);
+                    if let Some(module) = module {
+                        namespace_bindings.insert(local.clone(), vec![module]);
+                        imported_fids.insert(module);
+                    }
+                }
+                if pf.lang == Lang::Go {
+                    let package = resolver.go_package_files(&imp.specifier);
+                    imported_fids.extend(package);
+                    if let Some(ns) = imp.namespace.as_ref().filter(|_| !package.is_empty()) {
+                        namespace_bindings.insert(ns.clone(), package.to_vec());
+                    }
+                }
                 let Some(target_fid) =
                     resolve_import_for_lang(&resolver, pf.lang, rel_path, &imp.specifier)
                 else {
@@ -198,7 +242,9 @@ impl CodeGraph {
                 ));
 
                 if let Some(ns) = &imp.namespace {
-                    namespace_bindings.insert(ns.clone(), target_fid);
+                    namespace_bindings
+                        .entry(ns.clone())
+                        .or_insert_with(|| vec![target_fid]);
                 }
                 for (local_name, exported_name) in &imp.names {
                     if let Some(target_sym) = resolve_exported_symbol(
@@ -320,32 +366,60 @@ impl CodeGraph {
                 }
 
                 if let Some(recv) = &call.receiver {
-                    if let Some(&ns_fid) = namespace_bindings.get(recv) {
-                        if let Some(target_sym) = resolve_exported_symbol(
-                            ns_fid,
-                            &call.callee,
-                            &file_exports,
-                            &reexport_edges,
-                            0,
-                        ) {
-                            raw_edges.push((
-                                caller_sym,
-                                PackedEdge {
-                                    target: target_sym,
-                                    line: call.line,
-                                    kind: edge_kind,
-                                    confidence: CONF_RESOLVED,
-                                    flags: edge_flags,
-                                },
-                            ));
-                            continue;
-                        }
+                    let exported = namespace_bindings.get(recv).and_then(|files| {
+                        files.iter().find_map(|&file| {
+                            resolve_exported_symbol(
+                                file,
+                                &call.callee,
+                                &file_exports,
+                                &reexport_edges,
+                                0,
+                            )
+                        })
+                    });
+                    if let Some(target_sym) = exported {
+                        raw_edges.push((
+                            caller_sym,
+                            PackedEdge {
+                                target: target_sym,
+                                line: call.line,
+                                kind: edge_kind,
+                                confidence: CONF_RESOLVED,
+                                flags: edge_flags,
+                            },
+                        ));
+                        continue;
+                    }
+
+                    let caller_type = symbols[caller_sym.index()].parent.as_deref();
+                    let inherited =
+                        inheritance.targets(recv, &call.callee, caller_type, &scope, &symbols);
+                    if !inherited.is_empty() {
+                        push_dispatch_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            &inherited,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
+                        continue;
                     }
 
                     // Tier 1b: Type-aware parent-scoped method dispatch (`svc.run()` where `svc: BillingService`)
-                    let targets =
+                    let mut targets =
                         scope.parent_scoped(recv, &call.callee, &by_parent_name, &symbols);
                     if !targets.is_empty() {
+                        // A trait's own declaration does not stand in for its implementors.
+                        let mut implementors = dispatch.others(recv, &call.callee, caller_sym);
+                        implementors.retain(|t| {
+                            pf.lang == Lang::Rust
+                                && !targets.contains(t)
+                                && scope.may_call(symbols[t.index()].file_id)
+                        });
+                        if implementors.len() <= MAX_HEURISTIC_TARGETS {
+                            targets.append(&mut implementors);
+                        }
                         push_dispatch_edges(
                             &mut raw_edges,
                             caller_sym,
@@ -415,10 +489,34 @@ impl CodeGraph {
                 }
 
                 if let Some(cands) = global_by_name.get(&call.callee) {
-                    // Skip ambiguous buckets entirely so results never depend on insertion order.
-                    if cands.len() > MAX_HEURISTIC_CANDIDATES {
-                        continue;
-                    }
+                    // For large ambiguous buckets, still probe the current file, imported files,
+                    // and same-directory siblings (checking collision-only duplicates too).
+                    let mut scoped_cands: Vec<SymbolId>;
+                    let cands_slice: &[SymbolId] = if cands.len() > MAX_HEURISTIC_CANDIDATES {
+                        let parent_dir = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
+                        let siblings = dir_files.get(parent_dir).map_or(&[][..], Vec::as_slice);
+                        scoped_cands = Vec::new();
+                        let mut key = (file_id, call.callee.clone());
+                        for fid in std::iter::once(file_id)
+                            .chain(imported_fids.iter().copied())
+                            .chain(siblings.iter().copied().take(MAX_HEURISTIC_CANDIDATES))
+                        {
+                            key.0 = fid;
+                            if let Some(dups) = file_export_collisions.get(&key) {
+                                scoped_cands.extend(dups.iter().copied());
+                            } else if let Some(&sid) = file_exports.get(&key) {
+                                scoped_cands.push(sid);
+                            }
+                        }
+                        scoped_cands.sort_unstable();
+                        scoped_cands.dedup();
+                        if scoped_cands.is_empty() {
+                            continue;
+                        }
+                        &scoped_cands
+                    } else {
+                        cands.as_slice()
+                    };
                     let caller_parent = symbols[caller_sym.index()].parent.as_deref();
                     if caller_parent.is_some() && call.receiver.as_deref() == caller_parent {
                         continue;
@@ -437,7 +535,7 @@ impl CodeGraph {
                     if !calls_outside_repo(receiver, &call.callee, &external_names, &global_by_name)
                     {
                         let mut filtered: Vec<(SymbolId, u8)> = Vec::new();
-                        for &target_sym in cands {
+                        for &target_sym in cands_slice {
                             if filtered.len() > MAX_HEURISTIC_TARGETS {
                                 break;
                             }
@@ -469,7 +567,10 @@ impl CodeGraph {
                             let is_local_or_imported = scope.is_near(target.file_id);
 
                             if let Some(recv) = call.receiver.as_deref() {
-                                if !is_local_or_imported {
+                                let only_one = cands.len() == 1
+                                    && target.parent.is_some()
+                                    && names_one_thing(recv, &call.callee);
+                                if !is_local_or_imported && !only_one {
                                     continue;
                                 }
                                 if target.parent.is_none() {

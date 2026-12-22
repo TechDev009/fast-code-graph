@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::ir::ParsedFile;
 use crate::FcgError;
 
-const BLOB_MAGIC: &[u8; 8] = b"FCGBLB03";
-const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF05";
+const BLOB_MAGIC: &[u8; 8] = b"FCGBLB04";
+const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF06";
 const MAX_INDEX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub type CachedBlob = (ParsedFile, Vec<u32>);

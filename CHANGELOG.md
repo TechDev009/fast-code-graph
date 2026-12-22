@@ -2,6 +2,19 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Benchmark against other tools** (`bench/compare.py`, results in `bench/COMPARE.md`), and a test that asks each language the same call shapes.
+
+### Fixed
+- **Finding callers, all languages**: an imported module or package is a namespace (`util.f()`, `pkg.f()`); a method missing on a class, trait or mixin is looked up in its bases (`self.m()`, `super().m()`, `parent::m()`); a long, unique method name links even when the receiver's type is unknown.
+- **Rust**: code inside item macros such as `cfg_rt! { .. }` is indexed, including its `mod` and `pub use` lines; calls in macro arguments, chained calls, module paths, initializers of constants and `Arc`/`Box`-wrapped values resolve; trait methods are symbols.
+- **Python**: `src/` and `lib/` layouts, module-level re-exports, parameter and assignment types.
+- **TypeScript**: wildcard `exports` such as `"./*": "./src/*.ts"`.
+- **Go, PHP, Ruby, Scala, Kotlin, Swift**: package imports, inheritance and local variable types.
+- Existing indexes rebuild once after upgrading.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

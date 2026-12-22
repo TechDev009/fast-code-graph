@@ -193,9 +193,18 @@ impl<'a> PolyCtx<'a> {
                 return;
             }
             "function_declaration" => {
-                if self.walk_named_fn(node, parent_name, inherited_flags, false) {
+                if self.walk_named_fn_with_params(
+                    node,
+                    parent_name,
+                    inherited_flags,
+                    false,
+                    Self::collect_kotlin_param_types,
+                ) {
                     return;
                 }
+            }
+            "property_declaration" => {
+                self.collect_kotlin_property_type(node);
             }
             "type_alias" => {
                 if let Some(name) = first_identifier_text(node, self.src) {
@@ -237,6 +246,42 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn collect_kotlin_param_types(&mut self, fn_node: Node<'_>) {
+        let mut cursor = fn_node.walk();
+        for child in fn_node.named_children(&mut cursor) {
+            if child.kind() != "function_value_parameters" {
+                continue;
+            }
+            let mut inner = child.walk();
+            for param in child.named_children(&mut inner) {
+                if param.kind() != "parameter" {
+                    continue;
+                }
+                if let (Some(name_node), Some(ty_node)) = (
+                    param.named_child(0),
+                    param
+                        .child_by_field_name("type")
+                        .or_else(|| param.named_child(1)),
+                ) {
+                    self.record_var_type(self.text(name_node), self.text(ty_node));
+                }
+            }
+        }
+    }
+
+    fn collect_kotlin_property_type(&mut self, node: Node<'_>) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if child.kind() == "variable_declaration" {
+                if let (Some(name_node), Some(ty_node)) =
+                    (child.named_child(0), child.named_child(1))
+                {
+                    self.record_var_type(self.text(name_node), self.text(ty_node));
+                }
+            }
+        }
     }
 
     pub(super) fn walk_swift(
@@ -287,7 +332,13 @@ impl<'a> PolyCtx<'a> {
                 }
             }
             "function_declaration" | "protocol_function_declaration" => {
-                if self.walk_named_fn(node, parent_name, inherited_flags, true) {
+                if self.walk_named_fn_with_params(
+                    node,
+                    parent_name,
+                    inherited_flags,
+                    true,
+                    Self::collect_swift_param_types,
+                ) {
                     return;
                 }
             }
@@ -300,7 +351,10 @@ impl<'a> PolyCtx<'a> {
                     node,
                     flags,
                 );
+                let saved = std::mem::take(&mut self.var_types);
+                self.collect_swift_param_types(node);
                 self.walk_children(node, Some(idx), parent_name, flags);
+                self.var_types = saved;
                 return;
             }
             "typealias_declaration" => {
@@ -356,5 +410,24 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn collect_swift_param_types(&mut self, fn_node: Node<'_>) {
+        let mut cursor = fn_node.walk();
+        for child in fn_node.named_children(&mut cursor) {
+            if child.kind() != "parameter" {
+                continue;
+            }
+            let Some(name_node) = child.child_by_field_name("name") else {
+                continue;
+            };
+            let Some(ty_node) = child.child_by_field_name("type") else {
+                continue;
+            };
+            let var = self.text(name_node).trim();
+            if var != "_" {
+                self.record_var_type(var, self.text(ty_node));
+            }
+        }
     }
 }

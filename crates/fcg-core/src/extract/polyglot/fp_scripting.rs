@@ -53,8 +53,22 @@ impl<'a> PolyCtx<'a> {
                 }
             }
             "function_definition" | "function_declaration" => {
-                if self.walk_named_fn(node, parent_name, inherited_flags, false) {
+                if self.walk_named_fn_with_params(
+                    node,
+                    parent_name,
+                    inherited_flags,
+                    false,
+                    Self::collect_scala_param_types,
+                ) {
                     return;
+                }
+            }
+            "val_definition" => {
+                if let (Some(p), Some(t)) = (
+                    node.child_by_field_name("pattern"),
+                    node.child_by_field_name("type"),
+                ) {
+                    self.record_var_type(self.text(p), self.text(t));
                 }
             }
             "import_declaration" => {
@@ -69,6 +83,10 @@ impl<'a> PolyCtx<'a> {
                 }
                 return;
             }
+            "export_clause" => {
+                self.record_scala_export(node);
+                return;
+            }
             "call_expression" => {
                 if let Some(func) = node.child_by_field_name("function") {
                     self.record_generic_call(func, enclosing_sym, Self::line_start(node));
@@ -77,6 +95,41 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn collect_scala_param_types(&mut self, fn_node: Node<'_>) {
+        let Some(params) = fn_node.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut cursor = params.walk();
+        for p in params.named_children(&mut cursor) {
+            if let (Some(name), Some(ty)) =
+                (p.child_by_field_name("name"), p.child_by_field_name("type"))
+            {
+                self.record_var_type(self.text(name), self.text(ty));
+            }
+        }
+    }
+
+    fn record_scala_export(&mut self, node: Node<'_>) {
+        let raw = self.text(node).trim();
+        let spec = raw
+            .strip_prefix("export ")
+            .unwrap_or(raw)
+            .trim_end_matches(';')
+            .trim();
+        if spec.is_empty() {
+            return;
+        }
+        let (base, is_wildcard, names) = parse_scala_export(spec);
+        if !base.is_empty() && (is_wildcard || !names.is_empty()) {
+            self.parsed.reexports.push(crate::ir::RawReexport {
+                specifier: base,
+                names,
+                is_wildcard,
+                line: Self::line_start(node),
+            });
+        }
     }
 
     fn record_scala_extends(&mut self, ext: Node<'_>, sym_idx: u32) {
@@ -301,13 +354,9 @@ impl<'a> PolyCtx<'a> {
 }
 
 fn first_elixir_arg(call: Node<'_>) -> Option<Node<'_>> {
-    let mut cursor = call.walk();
-    for child in call.named_children(&mut cursor) {
-        if child.kind() == "arguments" {
-            return child.named_child(0);
-        }
-    }
-    None
+    let is_args = |c: &Node<'_>| c.kind() == "arguments";
+    let arguments = call.named_children(&mut call.walk()).find(is_args);
+    arguments?.named_child(0)
 }
 
 fn elixir_def_name(arg: Node<'_>, src: &[u8]) -> String {
@@ -315,12 +364,11 @@ fn elixir_def_name(arg: Node<'_>, src: &[u8]) -> String {
         arg.child_by_field_name("target").unwrap_or(arg)
     } else if arg.kind() == "binary_operator" {
         arg.named_child(0)
-            .and_then(|lhs| {
-                if lhs.kind() == "call" {
-                    lhs.child_by_field_name("target")
-                } else {
-                    Some(lhs)
-                }
+            .and_then(|l| {
+                (l.kind() == "call")
+                    .then(|| l.child_by_field_name("target"))
+                    .flatten()
+                    .or(Some(l))
             })
             .unwrap_or(arg)
     } else {
@@ -331,15 +379,62 @@ fn elixir_def_name(arg: Node<'_>, src: &[u8]) -> String {
 
 fn first_haskell_name(node: Node<'_>, src: &[u8]) -> Option<String> {
     let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if matches!(child.kind(), "name" | "constructor" | "variable") {
-            let txt = child.utf8_text(src).ok()?.trim();
-            if !txt.is_empty() {
-                return Some(txt.to_owned());
+    let name = node
+        .named_children(&mut cursor)
+        .filter(|c| matches!(c.kind(), "name" | "constructor" | "variable"))
+        .find_map(|c| {
+            c.utf8_text(src)
+                .ok()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        });
+    name
+}
+
+fn parse_scala_export(spec: &str) -> (String, bool, Vec<(String, String)>) {
+    if let Some((prefix, rest)) = spec.split_once('{') {
+        let (mut is_wildcard, mut names) = (false, Vec::new());
+        for item in rest
+            .split('}')
+            .next()
+            .unwrap_or(rest)
+            .split(',')
+            .map(str::trim)
+        {
+            if matches!(item, "*" | "_") {
+                is_wildcard = true;
+            } else if !item.is_empty() {
+                let (o, l) = item
+                    .split_once(" as ")
+                    .map_or((item, item), |(o, a)| (o.trim(), a.trim()));
+                if !o.is_empty() && !l.is_empty() {
+                    names.push((l.to_owned(), o.to_owned()));
+                }
             }
         }
+        return (
+            prefix.trim().trim_end_matches('.').to_owned(),
+            is_wildcard,
+            names,
+        );
     }
-    None
+    if let Some(base) = spec.strip_suffix(".*").or_else(|| spec.strip_suffix("._")) {
+        return (base.trim().to_owned(), true, Vec::new());
+    }
+    let (orig_path, alias) = spec
+        .split_once(" as ")
+        .map_or((spec.trim(), None), |(o, a)| (o.trim(), Some(a.trim())));
+    let Some((base, orig)) = orig_path.rsplit_once('.') else {
+        return (String::new(), false, Vec::new());
+    };
+    let local = alias.filter(|a| !a.is_empty()).unwrap_or(orig.trim());
+    let names = if orig.trim().is_empty() || local.is_empty() {
+        Vec::new()
+    } else {
+        vec![(local.to_owned(), orig.trim().to_owned())]
+    };
+    (base.trim().to_owned(), false, names)
 }
 
 #[cfg(test)]

@@ -156,13 +156,17 @@ impl<'a> PolyCtx<'a> {
             .filter(|n| !n.is_empty())
     }
 
-    pub(super) fn walk_named_fn(
+    pub(super) fn walk_named_fn_with_params<F>(
         &mut self,
         node: Node<'_>,
         parent_name: Option<&str>,
         inherited_flags: u8,
         include_fileprivate: bool,
-    ) -> bool {
+        collect_params: F,
+    ) -> bool
+    where
+        F: FnOnce(&mut Self, Node<'_>),
+    {
         let Some(name) = self.field_name_trimmed(node) else {
             return false;
         };
@@ -171,8 +175,37 @@ impl<'a> PolyCtx<'a> {
         let flags = inherited_flags
             | visibility_export_flag(&head, include_fileprivate)
             | if is_test { SYM_FLAG_IS_TEST } else { 0 };
-        self.push_fn_and_walk(name, parent_name, node, flags);
+        self.push_fn_and_walk_with(name, parent_name, node, flags, collect_params);
         true
+    }
+
+    pub(super) fn record_var_type(&mut self, var: &str, raw_ty: &str) {
+        let var = var.trim().trim_start_matches('$');
+        if var.is_empty() || !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return;
+        }
+        let first_ty = raw_ty
+            .split('|')
+            .map(str::trim)
+            .find(|t| !t.is_empty() && !t.eq_ignore_ascii_case("null"))
+            .unwrap_or(raw_ty);
+        let cleaned = first_ty
+            .trim()
+            .trim_start_matches(['?', '\\'])
+            .trim_end_matches('?');
+        let leaf = cleaned
+            .rsplit(['.', '\\'])
+            .next()
+            .unwrap_or(cleaned)
+            .rsplit("::")
+            .next()
+            .unwrap_or(cleaned)
+            .trim();
+        if leaf.starts_with(|c: char| c.is_ascii_uppercase())
+            && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            self.var_types.insert(var.to_owned(), leaf.to_owned());
+        }
     }
 
     pub(super) fn push_fn_and_walk(
@@ -182,13 +215,29 @@ impl<'a> PolyCtx<'a> {
         node: Node<'_>,
         flags: u8,
     ) {
+        self.push_fn_and_walk_with(name, parent_name, node, flags, |_, _| {});
+    }
+
+    fn push_fn_and_walk_with<F>(
+        &mut self,
+        name: String,
+        parent_name: Option<&str>,
+        node: Node<'_>,
+        flags: u8,
+        collect_params: F,
+    ) where
+        F: FnOnce(&mut Self, Node<'_>),
+    {
         let kind = if parent_name.is_some() {
             SymbolKind::Method
         } else {
             SymbolKind::Function
         };
         let idx = self.push_symbol(name, parent_name.map(str::to_owned), kind, node, flags);
+        let saved_var_types = std::mem::take(&mut self.var_types);
+        collect_params(self, node);
         self.walk_children(node, Some(idx), parent_name, flags);
+        self.var_types = saved_var_types;
     }
 
     pub(super) fn push_import(
@@ -243,11 +292,20 @@ impl<'a> PolyCtx<'a> {
             return;
         }
         let (receiver, callee) = if let Some((r, c)) = raw.rsplit_once('.') {
-            (Some(r.trim().to_owned()), c.trim().to_owned())
+            (
+                Some(self.normalize_generic_receiver(r.trim())),
+                c.trim().to_owned(),
+            )
         } else if let Some((r, c)) = raw.rsplit_once("::") {
-            (Some(r.trim().to_owned()), c.trim().to_owned())
+            (
+                Some(self.normalize_generic_receiver(r.trim())),
+                c.trim().to_owned(),
+            )
         } else if let Some((r, c)) = raw.rsplit_once("->") {
-            (Some(r.trim().to_owned()), c.trim().to_owned())
+            (
+                Some(self.normalize_generic_receiver(r.trim())),
+                c.trim().to_owned(),
+            )
         } else {
             (None, raw.trim().to_owned())
         };
@@ -259,6 +317,29 @@ impl<'a> PolyCtx<'a> {
                 line,
             });
         }
+    }
+
+    /// Resolves simple identifiers through `var_types`, preserves clean dotted module paths
+    /// (e.g. Python `pkg.submod`), and collapses chained/call expressions containing parens,
+    /// brackets, or whitespace to `<expr>` so they stay member calls (matching `rust_calls.rs`).
+    fn normalize_generic_receiver(&self, recv: &str) -> String {
+        // `s?.f()` and `s!.f()` call on `s`.
+        let recv = recv.trim_end_matches(['?', '!']);
+        // Python's `super()` and `super(C, self)` name the base class, not an unknown value.
+        if recv.starts_with("super(") {
+            return "super".to_owned();
+        }
+        if recv.is_empty()
+            || recv
+                .bytes()
+                .any(|b| matches!(b, b'(' | b')' | b'[' | b']') || b.is_ascii_whitespace())
+        {
+            return "<expr>".to_owned();
+        }
+        self.var_types
+            .get(recv)
+            .cloned()
+            .unwrap_or_else(|| recv.to_owned())
     }
 }
 

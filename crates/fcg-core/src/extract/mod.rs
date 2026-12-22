@@ -3,6 +3,8 @@ pub mod generic;
 pub mod notebook;
 pub mod polyglot;
 pub mod rust;
+mod rust_calls;
+mod rust_macros;
 pub mod schemas_infra;
 mod shared;
 pub mod structured;
