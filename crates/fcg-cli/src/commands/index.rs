@@ -23,14 +23,34 @@ const STARTER_FCGIGNORE: &str = "\
 # Use `!path/` to force-index a directory that is excluded by `.gitignore`.
 ";
 
-pub(crate) fn run_index(path: &Path, as_json: bool) -> Result<(), FcgError> {
+pub(crate) fn run_index(
+    path: &Path,
+    scip_files: &[std::path::PathBuf],
+    as_json: bool,
+) -> Result<(), FcgError> {
     let engine = Engine::open(path)?;
     let stats = engine.sync()?;
+    let scip_stats = if scip_files.is_empty() {
+        None
+    } else {
+        Some(fcg_core::scip::import_scip_files(&engine, scip_files)?)
+    };
     if as_json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&stats).unwrap_or_default()
-        );
+        if let Some(scip) = scip_stats {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "index": stats,
+                    "scip": scip,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&stats).unwrap_or_default()
+            );
+        }
     } else {
         let hit_pct = if stats.files_hashed > 0 {
             (stats.cas_hits as f64 / stats.files_hashed as f64) * 100.0
@@ -48,6 +68,16 @@ pub(crate) fn run_index(path: &Path, as_json: bool) -> Result<(), FcgError> {
             hit_pct,
             stats.elapsed_ms,
         );
+        if let Some(scip) = scip_stats {
+            println!(
+                "scip: {} file(s), {} docs, {} defs, {} edge(s) imported into {} file(s)",
+                scip.scip_files,
+                scip.documents_scanned,
+                scip.definitions_indexed,
+                scip.edges_imported,
+                scip.files_updated,
+            );
+        }
         println!("worktree={} cas={}", stats.worktree_id, stats.cas_db_path);
     }
     Ok(())
@@ -79,7 +109,7 @@ pub(crate) fn run_init(path: &Path, force: bool, no_index: bool) -> Result<(), F
     }
 
     if !no_index {
-        run_index(&root, false)?;
+        run_index(&root, &[], false)?;
     }
     Ok(())
 }

@@ -43,7 +43,7 @@ fn main() -> ExitCode {
 fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     let res = match cli.command {
-        Command::Index { path, json } => run_index(&path, json),
+        Command::Index { path, scip, json } => run_index(&path, &scip, json),
         Command::Init {
             path,
             force,

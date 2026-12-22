@@ -2,7 +2,10 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-22
+
+### Added
+- **Zero-dependency SCIP importer (`fcg index --scip <index.scip>`)**: repeatable flag that decodes `scip.proto` (`Index -> Document -> Occurrence`) into `cas-sem/` (`NS_LSP_EDGES`) with bounded file reads, early unindexed-document skipping, a 2M occurrence safety cap, linear-time dedup/merge, and strict `int32` varint validation.
 
 ### Security
 - **Language servers no longer run workspace code by default**: `typescript-language-server` is pinned to the TypeScript installed beside it, rust-analyzer starts with build scripts, proc macros and `checkOnSave` off, and is refused when the workspace can replace the compiler. Set `FCG_LSP_TRUST_WORKSPACE=1` to restore the old behavior. Rust diagnostics that come from `cargo check` need it.

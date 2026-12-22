@@ -25,6 +25,9 @@ pub(crate) enum Command {
     Index {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Import compiler-verified call/reference edges from one or more `.scip` protobuf index files into `cas-sem/`.
+        #[arg(long = "scip")]
+        scip: Vec<PathBuf>,
         #[arg(long)]
         json: bool,
     },
