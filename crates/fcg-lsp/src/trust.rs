@@ -1,7 +1,7 @@
 //! Keeps language servers from running code that ships with the workspace.
 //!
-//! rust-analyzer and typescript-language-server both assume a trusted project by default, so fcg
-//! turns that off unless the user sets [`TRUST_ENV`]. Repository files can never set it.
+//! Language servers assume a trusted project by default, so fcg restricts or refuses them unless
+//! the user sets [`TRUST_ENV`]. Repository files can never set it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,15 @@ pub(crate) fn workspace_trusted() -> bool {
     std::env::var_os(TRUST_ENV).is_some_and(|v| v == "1")
 }
 
+/// Extra environment for a server in an untrusted workspace. Keeps `go list`, which gopls runs,
+/// from invoking the C toolchain or downloading the toolchain `go.mod` asks for.
+pub(crate) fn untrusted_env(language: LspLanguage) -> &'static [(&'static str, &'static str)] {
+    match language {
+        LspLanguage::Go => &[("CGO_ENABLED", "0"), ("GOTOOLCHAIN", "local")],
+        _ => &[],
+    }
+}
+
 /// `initializationOptions` for a server about to start in `project_root`. Errors when the server
 /// cannot be started there without running workspace code. Call before spawning: rustup's proxy
 /// honours `rust-toolchain.toml` as soon as it runs.
@@ -42,7 +51,7 @@ pub(crate) fn initialization_options(
     project_root: &Path,
     trusted: bool,
 ) -> Result<Option<Value>, LspError> {
-    match language {
+    match language.server_group() {
         LspLanguage::TypeScript => typescript_options(server_bin, project_root, trusted),
         LspLanguage::Rust if !trusted => {
             for dir in workspace_dirs(project_root) {
@@ -54,7 +63,19 @@ pub(crate) fn initialization_options(
                 "checkOnSave": false
             })))
         }
-        _ => Ok(None),
+        // These only read source.
+        LspLanguage::Cpp
+        | LspLanguage::Python
+        | LspLanguage::Go
+        | LspLanguage::Php
+        | LspLanguage::Html
+        | LspLanguage::Css
+        | LspLanguage::Bash => Ok(None),
+        _ if trusted => Ok(None),
+        // The rest evaluate build scripts, config files or the opened file itself.
+        _ => Err(refusal(
+            "this language server can run the project's own build or code",
+        )),
     }
 }
 
@@ -214,6 +235,27 @@ mod tests {
         write(&root, "global/node_modules/typescript/lib/tsserver.js", "");
         assert!(ts(false).expect("pinned").contains("global"));
         assert!(ts(true).expect("local").contains("repo"));
+    }
+
+    #[test]
+    fn servers_that_run_project_code_need_a_trusted_workspace() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let start = |language, trusted| {
+            initialization_options(language, Path::new("server"), tmp.path(), trusted)
+        };
+        for language in [
+            LspLanguage::Java,
+            LspLanguage::Ruby,
+            LspLanguage::Elixir,
+            LspLanguage::Perl,
+            LspLanguage::Vue,
+        ] {
+            assert!(start(language, false).is_err(), "{language:?}");
+            assert!(start(language, true).is_ok(), "{language:?}");
+        }
+        for language in [LspLanguage::Python, LspLanguage::C, LspLanguage::Go] {
+            assert!(start(language, false).is_ok(), "{language:?}");
+        }
     }
 
     #[test]

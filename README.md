@@ -343,7 +343,7 @@ Fresh `fcg` CLI analysis on `nifra`: `hotspots` **87.36 ms / 199 tok**, `communi
 Pass `--explore-only` to expose only `fcg_explore`. Opt-in flags keep the default 4-tool schema (`922 tok`) minimal (every JSON response includes `freshness` metadata):
 - `--allow-edits`: expose `fcg_edit_symbol` (with atomic multi-file `ops` &amp; fail-closed `verifyLsp`), `fcg_lsp_rename`, `fcg_lsp_definition`, and `fcg_lsp_diagnostics`.
 
-Language servers treat the workspace as untrusted: rust-analyzer runs without build scripts, proc macros or `cargo check`, and TypeScript comes from the server's own install. For a project you trust, set `FCG_LSP_TRUST_WORKSPACE=1` to get full diagnostics. Servers for other languages are not restricted.
+Language servers treat the workspace as untrusted: rust-analyzer runs without build scripts, proc macros or `cargo check`, TypeScript comes from the server's own install, and gopls runs without cgo. C/C++, Python, PHP, HTML, CSS and Bash servers start as usual. Servers for other languages (Java, Kotlin, C#, Swift, Ruby and the rest) can run the project's build, so they do not start. For a project you trust, set `FCG_LSP_TRUST_WORKSPACE=1`.
 
 - `--allow-analysis`: expose read-only, token-budgeted `fcg_audit`, `fcg_clones`, and `fcg_query` (never exposes `--rewrite`/`--apply`).
 

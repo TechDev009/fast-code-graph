@@ -37,6 +37,9 @@ impl LspProcess {
         for (k, v) in build_safe_env(spec) {
             cmd.env(k, v);
         }
+        if !crate::trust::workspace_trusted() {
+            cmd.envs(crate::trust::untrusted_env(spec.language).iter().copied());
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -196,6 +196,18 @@ pub(crate) fn push_route_handler(
     });
 }
 
+/// `a.b.put()` is still a member call: with no receiver it would resolve like a bare `put()`.
+/// Without a known type the last property names the object, else `<expr>`.
+pub(crate) fn member_receiver(known: Option<String>, func: Node<'_>, src: &[u8]) -> Option<String> {
+    known.or_else(|| {
+        let name = func
+            .child_by_field_name("object")
+            .and_then(|object| object.child_by_field_name("property"))
+            .map_or("<expr>", |property| super::node_text(src, property));
+        Some(name.to_owned())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

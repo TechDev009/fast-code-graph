@@ -9,9 +9,11 @@ use crate::resolve::WorkspaceResolver;
 
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::resolve::{
-    build_canonical_route_map, camel_to_snake, file_stem, is_builtin_receiver,
-    langs_compatible_for_heuristic, push_resolved_edges, resolve_canonical_route_targets,
-    resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, same_parent_dir,
+    bare_call_skips_methods, build_canonical_route_map, calls_outside_repo, camel_to_snake,
+    file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
+    push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
+    resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, CallerScope,
+    TraitDispatch,
 };
 use super::types::{
     BuildSymbol, EdgeKind, PackedEdge, ReexportMap, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
@@ -155,6 +157,7 @@ impl CodeGraph {
 
         let mut raw_edges: Vec<(SymbolId, PackedEdge)> = Vec::new();
 
+        let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             let file_sym = file_root_sym[fidx];
@@ -162,12 +165,18 @@ impl CodeGraph {
             let mut imported_bindings: HashMap<String, SymbolId> = HashMap::new();
             let mut namespace_bindings: HashMap<String, FileId> = HashMap::new();
             let mut imported_fids: HashSet<FileId> = HashSet::new();
+            // Names bound to a module outside the repository: nothing here defines them.
+            let mut external_names: HashSet<&str> = HashSet::new();
 
             // 1. Imports
             for imp in &pf.imports {
                 let Some(target_fid) =
                     resolve_import_for_lang(&resolver, pf.lang, rel_path, &imp.specifier)
                 else {
+                    if is_package_specifier(pf.lang, &imp.specifier) {
+                        external_names.extend(imp.names.iter().map(|(local, _)| local.as_str()));
+                        external_names.extend(imp.namespace.as_deref());
+                    }
                     continue;
                 };
                 imported_fids.insert(target_fid);
@@ -200,6 +209,8 @@ impl CodeGraph {
                         0,
                     ) {
                         imported_bindings.insert(local_name.clone(), target_sym);
+                        // Through a barrel, the file that defines it is what is in scope.
+                        imported_fids.insert(symbols[target_sym.index()].file_id);
                         raw_edges.push((
                             file_sym,
                             PackedEdge {
@@ -218,6 +229,14 @@ impl CodeGraph {
                 }
             }
 
+            let scope = CallerScope {
+                file_id,
+                rel_path,
+                is_test: file_is_test,
+                imported: &imported_fids,
+                files: &files,
+            };
+
             // 2. Calls (Tier 0 Exact -> Tier 1 Resolved -> Tier 2 Heuristic capped at <= 8)
             for call in &pf.calls {
                 let caller_sym = call
@@ -232,6 +251,8 @@ impl CodeGraph {
                     EdgeKind::Calls
                 };
 
+                let bare_skips_methods =
+                    call.receiver.is_none() && bare_call_skips_methods(pf.lang);
                 if call.receiver.is_none() {
                     if let Some(&target_sym) = imported_bindings.get(&call.callee) {
                         raw_edges.push((
@@ -247,7 +268,10 @@ impl CodeGraph {
                         continue;
                     }
                     if let Some(&local_sym) = file_exports.get(&(file_id, call.callee.clone())) {
-                        if symbols[local_sym.index()].kind != SymbolKind::Route {
+                        let kind = symbols[local_sym.index()].kind;
+                        if kind != SymbolKind::Route
+                            && !(bare_skips_methods && kind == SymbolKind::Method)
+                        {
                             if local_sym != caller_sym {
                                 raw_edges.push((
                                     caller_sym,
@@ -267,20 +291,14 @@ impl CodeGraph {
 
                 if call.receiver.as_deref() == Some("__tauri__") {
                     if let Some(targets) = tauri_commands.get(&call.callee) {
-                        for &target_sym in targets {
-                            if target_sym != caller_sym {
-                                raw_edges.push((
-                                    caller_sym,
-                                    PackedEdge {
-                                        target: target_sym,
-                                        line: call.line,
-                                        kind: edge_kind,
-                                        confidence: CONF_RESOLVED,
-                                        flags: edge_flags,
-                                    },
-                                ));
-                            }
-                        }
+                        push_dispatch_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            targets,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
                         continue;
                     }
                 }
@@ -289,20 +307,14 @@ impl CodeGraph {
                 if call.receiver.as_deref() == Some("commands") {
                     let snake = camel_to_snake(&call.callee);
                     if let Some(targets) = tauri_commands.get(&snake) {
-                        for &target_sym in targets {
-                            if target_sym != caller_sym {
-                                raw_edges.push((
-                                    caller_sym,
-                                    PackedEdge {
-                                        target: target_sym,
-                                        line: call.line,
-                                        kind: edge_kind,
-                                        confidence: CONF_RESOLVED,
-                                        flags: edge_flags,
-                                    },
-                                ));
-                            }
-                        }
+                        push_dispatch_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            targets,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
                         continue;
                     }
                 }
@@ -331,58 +343,33 @@ impl CodeGraph {
                     }
 
                     // Tier 1b: Type-aware parent-scoped method dispatch (`svc.run()` where `svc: BillingService`)
-                    if let Some(targets) = by_parent_name.get(&(recv.clone(), call.callee.clone()))
-                    {
-                        for &target_sym in targets {
-                            if target_sym != caller_sym {
-                                raw_edges.push((
-                                    caller_sym,
-                                    PackedEdge {
-                                        target: target_sym,
-                                        line: call.line,
-                                        kind: edge_kind,
-                                        confidence: CONF_RESOLVED,
-                                        flags: edge_flags,
-                                    },
-                                ));
-                            }
-                        }
+                    let targets =
+                        scope.parent_scoped(recv, &call.callee, &by_parent_name, &symbols);
+                    if !targets.is_empty() {
+                        push_dispatch_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            &targets,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
                         continue;
                     }
 
                     // Tier 1c: Interface / trait polymorphic dispatch (`runner.run()` -> concrete implementors)
-                    if let Some(impl_types) = implementors_by_base.get(recv) {
-                        let mut resolved_impls: Vec<SymbolId> = Vec::new();
-                        for impl_ty in impl_types {
-                            if let Some(targets) =
-                                by_parent_name.get(&(impl_ty.clone(), call.callee.clone()))
-                            {
-                                for &target_sym in targets {
-                                    if target_sym != caller_sym
-                                        && !resolved_impls.contains(&target_sym)
-                                    {
-                                        resolved_impls.push(target_sym);
-                                    }
-                                }
-                            }
-                        }
-                        if !resolved_impls.is_empty()
-                            && resolved_impls.len() <= MAX_HEURISTIC_TARGETS
-                        {
-                            for target_sym in resolved_impls {
-                                raw_edges.push((
-                                    caller_sym,
-                                    PackedEdge {
-                                        target: target_sym,
-                                        line: call.line,
-                                        kind: edge_kind,
-                                        confidence: CONF_RESOLVED,
-                                        flags: edge_flags,
-                                    },
-                                ));
-                            }
-                            continue;
-                        }
+                    let mut resolved_impls = dispatch.others(recv, &call.callee, caller_sym);
+                    resolved_impls.retain(|t| scope.may_call(symbols[t.index()].file_id));
+                    if !resolved_impls.is_empty() && resolved_impls.len() <= MAX_HEURISTIC_TARGETS {
+                        push_dispatch_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            &resolved_impls,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
+                        continue;
                     }
                 }
 
@@ -446,8 +433,9 @@ impl CodeGraph {
                             | Lang::Json
                             | Lang::Toml
                     );
-                    let skip_builtin = call.receiver.as_deref().is_some_and(is_builtin_receiver);
-                    if !skip_builtin {
+                    let receiver = call.receiver.as_deref();
+                    if !calls_outside_repo(receiver, &call.callee, &external_names, &global_by_name)
+                    {
                         let mut filtered: Vec<(SymbolId, u8)> = Vec::new();
                         for &target_sym in cands {
                             if filtered.len() > MAX_HEURISTIC_TARGETS {
@@ -473,9 +461,12 @@ impl CodeGraph {
                                 continue;
                             }
                             let target_path = &files[target.file_id.index()];
-                            let is_local_or_imported = target.file_id == file_id
-                                || imported_fids.contains(&target.file_id)
-                                || same_parent_dir(rel_path, target_path);
+                            if !scope.may_call(target.file_id)
+                                || (bare_skips_methods && target.kind == SymbolKind::Method)
+                            {
+                                continue;
+                            }
+                            let is_local_or_imported = scope.is_near(target.file_id);
 
                             if let Some(recv) = call.receiver.as_deref() {
                                 if !is_local_or_imported {
@@ -489,8 +480,13 @@ impl CodeGraph {
                                     if !stem_matches {
                                         continue;
                                     }
-                                } else if matches!(recv, "this" | "self" | "super" | "cls")
-                                    && target.parent.as_deref() != caller_parent
+                                } else if !may_guess_member(
+                                    recv,
+                                    &call.callee,
+                                    target.parent.as_deref(),
+                                    &imported_bindings,
+                                ) || (matches!(recv, "this" | "self" | "super" | "cls")
+                                    && target.parent.as_deref() != caller_parent)
                                 {
                                     continue;
                                 }

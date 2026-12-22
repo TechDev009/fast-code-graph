@@ -191,6 +191,8 @@ impl Default for IncludeConfig {
             force_include: vec![
                 ".github/workflows/*.yml".into(),
                 ".github/workflows/*.yaml".into(),
+                ".github/actions/**/*.yml".into(),
+                ".github/actions/**/*.yaml".into(),
                 ".mcp.json".into(),
             ],
         }

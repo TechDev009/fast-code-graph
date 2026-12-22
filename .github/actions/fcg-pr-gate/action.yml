@@ -105,7 +105,6 @@ runs:
         mkdir -p "$install_dir"
         tar -xzf "${tmp_dir}/${archive}" -C "$install_dir" fcg
         chmod 0755 "${install_dir}/fcg"
-        echo "${install_dir}" >> "$GITHUB_PATH"
         echo "bin=${install_dir}/fcg" >> "$GITHUB_OUTPUT"
 
     - name: Run FCG checks and upsert sticky PR comment
