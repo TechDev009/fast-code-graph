@@ -35,15 +35,15 @@ crate() {
   tar -xzf "$downloads/$2-$3.crate" -C "$corpora"
   mv "$corpora/$2-$3" "$corpora/$1"
 }
-crate tokio tokio 1.55.0
-crate rayon rayon 1.12.0
-crate serde_json serde_json 1.0.157
-for package in sqlalchemy rich; do
+# The five drawn by pick.py from commit 6553791.
+crate hyper hyper 1.13.1
+crate actix-web actix-web 4.24.2
+for package in marshmallow httpx; do
   unzip -q "$downloads"/"$package"-*.whl "$package/*" -d "$corpora"
 done
-git clone --quiet https://github.com/nifrajs/nifra "$corpora/nifra"
-git -C "$corpora/nifra" checkout --quiet 8b4d4b56e31d5ac30860e78f23b54c3c76344b62
-rm -rf "$corpora/nifra/.git"
+git clone --quiet https://github.com/colinhacks/zod "$corpora/zod"
+git -C "$corpora/zod" checkout --quiet b500a2ee95134f81d74da7911d7378dd2853d042
+rm -rf "$corpora/zod/.git"
 
 # A tool that cannot start fails here, not half an hour into the run.
 "$tools/cbm/x/codebase-memory-mcp" --version
@@ -60,9 +60,12 @@ for corpus in "$corpora"/*; do
 done
 
 # Fetched now so that a language server can read the Rust workspaces offline.
-for name in tokio rayon serde_json; do
+for name in hyper actix-web; do
   cargo fetch --quiet --manifest-path "$corpora/$name/Cargo.toml" || echo "cargo fetch failed for $name"
 done
+
+# Its Python server is run through uvx, from a cache the offline run can read.
+export PATH=$out/uv/bin:$PATH UV_CACHE_DIR=$out/uv-cache
 
 # Serena downloads its language servers on first use. The benchmark has no network, so fetch
 # them now; compare.py copies them into each run.

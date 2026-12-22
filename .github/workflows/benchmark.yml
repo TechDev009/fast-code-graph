@@ -41,12 +41,12 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           b=$RUNNER_TEMP/bench
-          export PATH=$b/tools/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo CARGO_NET_OFFLINE=true
-          run() { python3 -u bench/compare.py --tools-dir "$b/tools" --work "$b/work" "$@"; }
-          run --corpus "tokio=$b/corpora/tokio:rs" --corpus "rayon=$b/corpora/rayon:rs" \
-              --corpus "serde_json=$b/corpora/serde_json:rs" --corpus "sqlalchemy=$b/corpora/sqlalchemy:py" \
-              --corpus "rich=$b/corpora/rich:py" --out "$b/accuracy.json"
-          run --corpus "nifra=$b/corpora/nifra:ts,tsx" --runs 5 --out "$b/cost.json"
+          export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_OFFLINE=1
+          python3 -u bench/compare.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --out "$b/results.json" \
+              --corpus "hyper=$b/corpora/hyper:rs" --corpus "actix-web=$b/corpora/actix-web:rs" \
+              --corpus "marshmallow=$b/corpora/marshmallow:py" --corpus "httpx=$b/corpora/httpx:py" \
+              --corpus "zod=$b/corpora/zod:ts,tsx"
           SCRIPT
           # A new network namespace has no route out; only loopback is brought up.
           sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" bash "$3/run.sh"' \
@@ -54,14 +54,11 @@ jobs:
       - name: Print results
         if: always()
         run: |
-          for f in "$RUNNER_TEMP"/bench/accuracy.json "$RUNNER_TEMP"/bench/cost.json; do
-            [ -f "$f" ] && echo "RESULT ${f##*/} $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
-          done
+          f=$RUNNER_TEMP/bench/results.json
+          [ -f "$f" ] && echo "RESULT results.json $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: benchmark-results
-          path: |
-            ${{ runner.temp }}/bench/accuracy*.json
-            ${{ runner.temp }}/bench/cost*.json
+          path: ${{ runner.temp }}/bench/results.json
           if-no-files-found: ignore

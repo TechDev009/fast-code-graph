@@ -543,7 +543,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
            "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1",
            # A language server that drives cargo needs the toolchain, which the new HOME hides.
-           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME", "CARGO_NET_OFFLINE") if k in os.environ}}
+           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME", "CARGO_NET_OFFLINE", "UV_CACHE_DIR", "UV_OFFLINE") if k in os.environ}}
     tool = kind(tools_dir, repo, home)
     result = {"tool": tool.name, "corpus": corpus_name}
 
