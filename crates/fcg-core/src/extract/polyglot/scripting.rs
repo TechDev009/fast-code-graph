@@ -39,7 +39,8 @@ impl<'a> PolyCtx<'a> {
                     let owner = is_method.then_some(parent_name).flatten();
                     let idx =
                         self.push_symbol(name.clone(), owner.map(str::to_owned), kind, node, flags);
-                    let saved_var_types = std::mem::take(&mut self.var_types);
+                    // A nested function sees the enclosing locals, unless a parameter hides one.
+                    let saved_var_types = self.var_types.clone();
                     self.collect_python_param_types(node);
                     self.walk_children(node, Some(idx), Some(&name), flags);
                     self.var_types = saved_var_types;
@@ -182,6 +183,8 @@ impl<'a> PolyCtx<'a> {
         };
         let mut cursor = params.walk();
         for param in params.named_children(&mut cursor) {
+            let text = self.text(param).split([':', '=']).next().unwrap_or("");
+            self.var_types.remove(text.trim_matches(['*', ' ']));
             if !matches!(param.kind(), "typed_parameter" | "typed_default_parameter") {
                 continue;
             }

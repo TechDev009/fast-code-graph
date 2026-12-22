@@ -87,7 +87,7 @@ impl<'a> PolyCtx<'a> {
     pub(super) fn sig_head(&self, node: Node<'_>) -> String {
         let raw = self.text(node);
         let cut = match self.lang {
-            Lang::Python => raw.split(':').next().unwrap_or(raw),
+            Lang::Python => python_sig_head(raw),
             Lang::Ruby => raw.lines().next().unwrap_or(raw),
             _ => raw.split('{').next().unwrap_or(raw),
         };
@@ -285,7 +285,7 @@ impl<'a> PolyCtx<'a> {
             SymbolKind::Function
         };
         let idx = self.push_symbol(name, parent_name.map(str::to_owned), kind, node, flags);
-        let saved_var_types = std::mem::take(&mut self.var_types);
+        let saved_var_types = self.var_types.clone();
         collect_params(self, node);
         self.walk_children(node, Some(idx), parent_name, flags);
         self.var_types = saved_var_types;
@@ -465,10 +465,26 @@ fn extract_ident_and_type(var: &str, raw_ty: &str) -> Option<(String, String)> {
     .then(|| (var.to_owned(), leaf.to_owned()))
 }
 
+fn python_sig_head(raw: &str) -> &str {
+    let mut depth = 0usize;
+    for (idx, ch) in raw.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => return &raw[..idx],
+            _ => {}
+        }
+    }
+    raw.lines().next().unwrap_or(raw)
+}
+
 fn extract_return_type(lang: Lang, sig: &str) -> Option<String> {
     let raw = match lang {
         Lang::Python | Lang::Swift => sig.rsplit_once("->")?.1,
-        Lang::Kotlin | Lang::Scala | Lang::Php => sig.rsplit_once("):")?.1,
+        // `): T` or `) : T`; an expression body puts later parentheses after it.
+        Lang::Kotlin | Lang::Scala | Lang::Php => sig
+            .rmatch_indices(')')
+            .find_map(|(at, _)| sig[at + 1..].trim_start().strip_prefix(':'))?,
         Lang::Go => sig.rsplit_once(')')?.1,
         _ => return None,
     };

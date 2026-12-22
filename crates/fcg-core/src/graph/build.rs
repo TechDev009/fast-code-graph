@@ -140,7 +140,9 @@ impl CodeGraph {
 
         // Index trait/interface -> concrete implementor type names for static polymorphic dispatch.
         let mut implementors_by_base: HashMap<String, Vec<String>> = HashMap::new();
+        let mut file_bases: HashMap<(FileId, String), Vec<String>> = HashMap::new();
         for (fidx, (_, pf)) in parsed_files.iter().enumerate() {
+            let file_id = FileId::from_index(fidx);
             for tref in &pf.type_refs {
                 if let Some((impl_ty, trait_ty)) = tref.target_name.split_once("::") {
                     if !impl_ty.is_empty() && !trait_ty.is_empty() {
@@ -148,6 +150,10 @@ impl CodeGraph {
                             .entry(trait_ty.to_owned())
                             .or_default()
                             .push(impl_ty.to_owned());
+                        file_bases
+                            .entry((file_id, impl_ty.to_owned()))
+                            .or_default()
+                            .push(trait_ty.to_owned());
                     }
                 } else if let Some(src_idx) = tref.source_sym_idx {
                     if let Some(&global_id) = local_to_global[fidx].get(src_idx as usize) {
@@ -156,13 +162,23 @@ impl CodeGraph {
                         implementors_by_base
                             .entry(base.to_owned())
                             .or_default()
-                            .push(impl_name);
+                            .push(impl_name.clone());
+                        if !base.is_empty() {
+                            file_bases
+                                .entry((file_id, impl_name))
+                                .or_default()
+                                .push(base.to_owned());
+                        }
                     }
                 }
             }
         }
 
         for list in implementors_by_base.values_mut() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        for list in file_bases.values_mut() {
             list.sort_unstable();
             list.dedup();
         }
@@ -187,7 +203,7 @@ impl CodeGraph {
         let mut raw_edges: Vec<(SymbolId, PackedEdge)> = Vec::new();
 
         let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
-        let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name);
+        let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases);
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             let file_sym = file_root_sym[fidx];
@@ -301,6 +317,7 @@ impl CodeGraph {
                 imported: &imported_bindings,
                 globs: &glob_fids,
                 file_exports: &file_exports,
+                file_export_collisions: &file_export_collisions,
                 reexports: &reexport_edges,
             };
             let lookup = ScopedLookup {
@@ -700,7 +717,29 @@ impl CodeGraph {
                     .or_else(|| tref.target_name.rsplit_once("::"))
                     .and_then(|(ns, leaf)| {
                         namespace_bindings.get(ns)?.iter().find_map(|&fid| {
-                            resolve_exported_symbol(fid, leaf, &file_exports, &reexport_edges, 0)
+                            file_export_collisions
+                                .get(&(fid, leaf.to_owned()))
+                                .and_then(|dups| {
+                                    dups.iter().copied().find(|id| {
+                                        matches!(
+                                            symbols[id.index()].kind,
+                                            SymbolKind::Class
+                                                | SymbolKind::Trait
+                                                | SymbolKind::Interface
+                                                | SymbolKind::Struct
+                                                | SymbolKind::Enum
+                                        )
+                                    })
+                                })
+                                .or_else(|| {
+                                    resolve_exported_symbol(
+                                        fid,
+                                        leaf,
+                                        &file_exports,
+                                        &reexport_edges,
+                                        0,
+                                    )
+                                })
                         })
                     });
                 if let Some(&target_sym) = ns_sym

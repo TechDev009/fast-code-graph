@@ -4,19 +4,21 @@ use std::collections::{HashMap, HashSet};
 
 use super::resolve::CallerScope;
 use super::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
-use crate::ids::SymbolId;
+use crate::ids::{FileId, SymbolId};
 
 const MAX_DEPTH: usize = 8;
 
 pub(crate) struct Inheritance<'a> {
     methods: &'a HashMap<(String, String), Vec<SymbolId>>,
     bases: HashMap<&'a str, Vec<&'a str>>,
+    file_bases: &'a HashMap<(FileId, String), Vec<String>>,
 }
 
 impl<'a> Inheritance<'a> {
     pub(crate) fn new(
         implementors: &'a HashMap<String, Vec<String>>,
         methods: &'a HashMap<(String, String), Vec<SymbolId>>,
+        file_bases: &'a HashMap<(FileId, String), Vec<String>>,
     ) -> Self {
         let mut bases: HashMap<&str, Vec<&str>> = HashMap::new();
         for (base, types) in implementors {
@@ -27,7 +29,31 @@ impl<'a> Inheritance<'a> {
         for list in bases.values_mut() {
             list.sort_unstable();
         }
-        Self { methods, bases }
+        Self {
+            methods,
+            bases,
+            file_bases,
+        }
+    }
+
+    fn first_level(&self, ty: &str, own: bool, scope: &CallerScope<'_>) -> Vec<&'a str> {
+        if own {
+            if let Some(local) = self.file_bases.get(&(scope.file_id, ty.to_owned())) {
+                return local.iter().map(String::as_str).collect();
+            }
+        }
+        let mut near: Vec<&'a str> = Vec::new();
+        for fid in std::iter::once(scope.file_id).chain(scope.imported.iter().copied()) {
+            if let Some(list) = self.file_bases.get(&(fid, ty.to_owned())) {
+                near.extend(list.iter().map(String::as_str));
+            }
+        }
+        if !near.is_empty() {
+            near.sort_unstable();
+            near.dedup();
+            return near;
+        }
+        self.bases.get(ty).cloned().unwrap_or_default()
     }
 
     /// The nearest ancestors' `callee`, when the receiver's own type does not define it.
@@ -49,7 +75,7 @@ impl<'a> Inheritance<'a> {
             return Vec::new();
         }
         let mut seen: HashSet<&str> = HashSet::from([ty]);
-        let mut level: Vec<&str> = self.bases.get(ty).cloned().unwrap_or_default();
+        let mut level: Vec<&str> = self.first_level(ty, own, scope);
         for _ in 0..MAX_DEPTH {
             let mut found: Vec<SymbolId> = level
                 .iter()
@@ -82,5 +108,76 @@ impl<'a> Inheritance<'a> {
             }
         }
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::SymbolKind;
+
+    #[test]
+    fn same_named_subclasses_do_not_merge_bases_across_files() {
+        let right_fid = FileId::from_index(0);
+        let wrong_fid = FileId::from_index(1);
+        let a_fid = FileId::from_index(2);
+        let b_fid = FileId::from_index(3);
+        let right_m = SymbolId::from_index(0);
+        let wrong_m = SymbolId::from_index(1);
+        let symbols = vec![
+            BuildSymbol {
+                id: right_m,
+                file_id: right_fid,
+                name: "run".to_owned(),
+                parent: Some("RightBase".to_owned()),
+                kind: SymbolKind::Method,
+                line_start: 1,
+                line_end: 2,
+                signature: String::new(),
+                flags: 0,
+            },
+            BuildSymbol {
+                id: wrong_m,
+                file_id: wrong_fid,
+                name: "run".to_owned(),
+                parent: Some("WrongBase".to_owned()),
+                kind: SymbolKind::Method,
+                line_start: 1,
+                line_end: 2,
+                signature: String::new(),
+                flags: 0,
+            },
+        ];
+        let implementors = HashMap::from([
+            ("RightBase".to_owned(), vec!["Child".to_owned()]),
+            ("WrongBase".to_owned(), vec!["Child".to_owned()]),
+        ]);
+        let file_bases = HashMap::from([
+            ((a_fid, "Child".to_owned()), vec!["RightBase".to_owned()]),
+            ((b_fid, "Child".to_owned()), vec!["WrongBase".to_owned()]),
+        ]);
+        let methods = HashMap::from([
+            (("RightBase".to_owned(), "run".to_owned()), vec![right_m]),
+            (("WrongBase".to_owned(), "run".to_owned()), vec![wrong_m]),
+        ]);
+        let files = vec![
+            "right/base.py".to_owned(),
+            "wrong/base.py".to_owned(),
+            "a/child.py".to_owned(),
+            "b/child.py".to_owned(),
+        ];
+        let imported = HashSet::from([right_fid, wrong_fid]);
+        let scope = CallerScope {
+            file_id: a_fid,
+            rel_path: "a/child.py",
+            is_test: false,
+            imported: &imported,
+            files: &files,
+        };
+        let inh = Inheritance::new(&implementors, &methods, &file_bases);
+        assert_eq!(
+            inh.targets("self", "run", Some("Child"), &scope, &symbols),
+            vec![right_m]
+        );
     }
 }

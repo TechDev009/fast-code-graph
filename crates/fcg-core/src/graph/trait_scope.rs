@@ -76,6 +76,7 @@ pub(crate) struct TraitScope<'a> {
     /// Modules brought in whole, with `use m::*`.
     pub(crate) globs: &'a [FileId],
     pub(crate) file_exports: &'a HashMap<(FileId, String), SymbolId>,
+    pub(crate) file_export_collisions: &'a HashMap<(FileId, String), Vec<SymbolId>>,
     pub(crate) reexports: &'a ReexportMap,
 }
 
@@ -104,8 +105,14 @@ impl TraitScope<'_> {
     }
 
     fn declares_trait(&self, file: FileId, name: &str, symbols: &[BuildSymbol]) -> bool {
+        let key = (file, name.to_owned());
+        if let Some(dups) = self.file_export_collisions.get(&key) {
+            return dups
+                .iter()
+                .any(|id| symbols[id.index()].kind == SymbolKind::Trait);
+        }
         self.file_exports
-            .get(&(file, name.to_owned()))
+            .get(&key)
             .is_some_and(|id| symbols[id.index()].kind == SymbolKind::Trait)
     }
 
@@ -114,8 +121,60 @@ impl TraitScope<'_> {
         declared_in == self.file_id
             || self.imported.get(name).is_some_and(|&id| is_it(id))
             || self.globs.iter().any(|&glob| {
-                resolve_exported_symbol(glob, name, self.file_exports, self.reexports, 0)
-                    .is_some_and(is_it)
+                self.file_export_collisions
+                    .get(&(glob, name.to_owned()))
+                    .is_some_and(|dups| dups.iter().copied().any(is_it))
+                    || resolve_exported_symbol(glob, name, self.file_exports, self.reexports, 0)
+                        .is_some_and(is_it)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declares_trait_sees_colliding_symbols() {
+        let trait_file = FileId::from_index(0);
+        let trait_sym = SymbolId::from_index(0);
+        let fn_sym = SymbolId::from_index(1);
+        let symbols = vec![
+            BuildSymbol {
+                id: trait_sym,
+                file_id: trait_file,
+                name: "Ext".to_owned(),
+                parent: None,
+                kind: SymbolKind::Trait,
+                line_start: 1,
+                line_end: 3,
+                signature: String::new(),
+                flags: 0,
+            },
+            BuildSymbol {
+                id: fn_sym,
+                file_id: trait_file,
+                name: "Ext".to_owned(),
+                parent: None,
+                kind: SymbolKind::Function,
+                line_start: 4,
+                line_end: 6,
+                signature: String::new(),
+                flags: 0,
+            },
+        ];
+        // Even if file_exports kept the Function, collisions must still find the Trait.
+        let file_exports = HashMap::from([((trait_file, "Ext".to_owned()), fn_sym)]);
+        let collisions = HashMap::from([((trait_file, "Ext".to_owned()), vec![trait_sym, fn_sym])]);
+        let scope = TraitScope {
+            file_id: FileId::from_index(1),
+            imported: &HashMap::new(),
+            globs: &[trait_file],
+            file_exports: &file_exports,
+            file_export_collisions: &collisions,
+            reexports: &ReexportMap::new(),
+        };
+        assert!(scope.declares_trait(trait_file, "Ext", &symbols));
+        assert!(scope.in_scope(trait_file, "Ext", &symbols));
     }
 }
