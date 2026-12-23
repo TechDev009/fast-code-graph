@@ -4,6 +4,8 @@ pub const SYM_FLAG_EXPORTED: u8 = 1 << 0;
 pub const SYM_FLAG_IS_TEST: u8 = 1 << 1;
 pub const SYM_FLAG_DEFAULT_EXPORT: u8 = 1 << 2;
 pub const SYM_FLAG_TAURI_CMD: u8 = 1 << 3;
+/// A PHP function declared in no namespace, so an unqualified call reaches it from any file.
+pub const SYM_FLAG_PHP_GLOBAL: u8 = 1 << 4;
 
 /// C# marks carried in `RawCall::receiver` and `RawImport::namespace`. Keywords, so no name clashes.
 pub const CSHARP_NEW: &str = "new";

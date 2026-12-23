@@ -10,6 +10,7 @@ use crate::ir::{
 };
 use crate::resolve::WorkspaceResolver;
 
+use super::ambient::{is_a_lone_name, is_the_one_ambient, lua_global_module};
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::cpp_headers::CppIncludes;
 use super::csharp::{constructs, may_extend, CSharp};
@@ -181,6 +182,7 @@ impl CodeGraph {
         let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases)
             .with_php_traits(&symbols, &files);
         let mut cpp = CppIncludes::new(&resolver, parsed_files);
+        let ruby_builders = ruby::builders(parsed_files);
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             let file_sym = file_root_sym[fidx];
@@ -335,7 +337,10 @@ impl CodeGraph {
 
             // 2. Calls (Tier 0 Exact -> Tier 1 Resolved -> Tier 2 Heuristic capped at <= 8)
             for call in &pf.calls {
-                let call = producers.settle(call);
+                let mut call = producers.settle(call);
+                if pf.lang == Lang::Ruby {
+                    call = ruby::settle(call, &ruby_builders);
+                }
                 let caller_sym = call
                     .caller_sym_idx
                     .and_then(|idx| local_to_global[fidx].get(idx as usize).copied())
@@ -516,6 +521,20 @@ impl CodeGraph {
                                 ns_targets.push(target_sym);
                             }
                         }
+                    }
+                    if ns_targets.is_empty() && pf.lang == Lang::Lua {
+                        ns_targets.extend(lua_global_module(&resolver, rel_path, recv).and_then(
+                            |file| {
+                                let name = &call.callee;
+                                resolve_exported_symbol(
+                                    file,
+                                    name,
+                                    &file_exports,
+                                    &reexport_edges,
+                                    0,
+                                )
+                            },
+                        ));
                     }
                     if !ns_targets.is_empty() && ns_targets.len() <= MAX_HEURISTIC_TARGETS {
                         push_resolved_edges(
@@ -785,8 +804,18 @@ impl CodeGraph {
                             }
                             let is_local_or_imported = scope.is_near(target.file_id);
 
+                            let lone = !is_local_or_imported
+                                && is_a_lone_name(
+                                    pf.lang,
+                                    call.receiver.as_deref(),
+                                    target,
+                                    cands,
+                                    &symbols,
+                                    parsed_files,
+                                );
                             if let Some(recv) = call.receiver.as_deref() {
-                                if !is_local_or_imported && !guessed.contains(&target_sym) {
+                                if !is_local_or_imported && !guessed.contains(&target_sym) && !lone
+                                {
                                     continue;
                                 }
                                 if target.parent.is_none() {
@@ -808,6 +837,7 @@ impl CodeGraph {
                                     continue;
                                 }
                             } else if !is_local_or_imported
+                                && !lone
                                 && !(pf.lang == Lang::Bash
                                     && names_one_shell_function(
                                         &call.callee,
@@ -815,6 +845,13 @@ impl CodeGraph {
                                         &symbols,
                                         parsed_files,
                                     ))
+                                && !is_the_one_ambient(
+                                    pf.lang,
+                                    target,
+                                    cands,
+                                    &symbols,
+                                    parsed_files,
+                                )
                             {
                                 continue;
                             }

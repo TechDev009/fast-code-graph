@@ -49,6 +49,7 @@ impl WorkspaceResolver {
             (Reverse(scope.len()), Reverse(exact), wildcard)
         });
         resolver.load_rust_crates(repo_root, files);
+        resolver.load_go_modules(repo_root, files);
         resolver
     }
 
@@ -125,7 +126,9 @@ impl WorkspaceResolver {
     pub fn resolve_rust_import(&self, from_file: &str, specifier: &str) -> Option<FileId> {
         // External `mod foo;` declaration emitted as `mod::foo`.
         if let Some(mod_name) = specifier.strip_prefix("mod::") {
-            return self.resolve_rust_child_mod(from_file, mod_name);
+            return self
+                .resolve_rust_child_mod(from_file, mod_name)
+                .map(|(_, id)| id);
         }
 
         let segments: Vec<&str> = specifier.split("::").filter(|s| !s.is_empty()).collect();
@@ -455,12 +458,11 @@ impl WorkspaceResolver {
         }
     }
 
-    fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<FileId> {
+    fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<(String, FileId)> {
+        let at = |path: String| self.file_id(&path).map(|id| (path, id));
         let in_dir = |dir: &Path| {
-            self.file_id(&normalize_joined_path(dir, &format!("{mod_name}.rs")))
-                .or_else(|| {
-                    self.file_id(&normalize_joined_path(dir, &format!("{mod_name}/mod.rs")))
-                })
+            at(normalize_joined_path(dir, &format!("{mod_name}.rs")))
+                .or_else(|| at(normalize_joined_path(dir, &format!("{mod_name}/mod.rs"))))
         };
         // Cargo also makes each file directly under these a crate root, whose modules sit beside it.
         let beside = || {
@@ -498,19 +500,11 @@ impl WorkspaceResolver {
         let mut cur_file = start_file.to_owned();
         let mut last_id = self.file_id(&cur_file);
         for seg in segments {
-            if let Some(next_id) = self.resolve_rust_child_mod(&cur_file, seg) {
-                last_id = Some(next_id);
-                // Advance cur_file to the matched child module.
-                let search_dir = Self::rust_search_dir(&cur_file);
-                let c1 = normalize_joined_path(&search_dir, &format!("{seg}.rs"));
-                if self.file_id(&c1) == Some(next_id) {
-                    cur_file = c1;
-                } else {
-                    cur_file = normalize_joined_path(&search_dir, &format!("{seg}/mod.rs"));
-                }
-            } else {
+            let Some((path, next_id)) = self.resolve_rust_child_mod(&cur_file, seg) else {
                 break;
-            }
+            };
+            // The child may sit beside a crate root rather than under it, so take its own path.
+            (cur_file, last_id) = (path, Some(next_id));
         }
         last_id
     }

@@ -1,13 +1,14 @@
 //! Ruby calls that say which class they mean by position: a parent's method called bare, and `A::B.m`.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use super::inherit::Inheritance;
 use super::resolve::CallerScope;
 use super::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
 use crate::extract::polyglot::ruby::RSPEC_EXAMPLES;
 use crate::ids::SymbolId;
-use crate::ir::RawCall;
+use crate::ir::{Lang, ParsedFile, RawCall};
 
 type Named = HashMap<String, Vec<SymbolId>>;
 type Methods = HashMap<(String, String), Vec<SymbolId>>;
@@ -69,4 +70,52 @@ pub(super) fn targets(
         return Vec::new();
     }
     found
+}
+
+/// What each method builds, and what each class declares.
+pub(super) struct Builders<'a> {
+    built: HashMap<&'a str, &'a str>,
+    declared: HashSet<(&'a str, &'a str)>,
+}
+
+/// The class each method builds, by method name; a name that builds two classes says nothing.
+pub(super) fn builders(parsed_files: &[(String, ParsedFile)]) -> Builders<'_> {
+    let mut built: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut declared = HashSet::new();
+    for (_, file) in parsed_files.iter().filter(|(_, f)| f.lang == Lang::Ruby) {
+        for (_, method, class) in &file.field_types {
+            let slot = built.entry(method).or_insert(Some(class));
+            if *slot != Some(class.as_str()) {
+                *slot = None;
+            }
+        }
+        let owned = file.symbols.iter().filter_map(|symbol| {
+            let owner = symbol.parent.as_deref()?;
+            Some((owner, symbol.name.as_str()))
+        });
+        declared.extend(owned);
+    }
+    let built = built
+        .into_iter()
+        .filter_map(|(method, class)| Some((method, class?)))
+        .collect();
+    Builders { built, declared }
+}
+
+/// `call` with a receiver that is such a method replaced by the class it builds, when that class
+/// declares the callee.
+pub(super) fn settle<'c>(call: Cow<'c, RawCall>, builders: &Builders<'_>) -> Cow<'c, RawCall> {
+    let built = call
+        .receiver
+        .as_deref()
+        .and_then(|r| builders.built.get(r))
+        .filter(|&&class| builders.declared.contains(&(class, call.callee.as_str())));
+    match built {
+        Some(&class) => {
+            let mut settled = call.into_owned();
+            settled.receiver = Some(class.to_owned());
+            Cow::Owned(settled)
+        }
+        None => call,
+    }
 }

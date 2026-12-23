@@ -49,9 +49,11 @@ COMMENT = ("//", "#", "*", "/*")
 # `${..}` is kept, since those do run.
 NOT_CODE = {
     "rs": r'//[^\n]*|/\*.*?\*/|b?r(#*)".*?"\1|\'(?:\\.[^\'\n]*|[^\'\\\n])\'|b?"(?:\\.|[^"\\])*"',
-    # The first group is what precedes a regex literal, and stays.
+    # The first group is what precedes a regex literal, and stays; the second, a template literal
+    # that runs code, stays whole, or its closing backtick would open the next one.
     "ts": r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|\$(?!\{)|[^`\\$])*`'''
-    r'''|((?:[(,=:\[!&|?{};]|\breturn|^)[ \t]*)/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/''',
+    r'''|((?:[(,=:\[!&|?{};]|\breturn|^)[ \t]*)/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/'''
+    r'''|(`(?:\\.|\$\{(?:[^{}]|\{[^{}]*\})*\}|[^`\\$]|\$)*`)''',
 }
 
 
@@ -103,6 +105,8 @@ def code_only(rel, source):
         return re.sub(NOT_CODE["rs"], lambda m: blank(m.group()), source, flags=re.S).split("\n")
 
     def hide(match):
+        if match.group(2):
+            return match.group()
         kept = match.group(1) or ""
         return kept + blank(match.group()[len(kept) :])
 
@@ -257,6 +261,12 @@ class Fcg(Tool):
     def serve(self):
         return [str(self.tools / "fcg-bin"), "mcp", str(self.repo)]
 
+    def readable(self, answer):
+        """A long caller list names each folder once: `dir/: a.ts, b.ts`."""
+        head, mark, tail = answer.partition("# more caller files, names only:")
+        written = re.sub(r"(?m)^(\S.*/): (.+)$", lambda m: " ".join(m[1] + name for name in m[2].split(", ")), tail)
+        return head + mark + written
+
     def find(self, s):
         return [("fcg_find", {"query": s["name"]})]
 
@@ -274,6 +284,9 @@ class FcgExplore(Fcg):
     """fcg asked with its one broad tool, as CodeGraph is by default."""
 
     name = "fcg-explore"
+
+    def serve(self):
+        return super().serve() + ["--explore-only"]
 
     def find(self, s):
         return [("fcg_explore", {"query": s["name"], "includeTests": True})]
@@ -485,7 +498,12 @@ def size_mb(paths):
 
 def mentioned(response, files):
     """Corpus files an answer refers to, by path or by codebase-memory-mcp's qualified names."""
-    found = {rel for rel in files if rel in response}
+    # Longest first, and struck out, or `a.js` would be named by every answer naming `src/a.js`.
+    found, rest = set(), response
+    for rel in sorted(files, key=len, reverse=True):
+        if rel in rest:
+            found.add(rel)
+            rest = rest.replace(rel, "\0")
     modules = {rel.rsplit(".", 1)[0].replace("/", "."): rel for rel in files}
     modules.update({m.removesuffix(".__init__"): rel for m, rel in modules.items()})
     for qualified in re.findall(r"-repo\.([\w$.-]+)", response):

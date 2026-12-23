@@ -1,3 +1,4 @@
+mod ambient;
 mod build;
 mod codec;
 mod cpp_headers;

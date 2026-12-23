@@ -11,6 +11,10 @@ use crate::ir::ParsedFile;
 use crate::FcgError;
 
 const BLOB_MAGIC: &[u8; 8] = b"FCGBLB05";
+
+/// Creating small files from every core at once spends the time in directory locks: on 16 cores,
+/// 8 writers index faster than 16 with under half the kernel time.
+const MAX_WRITERS: usize = 8;
 const MANIFEST_MAGIC: &[u8; 8] = b"FCGMNF07";
 const MAX_INDEX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -97,23 +101,24 @@ impl CasStore {
         if blobs.is_empty() {
             return Ok(());
         }
+        let write = |blob: &NewCasBlob| -> Result<(), FcgError> {
+            let final_path = self.blob_path(&blob.hash);
+            if has_magic(&final_path, BLOB_MAGIC) {
+                return Ok(());
+            }
+            let rec = CasBlobRecord {
+                size: blob.size,
+                flags: blob.flags,
+                parsed: blob.parsed.clone(),
+                trigrams: blob.trigrams.clone(),
+            };
+            let encoded = postcard::to_allocvec(&rec)
+                .map_err(|e| FcgError::CorruptIndex(format!("cas encode: {e}")))?;
+            write_magic_blob(&final_path, BLOB_MAGIC, &encoded)
+        };
         blobs
-            .par_iter()
-            .try_for_each(|blob| -> Result<(), FcgError> {
-                let final_path = self.blob_path(&blob.hash);
-                if has_magic(&final_path, BLOB_MAGIC) {
-                    return Ok(());
-                }
-                let rec = CasBlobRecord {
-                    size: blob.size,
-                    flags: blob.flags,
-                    parsed: blob.parsed.clone(),
-                    trigrams: blob.trigrams.clone(),
-                };
-                let encoded = postcard::to_allocvec(&rec)
-                    .map_err(|e| FcgError::CorruptIndex(format!("cas encode: {e}")))?;
-                write_magic_blob(&final_path, BLOB_MAGIC, &encoded)
-            })
+            .par_chunks(blobs.len().div_ceil(MAX_WRITERS))
+            .try_for_each(|chunk| chunk.iter().try_for_each(write))
     }
 
     pub fn load_blobs(&self, hashes: &[[u8; 32]]) -> Result<CachedBlobMap, FcgError> {

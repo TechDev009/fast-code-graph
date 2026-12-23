@@ -4,6 +4,7 @@ mod indirect;
 mod jsx_routes;
 mod nestjs_di;
 mod nextjs;
+mod property_functions;
 mod reexports;
 mod require;
 mod rpc;
@@ -220,6 +221,11 @@ impl<'a> ExtractCtx<'a> {
                         self.sig_before_body(node),
                         inherited_flags,
                     );
+                    return;
+                }
+            }
+            "assignment_expression" => {
+                if self.handle_property_function(node, parent_name, inherited_flags) {
                     return;
                 }
             }
