@@ -7,7 +7,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 ### Changed
 
 - `fcg_impact` / `fcg impact` text answers group callers by file as `path: symbol:line, ...`, without signatures, scores or end lines; `[EDGE]`, `@hop` and `?` mark non-calls, indirect and weak hits. Use `fcg_slice` for a signature. JSON fields are unchanged.
-- `fcg enrich` takes `--include-unresolved` (calls with no edge whose name the repository defines) and `--verify-resolved` (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (`--retry-misses` retries them).\n- `fcg_impact` takes `limit` (`fcg impact --limit N`): the most result lines to return (hits with `--json`). The footer counts what was left out.
+- `fcg enrich` takes `--include-unresolved` (calls with no edge whose name the repository defines) and `--verify-resolved` (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (`--retry-misses` retries them).
+- `fcg_impact` takes `limit` (`fcg impact --limit N`): the most result lines to return (hits with `--json`). The footer counts what was left out.
 - Rust: calls into a library's own test-support modules (`src/test/`, `test_*.rs`) are linked, as are calls through a `mod name;` whose file is `name/mod.rs` or sits beside an `examples/`, `tests/`, `benches/` or `bin/` root.
 
 ### Added
