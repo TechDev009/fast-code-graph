@@ -212,7 +212,8 @@ impl CodeGraph {
         let mut raw_edges: Vec<(SymbolId, PackedEdge)> = Vec::new();
 
         let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
-        let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases);
+        let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases)
+            .with_php_traits(&symbols, &files);
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             let file_sym = file_root_sym[fidx];
@@ -380,7 +381,12 @@ impl CodeGraph {
                 let bare_skips_methods =
                     call.receiver.is_none() && bare_call_skips_methods(pf.lang);
                 if call.receiver.is_none() {
-                    if let Some(&target_sym) = imported_bindings.get(&call.callee) {
+                    // A Java member shadows a static import of the same name.
+                    let shadowed = pf.lang == Lang::Java
+                        && file_exports.contains_key(&(file_id, call.callee.clone()));
+                    if let Some(&target_sym) =
+                        imported_bindings.get(&call.callee).filter(|_| !shadowed)
+                    {
                         raw_edges.push((
                             caller_sym,
                             PackedEdge {

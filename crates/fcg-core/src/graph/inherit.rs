@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::resolve::CallerScope;
 use super::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
 use crate::ids::{FileId, SymbolId};
+use crate::ir::SymbolKind;
 
 const MAX_DEPTH: usize = 8;
 
@@ -12,6 +13,8 @@ pub(crate) struct Inheritance<'a> {
     methods: &'a HashMap<(String, String), Vec<SymbolId>>,
     bases: HashMap<&'a str, Vec<&'a str>>,
     file_bases: &'a HashMap<(FileId, String), Vec<String>>,
+    implementors: &'a HashMap<String, Vec<String>>,
+    traits: HashSet<String>,
 }
 
 impl<'a> Inheritance<'a> {
@@ -33,7 +36,19 @@ impl<'a> Inheritance<'a> {
             methods,
             bases,
             file_bases,
+            implementors,
+            traits: HashSet::new(),
         }
+    }
+
+    /// A PHP trait's `$this` is whichever class uses it, so its calls are looked up there too.
+    pub(crate) fn with_php_traits(mut self, symbols: &[BuildSymbol], files: &[String]) -> Self {
+        self.traits = symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Trait && files[s.file_id.index()].ends_with(".php"))
+            .map(|s| s.name.clone())
+            .collect();
+        self
     }
 
     fn first_level(&self, ty: &str, own: bool, scope: &CallerScope<'_>) -> Vec<&'a str> {
@@ -76,12 +91,43 @@ impl<'a> Inheritance<'a> {
         if !parent_call && defines(ty).is_some() {
             return Vec::new();
         }
+        let found = self.nearest(ty, own, callee, scope, symbols);
+        if !found.is_empty() || !(own || caller_type == Some(receiver)) || !self.traits.contains(ty)
+        {
+            return capped(found);
+        }
+        // Not in the trait or what it uses: ask each class that uses it.
+        let mut found: Vec<SymbolId> = Vec::new();
+        for host in self.implementors.get(ty).into_iter().flatten() {
+            match defines(host) {
+                Some(own) => found.extend(
+                    own.iter()
+                        .copied()
+                        .filter(|t| scope.may_call(symbols[t.index()].file_id)),
+                ),
+                None => found.extend(self.nearest(host, false, callee, scope, symbols)),
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        capped(found)
+    }
+
+    /// `callee` on the closest ancestors of `ty` that define it.
+    fn nearest(
+        &self,
+        ty: &str,
+        own: bool,
+        callee: &str,
+        scope: &CallerScope<'_>,
+        symbols: &[BuildSymbol],
+    ) -> Vec<SymbolId> {
         let mut seen: HashSet<&str> = HashSet::from([ty]);
         let mut level: Vec<&str> = self.first_level(ty, own, scope);
         for _ in 0..MAX_DEPTH {
             let mut found: Vec<SymbolId> = level
                 .iter()
-                .filter_map(|base| defines(base))
+                .filter_map(|base| self.methods.get(&((*base).to_owned(), callee.to_owned())))
                 .flatten()
                 .copied()
                 .filter(|t| scope.may_call(symbols[t.index()].file_id))
@@ -94,11 +140,7 @@ impl<'a> Inheritance<'a> {
                 {
                     found.retain(|t| scope.is_near(symbols[t.index()].file_id));
                 }
-                return if found.len() <= MAX_HEURISTIC_TARGETS {
-                    found
-                } else {
-                    Vec::new()
-                };
+                return found;
             }
             level = level
                 .iter()
@@ -113,10 +155,18 @@ impl<'a> Inheritance<'a> {
     }
 }
 
+/// Past the cap the name says too little about which one is meant.
+fn capped(found: Vec<SymbolId>) -> Vec<SymbolId> {
+    if found.len() <= MAX_HEURISTIC_TARGETS {
+        found
+    } else {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::SymbolKind;
 
     #[test]
     fn same_named_subclasses_do_not_merge_bases_across_files() {

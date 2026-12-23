@@ -157,6 +157,19 @@ impl WorkspaceResolver {
     }
 
     /// Resolves imports for Python, Go, Java, C, C++, C#, Ruby, PHP, Bash, and generic code.
+    /// `import static a.b.Owner.member;` names a member, so the file is the owner class's. Only
+    /// its full package path counts: another package's `Owner` is a different class.
+    fn java_member_owner(&self, specifier: &str) -> Option<FileId> {
+        let (owner, _) = specifier.rsplit_once('.')?;
+        let class = owner.rsplit('.').next()?;
+        if !class.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let path = format!("{}.java", owner.replace('.', "/"));
+        self.file_id(&path)
+            .or_else(|| self.find_suffix_match(&format!("/{path}")))
+    }
+
     pub fn resolve_polyglot_import(
         &self,
         lang: crate::ir::Lang,
@@ -267,6 +280,7 @@ impl WorkspaceResolver {
                 let as_path = format!("{stem}{ext}");
                 self.file_id(&as_path)
                     .or_else(|| self.find_suffix_match(&format!("/{as_path}")))
+                    .or_else(|| (lang == Lang::Java).then(|| self.java_member_owner(specifier))?)
                     .or_else(|| {
                         // `java.util.List` must not bind to whatever `List.java` the repo has.
                         (!is_platform_namespace(specifier))

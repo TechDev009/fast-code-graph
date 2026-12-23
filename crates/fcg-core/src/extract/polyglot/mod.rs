@@ -360,7 +360,7 @@ impl<'a> PolyCtx<'a> {
         enclosing_sym: Option<u32>,
         line: u32,
     ) {
-        let raw = self.text(func);
+        let raw = strip_type_arguments(self.text(func));
         if raw.is_empty() {
             return;
         }
@@ -388,6 +388,35 @@ impl<'a> PolyCtx<'a> {
                 receiver,
                 callee,
                 line,
+            });
+        }
+    }
+
+    /// `use A, B;` in a PHP class or trait body: their methods are reached like inherited ones.
+    pub(super) fn collect_php_trait_uses(&mut self, body: Node<'_>, sym_idx: u32) {
+        let mut cursor = body.walk();
+        for member in body.named_children(&mut cursor) {
+            if member.kind() != "use_declaration" {
+                continue;
+            }
+            let mut inner = member.walk();
+            for name in member.named_children(&mut inner) {
+                if matches!(name.kind(), "name" | "qualified_name") {
+                    self.push_php_supertype(sym_idx, name, false);
+                }
+            }
+        }
+    }
+
+    pub(super) fn push_php_supertype(&mut self, sym_idx: u32, ty: Node<'_>, is_impl: bool) {
+        let raw = self.text(ty).trim().trim_start_matches('\\');
+        let leaf = raw.rsplit('\\').next().unwrap_or(raw).trim();
+        if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            self.parsed.type_refs.push(RawTypeRef {
+                source_sym_idx: Some(sym_idx),
+                target_name: leaf.to_owned(),
+                is_implements: is_impl,
+                line: Self::line_start(ty),
             });
         }
     }
@@ -471,4 +500,31 @@ fn python_sig_head(raw: &str) -> &str {
         }
     }
     raw.lines().next().unwrap_or(raw)
+}
+
+/// `a.M<System.Int32>` is a call of `M`; the dots inside the brackets are not member access.
+fn strip_type_arguments(raw: &str) -> &str {
+    if !raw.ends_with('>') {
+        return raw;
+    }
+    let mut depth = 0usize;
+    for (at, c) in raw.char_indices().rev() {
+        match c {
+            '>' => depth += 1,
+            '<' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let head = raw[..at].trim_end();
+                    let named = head.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                    return if named && !head.ends_with("operator") {
+                        head
+                    } else {
+                        raw
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    raw
 }

@@ -490,21 +490,15 @@ impl<'a> PolyCtx<'a> {
             let is_impl = match child.kind() {
                 "base_clause" => false,
                 "class_interface_clause" => true,
+                "declaration_list" => {
+                    self.collect_php_trait_uses(child, sym_idx);
+                    continue;
+                }
                 _ => continue,
             };
             let mut inner = child.walk();
             for ty in child.named_children(&mut inner) {
-                let raw = self.text(ty).trim().trim_start_matches('\\');
-                let leaf = raw.rsplit('\\').next().unwrap_or(raw).trim();
-                if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                {
-                    self.parsed.type_refs.push(RawTypeRef {
-                        source_sym_idx: Some(sym_idx),
-                        target_name: leaf.to_owned(),
-                        is_implements: is_impl,
-                        line: Self::line_start(ty),
-                    });
-                }
+                self.push_php_supertype(sym_idx, ty, is_impl);
             }
         }
     }
