@@ -19,6 +19,9 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - C and C++: a free or `ns::` call declared in an included header links to the definition in the file that includes that
   header, through nested includes, enclosing namespaces and `using namespace`. Member fields are typed even when the
   class is declared below the method or in a header.
+- Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command
+  names excepted), shown as a weak match. `source` paths built at run time (`"$(dirname "$0")/lib.sh"`,
+  `"$DIR/lib.sh"`) are followed by their literal end.
 - `fcg enrich` takes `--include-unresolved` (calls with no edge whose name the repository defines) and `--verify-resolved` (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (`--retry-misses` retries them).
 - `fcg_impact` takes `limit` (`fcg impact --limit N`): the most result lines to return (hits with `--json`). The footer counts what was left out.
 - Rust: calls into a library's own test-support modules (`src/test/`, `test_*.rs`) are linked, as are calls through a `mod name;` whose file is `name/mod.rs` or sits beside an `examples/`, `tests/`, `benches/` or `bin/` root.

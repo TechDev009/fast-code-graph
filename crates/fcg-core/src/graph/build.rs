@@ -17,8 +17,9 @@ use super::overlay::apply_overlay_edges;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, build_reexport_edges, calls_outside_repo,
     camel_to_snake, file_stem, is_package_specifier, langs_compatible_for_heuristic,
-    may_guess_member, names_one_thing, push_dispatch_edges, push_resolved_edges,
-    resolve_canonical_route_targets, resolve_exported_symbol, resolve_import_for_lang, CallerScope,
+    may_guess_member, names_one_shell_function, names_one_thing, push_dispatch_edges,
+    push_resolved_edges, resolve_canonical_route_targets, resolve_exported_symbol,
+    resolve_import_for_lang, CallerScope,
 };
 use super::trait_scope::TraitScope;
 use super::types::{
@@ -776,7 +777,15 @@ impl CodeGraph {
                                 {
                                     continue;
                                 }
-                            } else if !is_local_or_imported {
+                            } else if !is_local_or_imported
+                                && !(pf.lang == Lang::Bash
+                                    && names_one_shell_function(
+                                        &call.callee,
+                                        cands,
+                                        &symbols,
+                                        parsed_files,
+                                    ))
+                            {
                                 continue;
                             }
                             filtered.push((target_sym, CONF_HEURISTIC));

@@ -254,6 +254,31 @@ pub(crate) fn build_canonical_route_map(symbols: &[BuildSymbol]) -> HashMap<Stri
     map
 }
 
+/// Commands a script runs far more often than a function another folder happens to define.
+const SHELL_COMMANDS: &[&str] = &[
+    "awk", "cat", "cd", "chmod", "chown", "cp", "curl", "cut", "date", "echo", "env", "eval",
+    "exec", "exit", "export", "false", "find", "git", "grep", "head", "kill", "local", "log", "ls",
+    "make", "mkdir", "mv", "printf", "pwd", "read", "return", "rm", "sed", "set", "shift", "sleep",
+    "sort", "source", "sudo", "tail", "tar", "test", "touch", "tr", "trap", "true", "unset",
+    "wait", "wc", "wget", "xargs",
+];
+
+/// Shell scripts share one function namespace once sourced, often by a path built at run time, so
+/// a name that only one of the repository's scripts defines is enough to link a call.
+pub(crate) fn names_one_shell_function(
+    callee: &str,
+    cands: &[SymbolId],
+    symbols: &[BuildSymbol],
+    parsed_files: &[(String, ParsedFile)],
+) -> bool {
+    !SHELL_COMMANDS.contains(&callee)
+        && cands
+            .iter()
+            .filter(|id| parsed_files[symbols[id.index()].file_id.index()].1.lang == Lang::Bash)
+            .count()
+            == 1
+}
+
 /// Whether `name(..)` with no receiver can reach a method: not in these languages, which all
 /// need `this.`, `self.` or a qualifier. Java, C++, Ruby and others resolve it implicitly.
 pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {
