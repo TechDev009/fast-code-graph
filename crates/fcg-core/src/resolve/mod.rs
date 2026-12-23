@@ -1,6 +1,7 @@
 mod manifests;
 mod modules;
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -20,8 +21,8 @@ pub struct WorkspaceResolver {
     go_dirs: HashMap<String, Vec<FileId>>,
     /// Package name (e.g. `@nifrajs/core` or `@nifrajs/core/server`) -> repo-relative target path.
     ts_package_exports: HashMap<String, String>,
-    /// `tsconfig.json` path aliases: `(alias, target)`, each with at most one `*`.
-    ts_path_aliases: Vec<(String, String)>,
+    /// `tsconfig.json` path aliases: `(directory they hold in, alias, target)`.
+    ts_path_aliases: Vec<(String, String, String)>,
     /// Normalized Rust crate name (e.g. `nifra_http`) -> repo-relative root (`.../src/lib.rs`).
     rust_crate_roots: HashMap<String, String>,
     /// Repo-relative crate dir prefix -> crate root file path.
@@ -40,14 +41,12 @@ impl WorkspaceResolver {
 
         resolver.index_names();
         resolver.load_ts_packages(repo_root, files);
-        resolver.load_tsconfig_paths(repo_root);
+        resolver.load_tsconfig_paths(repo_root, files);
         // Most specific alias first, as TypeScript does.
-        resolver.ts_path_aliases.sort_by_key(|(alias, _)| {
+        resolver.ts_path_aliases.sort_by_key(|(scope, alias, _)| {
+            let exact = alias.trim_end_matches('*').len();
             let wildcard = alias.ends_with('*');
-            (
-                std::cmp::Reverse(alias.trim_end_matches('*').len()),
-                wildcard,
-            )
+            (Reverse(scope.len()), Reverse(exact), wildcard)
         });
         resolver.load_rust_crates(repo_root, files);
         resolver
@@ -105,7 +104,8 @@ impl WorkspaceResolver {
         }
 
         // tsconfig path aliases (e.g. `@/*` -> `src/*`).
-        for (alias, target) in &self.ts_path_aliases {
+        let holding = self.ts_path_aliases.iter();
+        for (_, alias, target) in holding.filter(|(scope, ..)| from_file.starts_with(scope)) {
             let matched = match alias.strip_suffix('*') {
                 Some(prefix) => specifier.strip_prefix(prefix),
                 None => (specifier == alias).then_some(""),

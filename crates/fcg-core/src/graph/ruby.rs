@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use super::inherit::Inheritance;
 use super::resolve::CallerScope;
 use super::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
+use crate::extract::polyglot::ruby::RSPEC_EXAMPLES;
 use crate::ids::SymbolId;
 use crate::ir::RawCall;
 
@@ -26,6 +27,10 @@ pub(super) fn declared_in<'s>(
         .filter(move |s| s.parent.as_deref() == Some(outer))
 }
 
+fn is_spec(path: &str) -> bool {
+    path.ends_with("_spec.rb") || path.starts_with("spec/") || path.contains("/spec/")
+}
+
 pub(super) fn targets(
     call: &RawCall,
     class: Option<&str>,
@@ -35,6 +40,8 @@ pub(super) fn targets(
     symbols: &[BuildSymbol],
 ) -> Vec<SymbolId> {
     let Some(receiver) = call.receiver.as_deref() else {
+        // An example block has no class of its own; what RSpec mixes in is in reach.
+        let class = class.or_else(|| is_spec(scope.rel_path).then_some(RSPEC_EXAMPLES));
         return inheritance.targets("self", &call.callee, class, scope, symbols);
     };
     let Some((outer, name)) = receiver.rsplit_once("::") else {

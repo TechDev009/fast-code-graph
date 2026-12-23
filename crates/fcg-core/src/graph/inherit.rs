@@ -266,42 +266,38 @@ pub(super) fn base_names(
     for (fidx, (_, pf)) in parsed_files.iter().enumerate() {
         let file_id = FileId::from_index(fidx);
         for tref in &pf.type_refs {
-            if let Some((impl_ty, trait_ty)) = tref.target_name.split_once("::") {
-                if !impl_ty.is_empty() && !trait_ty.is_empty() {
-                    implementors_by_base
-                        .entry(trait_ty.to_owned())
-                        .or_default()
-                        .push(impl_ty.to_owned());
-                    file_bases
-                        .entry((file_id, impl_ty.to_owned()))
-                        .or_default()
-                        .push(trait_ty.to_owned());
-                }
-            } else if let Some(src_idx) = tref.source_sym_idx {
-                if let Some(&global_id) = local_to_global[fidx].get(src_idx as usize) {
-                    let impl_name = symbols[global_id.index()].name.clone();
-                    let base = tref.target_name.rsplit('.').next().unwrap_or_default();
-                    // `< Gem::Base` is not whichever `Base` the repository happens to have.
-                    let elsewhere = tref.target_name.rsplit_once('.').is_some_and(|(outer, _)| {
-                        let outer = outer.rsplit('.').next().unwrap_or(outer);
-                        pf.lang == Lang::Ruby
-                            && declared_in(base, outer, named, symbols).next().is_none()
-                    });
-                    if elsewhere {
-                        continue;
-                    }
-                    implementors_by_base
-                        .entry(base.to_owned())
-                        .or_default()
-                        .push(impl_name.clone());
-                    if !base.is_empty() {
-                        file_bases
-                            .entry((file_id, impl_name))
-                            .or_default()
-                            .push(base.to_owned());
-                    }
-                }
-            }
+            // `< Gem::Base` is not whichever `Base` the repository happens to have.
+            let known = |written: &str| {
+                let Some((outer, base)) = written.rsplit_once('.') else {
+                    return Some(written.to_owned());
+                };
+                let outer = outer.rsplit('.').next().unwrap_or(outer);
+                let elsewhere = pf.lang == Lang::Ruby
+                    && declared_in(base, outer, named, symbols).next().is_none();
+                (!elsewhere).then(|| base.to_owned())
+            };
+            let (impl_ty, base) =
+                if let Some((impl_ty, written)) = tref.target_name.split_once("::") {
+                    (impl_ty.to_owned(), known(written))
+                } else if let Some(&global_id) = tref
+                    .source_sym_idx
+                    .and_then(|idx| local_to_global[fidx].get(idx as usize))
+                {
+                    (
+                        symbols[global_id.index()].name.clone(),
+                        known(&tref.target_name),
+                    )
+                } else {
+                    continue;
+                };
+            let Some(base) = base.filter(|base| !base.is_empty() && !impl_ty.is_empty()) else {
+                continue;
+            };
+            implementors_by_base
+                .entry(base.clone())
+                .or_default()
+                .push(impl_ty.clone());
+            file_bases.entry((file_id, impl_ty)).or_default().push(base);
         }
     }
 

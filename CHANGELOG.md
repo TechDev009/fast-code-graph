@@ -41,6 +41,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   class's method called bare and `A::B.method`, and `< Gem::Base` no longer matches an unrelated `Base`.
 - A `tsconfig.json` path alias may have its `*` anywhere in the target, and a `package.json` `exports` entry that
   points at unbuilt files no longer hides the package's `src/index.ts`.
+- A package's own `tsconfig.json` now names aliases for the files under it, and an unbuilt `./name` export resolves to
+  `src/name`. Ruby bare calls reach modules added with `include`, and specs reach `config.include` helpers.
 - Lua: `M.name = function` and `local name = function` are now symbols, and `obj:name()` calls are linked. A call on a
   value a module holds (`mod.thing.f()`) no longer guesses a function of the module, and a `local` function is not
   reached by a bare call from another file.

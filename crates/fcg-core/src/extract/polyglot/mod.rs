@@ -6,6 +6,7 @@ mod kotlin_fix;
 mod kotlin_lambdas;
 mod lua;
 mod routes;
+pub(crate) mod ruby;
 mod scripting;
 mod systems;
 mod web_shell;
