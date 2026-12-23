@@ -4,67 +4,105 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fcg - the local code graph your coding agent can ask</title>
-<meta name="description" content="fcg tells an AI coding agent where a symbol is, who calls it and what it looks like. One Rust binary, local only, MIT.">
+<meta name="description" content="fcg tells your AI agent and your editor who calls a symbol, what a change breaks and which tests to run. One Rust binary, local only, MIT. Powers IDE mode in Runrail.">
 <meta property="og:title" content="fcg - the local code graph your coding agent can ask">
 <meta property="og:description" content="Ask your code. Get lines, not files.">
 <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="assets/fcg-icon.svg">
 <style>
-/* Hallmark · macrostructure: Stat-Led · genre: modern-minimal · theme: custom (cobalt on cool paper) · anchor hue: 265
- * nav: N5 floating pill · footer: Ft5 statement · pre-emit critique: P5 H5 E4 S5 R4 V5 */
+/* Hallmark · macrostructure: Workbench · genre: modern-minimal · theme: custom (cobalt on cool paper) · anchor hue: 265
+ * nav: N9 edge-aligned · footer: Ft2 inline rule · pre-emit critique: P5 H4 E4 S5 R4 V5 */
 :root {
   --paper: oklch(99% 0.004 265); --paper-2: oklch(96.5% 0.008 265); --ink: oklch(19% 0.035 265); --ink-2: oklch(44% 0.035 265);
-  --rule: oklch(91% 0.01 265); --accent: oklch(50% 0.22 265); --accent-ink: oklch(99% 0.004 265); --accent-soft: oklch(95% 0.03 265);
-  --muted: oklch(78% 0.022 265); --focus: oklch(60% 0.22 265); --night: oklch(19% 0.035 265); --night-ink: oklch(93% 0.012 265);
-  --night-ink-2: oklch(72% 0.03 265); --night-accent: oklch(76% 0.13 265);
+  --rule: oklch(90% 0.012 265); --accent: oklch(50% 0.22 265); --accent-ink: oklch(99% 0.004 265); --accent-soft: oklch(95% 0.03 265);
+  --muted: oklch(79% 0.022 265); --focus: oklch(60% 0.22 265); --night: oklch(17% 0.03 265); --night-2: oklch(23% 0.035 265);
+  --night-rule: oklch(34% 0.035 265); --night-ink: oklch(94% 0.012 265); --night-ink-2: oklch(74% 0.03 265); --night-accent: oklch(78% 0.13 265);
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 80px; --s9: 128px;
-  --radius: 12px; --pill: 999px; --ease-out: cubic-bezier(.2,.7,.2,1);
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 80px; --s9: 112px;
+  --radius: 14px; --pill: 999px; --ease-out: cubic-bezier(.2,.7,.2,1);
+  --lift: 0 32px 64px -40px oklch(19% 0.035 265 / .55);
 }
 * { box-sizing: border-box; }
 html, body { overflow-x: clip; }
-html { background: var(--paper); color-scheme: light; scroll-behavior: smooth; scroll-padding-top: var(--s8); }
+html { background: var(--paper); color-scheme: light; scroll-behavior: smooth; scroll-padding-top: var(--s6); }
 body { margin: 0; font: 16px/1.6 var(--sans); color: var(--ink); -webkit-font-smoothing: antialiased; }
 a { color: inherit; text-underline-offset: 3px; }
 a:hover { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.wrap { max-width: 1120px; margin: 0 auto; padding: 0 var(--s5); }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { max-width: 1160px; margin: 0 auto; padding: 0 var(--s5); }
 h1, h2, h3 { margin: 0; line-height: 1.08; font-weight: 700; letter-spacing: -0.03em; overflow-wrap: anywhere; min-width: 0; }
-h1 { font-size: clamp(2.1rem, 3.4vw + 1rem, 3.6rem); }
-h2 { font-size: clamp(1.7rem, 2.2vw + 1rem, 2.6rem); }
+h1 { font-size: clamp(2.4rem, 4.6vw + 1rem, 4.6rem); letter-spacing: -0.045em; }
+h2 { font-size: clamp(1.8rem, 2.4vw + 1rem, 2.8rem); }
 h3 { font-size: 1.1rem; letter-spacing: -0.015em; }
 p, figure, figcaption { margin: 0; }
 code, pre { font-family: var(--mono); font-size: .875em; }
-nav { position: sticky; top: var(--s3); z-index: 5; display: flex; justify-content: center; padding: 0 var(--s3); }
-nav ul { display: flex; align-items: center; gap: var(--s5); margin: 0; padding: var(--s2) var(--s2) var(--s2) var(--s4); list-style: none;
-  background: var(--paper); border: 1px solid var(--rule); border-radius: var(--pill); box-shadow: 0 8px 24px -16px var(--ink); white-space: nowrap; }
-nav a { text-decoration: none; font-size: .9rem; color: var(--ink-2); }
-nav .brand { display: flex; align-items: center; gap: var(--s2); color: var(--ink); font-weight: 700; }
-nav .cta { background: var(--ink); color: var(--paper); border-radius: var(--pill); padding: var(--s2) var(--s4); font-weight: 600; }
-nav .cta:hover { background: var(--accent); color: var(--accent-ink); }
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s7); align-items: end; padding-top: var(--s9); padding-bottom: var(--s8); }
-.figure { font-size: clamp(5rem, 13vw, 11rem); line-height: .9; letter-spacing: -0.06em; font-weight: 750; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.hero h1 { margin-top: var(--s5); }
-.hero p { color: var(--ink-2); font-size: 1.1rem; }
-.install { display: flex; margin-top: var(--s5); border: 1px solid var(--rule); border-radius: var(--pill); background: var(--paper-2); padding: var(--s1); }
+
+nav .wrap { display: flex; justify-content: space-between; align-items: center; gap: var(--s4); padding-top: var(--s4); padding-bottom: var(--s4); }
+nav a { text-decoration: none; font-size: .92rem; color: var(--ink-2); white-space: nowrap; }
+nav .brand { display: flex; align-items: center; gap: var(--s2); color: var(--ink); font-weight: 700; font-size: 1.05rem; }
+nav ul { display: flex; align-items: center; gap: var(--s5); margin: 0; padding: 0; list-style: none; }
+.button { display: inline-block; background: var(--ink); color: var(--paper); border-radius: var(--pill); padding: var(--s2) var(--s4); font-weight: 600; text-decoration: none; white-space: nowrap; transition: transform .12s var(--ease-out); }
+.button:hover { background: var(--accent); color: var(--accent-ink); }
+.button:active { transform: translateY(1px); }
+
+.hero { text-align: center; padding-top: var(--s8); }
+.hero h1 span { color: var(--accent); }
+.sub { max-width: 60ch; margin: var(--s5) auto 0; font-size: 1.15rem; color: var(--ink-2); }
+.install { display: flex; max-width: 34rem; margin: var(--s6) auto 0; border: 1px solid var(--rule); border-radius: var(--pill); background: var(--paper-2); padding: var(--s1); text-align: left; }
 .install code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: var(--s3) var(--s4); }
 .install button { font: 600 .9rem var(--sans); border: 0; background: var(--accent); color: var(--accent-ink); padding: 0 var(--s5); border-radius: var(--pill); cursor: pointer; white-space: nowrap; transition: transform .12s var(--ease-out); }
 .install button:hover { background: var(--ink); }
 .install button:active { transform: translateY(1px); }
-.hero .fine, .fine { margin-top: var(--s3); font-size: .85rem; color: var(--ink-2); }
-section { padding: var(--s8) 0; border-top: 1px solid var(--rule); }
+.fine { margin-top: var(--s3); font-size: .85rem; color: var(--ink-2); }
+.shot img { width: 100%; border: 1px solid var(--rule); border-radius: var(--radius); box-shadow: var(--lift); }
+.shot figcaption { margin-top: var(--s3); font-size: .85rem; color: var(--ink-2); }
+.hero .shot { margin-top: var(--s7); }
+
+.proof { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s4); margin: var(--s8) 0 0; padding: var(--s6) 0; border-block: 1px solid var(--rule); list-style: none; }
+.proof b { display: block; font-size: clamp(1.7rem, 2.4vw + .6rem, 2.6rem); line-height: 1; letter-spacing: -0.04em; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proof span { display: block; margin-top: var(--s2); font-weight: 600; font-size: .9rem; }
+.proof small { display: block; color: var(--ink-2); font-size: .8rem; }
+
+section { padding: var(--s9) 0 0; }
 .lede { color: var(--ink-2); max-width: 62ch; margin-top: var(--s4); }
-.repos { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s3); margin: var(--s6) 0 0; padding: 0; list-style: none; }
-.repos li { border: 1px solid var(--rule); border-radius: var(--radius); padding: var(--s3) var(--s4); }
-.repos a { display: block; font-weight: 700; text-decoration: none; }
-.repos span { font-size: .8rem; color: var(--ink-2); }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: var(--s7); align-items: start; margin-top: var(--s7); }
+.tools { margin: 0; }
+.tools dt { font-weight: 700; margin-top: var(--s5); }
+.tools dt:first-child { margin-top: 0; }
+dd { margin: 0; color: var(--ink-2); }
+.session { background: var(--night); color: var(--night-ink); border-radius: var(--radius); padding: var(--s6); margin: 0; line-height: 1.75; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.session b { color: var(--night-accent); font-weight: 600; }
+
+.groups { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s4); margin-top: var(--s7); }
+.group { grid-column: span 2; border: 1px solid var(--rule); border-radius: var(--radius); padding: var(--s5); background: var(--paper); }
+.group.wide { grid-column: span 3; background: var(--paper-2); }
+.group p { color: var(--ink-2); margin-top: var(--s2); font-size: .95rem; }
+.group ul { list-style: none; margin: var(--s4) 0 0; padding: 0; font-size: .9rem; color: var(--ink-2); }
+.group li { padding: var(--s2) 0; border-top: 1px solid var(--rule); }
+.group li code { color: var(--ink); font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s4) 0 0; padding: 0; list-style: none; }
+.chips li { border: 1px solid var(--rule); border-radius: var(--pill); padding: var(--s1) var(--s3); font-size: .8rem; white-space: nowrap; background: var(--paper); }
+
+.night { background: var(--night); color: var(--night-ink); margin-top: var(--s9); padding: var(--s9) 0; }
+.night .lede, .night .shot figcaption, .night dd { color: var(--night-ink-2); }
+.night a:hover { color: var(--night-accent); }
+.night .shot img { border-color: var(--night-rule); }
+.night .shot { margin-top: var(--s7); }
+.uses { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s5); margin: var(--s7) 0 0; }
+.uses div { border-top: 2px solid var(--night-accent); padding-top: var(--s3); }
+.uses dt { font-weight: 700; }
+.uses dd { font-size: .9rem; margin-top: var(--s2); }
+.night .button { background: var(--night-accent); color: var(--night); margin-top: var(--s6); }
+.night .button:hover { background: var(--night-ink); color: var(--night); }
+
 .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s7); margin-top: var(--s7); }
 .chart { border-top: 2px solid var(--ink); padding-top: var(--s4); }
-figcaption p { font-size: .85rem; color: var(--ink-2); margin: var(--s1) 0 var(--s4); }
+.chart figcaption p { font-size: .85rem; color: var(--ink-2); margin: var(--s1) 0 var(--s4); }
 .bars { list-style: none; margin: 0; padding: 0; }
-.bar { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 5rem; gap: var(--s3); align-items: center; min-height: 36px; font-size: .9rem; color: var(--ink-2); border-radius: var(--s2); }
+.bar { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) 5rem; gap: var(--s3); align-items: center; min-height: 34px; font-size: .9rem; color: var(--ink-2); border-radius: var(--s2); }
 .bar:hover { background: var(--paper-2); }
 .who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .track { height: 12px; }
@@ -77,137 +115,236 @@ details { margin-top: var(--s6); border-top: 1px solid var(--rule); padding-top:
 summary { cursor: pointer; font-weight: 600; }
 .detail { margin-top: var(--s6); }
 .table { overflow-x: auto; margin-top: var(--s4); border: 1px solid var(--rule); border-radius: var(--radius); }
-table { border-collapse: collapse; width: 100%; font-size: .875rem; font-variant-numeric: tabular-nums; }
-th, td { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--rule); white-space: nowrap; text-align: right; }
-th:first-child, td:first-child { text-align: left; }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; font-variant-numeric: tabular-nums; }
+th, td { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--rule); white-space: nowrap; text-align: right; }
+th:first-child { text-align: left; }
+tbody th { font-weight: 600; }
 tr:last-child td, tr:last-child th { border-bottom: 0; }
-thead th { font-size: .78rem; font-weight: 600; color: var(--ink-2); background: var(--paper-2); }
-tr.us { background: var(--accent-soft); }
-.list { margin: var(--s4) 0 0; padding-left: 1.1rem; color: var(--ink-2); max-width: 80ch; }
+thead th { font-size: .76rem; font-weight: 600; color: var(--ink-2); background: var(--paper-2); }
+.list { margin: var(--s4) 0 0; padding-left: 1.1rem; color: var(--ink-2); max-width: 88ch; }
 .list li + li { margin-top: var(--s2); }
-.session { background: var(--night); color: var(--night-ink); border-radius: var(--radius); padding: var(--s6); margin: var(--s6) 0 0; overflow-x: auto; line-height: 1.75; }
-.session b { color: var(--night-accent); font-weight: 600; }
-.session i { color: var(--night-ink-2); font-style: normal; }
-dl { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: var(--s4) var(--s6); margin: var(--s6) 0 0; }
-dt { font-weight: 700; }
-dd { margin: 0; color: var(--ink-2); }
-footer { background: var(--night); color: var(--night-ink); padding: var(--s9) 0 var(--s6); }
-footer h2 { font-size: clamp(2rem, 5vw, 4rem); max-width: 18ch; }
-footer a:hover { color: var(--night-accent); }
-footer .cta { display: inline-block; margin-top: var(--s6); background: var(--night-accent); color: var(--night); border-radius: var(--pill); padding: var(--s3) var(--s5); font-weight: 700; text-decoration: none; white-space: nowrap; }
-footer .cta:hover { background: var(--night-ink); color: var(--night); }
-footer .links { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s5); margin-top: var(--s8); font-size: .85rem; color: var(--night-ink-2); }
-footer .links a { white-space: nowrap; }
-@media (max-width: 860px) {
-  .hero { grid-template-columns: minmax(0, 1fr); padding-top: var(--s7); gap: var(--s6); }
-  .charts, dl { grid-template-columns: minmax(0, 1fr); }
-  .repos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  dd { margin-bottom: var(--s3); }
+.repos { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s2); margin: var(--s5) 0 0; padding: 0; list-style: none; }
+.repos li { border: 1px solid var(--rule); border-radius: var(--radius); padding: var(--s2) var(--s3); min-width: 0; }
+.repos a { display: block; font-weight: 700; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repos span { font-size: .75rem; color: var(--ink-2); }
+
+.pairs { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: var(--s4) var(--s6); margin: var(--s6) 0 0; }
+.pairs dt { font-weight: 700; }
+.pairs code { overflow-wrap: anywhere; }
+footer { margin-top: var(--s9); border-top: 1px solid var(--rule); padding: var(--s5) 0 var(--s6); font-size: .9rem; color: var(--ink-2); }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s3) var(--s5); }
+footer a { white-space: nowrap; margin-left: var(--s5); }
+footer a:first-child { margin-left: 0; }
+
+@media (max-width: 960px) {
+  .split, .charts { grid-template-columns: minmax(0, 1fr); }
+  .group, .group.wide { grid-column: span 3; }
+  .uses { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .proof { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .repos { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .wrap { padding-inline: var(--s4); }
   nav .hide { display: none; }
   nav ul { gap: var(--s4); }
-  .wrap { padding-inline: var(--s4); }
+  section, .night { padding-top: var(--s8); }
+  .night { margin-top: var(--s8); padding-bottom: var(--s8); }
+  .group, .group.wide { grid-column: span 6; }
+  .proof, .uses, .repos { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pairs { grid-template-columns: minmax(0, 1fr); }
+  .pairs dd { margin-bottom: var(--s3); }
   .bar { grid-template-columns: minmax(0, 8.75rem) minmax(0, 1fr) 4rem; gap: var(--s2); font-size: .76rem; }
   .install code { font-size: .72rem; padding-inline: var(--s3); }
   .install button { padding-inline: var(--s4); }
+  .session { padding: var(--s4); font-size: .72rem; }
+  footer a { margin-left: 0; margin-right: var(--s4); }
+}
+@media (max-width: 360px) {
+  .wrap { padding-inline: var(--s3); }
+  nav ul { gap: var(--s3); }
+  nav a { font-size: .84rem; }
+  nav .button { padding-inline: var(--s3); }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
 </style>
 </head>
 <body>
 <nav aria-label="Primary">
-  <ul>
-    <li><a class="brand" href="#top"><img src="assets/fcg-icon.svg" alt="" width="26" height="26">fcg</a></li>
-    <li><a href="#benchmarks">Benchmarks</a></li>
-    <li class="hide"><a href="#capabilities">Capabilities</a></li>
-    <li class="hide"><a href="https://github.com/TechDev009/fast-code-graph">GitHub</a></li>
-    <li><a class="cta" href="#install">Install</a></li>
-  </ul>
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/fcg-icon.svg" alt="" width="28" height="28">fcg</a>
+    <ul>
+      <li class="hide"><a href="#features">Features</a></li>
+      <li><a href="#runrail">IDE mode</a></li>
+      <li><a href="#benchmarks">Benchmarks</a></li>
+      <li class="hide"><a href="https://github.com/TechDev009/fast-code-graph">GitHub</a></li>
+      <li><a class="button" href="#install">Install</a></li>
+    </ul>
+  </div>
 </nav>
 
 <main id="top">
-<div class="wrap hero">
-  <div>
-    <div class="figure">1.7 s</div>
-    <h1>to index five repositories. Then your agent just asks.</h1>
+<header class="wrap hero">
+  <h1>Ask your code.<br>Get <span>lines</span>, not files.</h1>
+  <p class="sub">fcg is a local code graph in one Rust binary. Your agent, your terminal and your editor ask it who calls a symbol, what a change breaks and which tests to run.</p>
+  <div class="install">
+    <code id="cmd">brew install TechDev009/tap/fcg</code>
+    <button type="button" id="copy">Copy</button>
   </div>
-  <div>
-    <p>fcg is a local code graph for AI coding agents. It says where a symbol is, who calls it and what its body is, so the agent stops reading whole files to find out. On those five it returned 92.3% of caller files, and 98.5% of what it returned was right. Narsil was faster, at 1.6 s.</p>
-    <div class="install">
-      <code id="cmd">brew install TechDev009/tap/fcg</code>
-      <button type="button" id="copy">Copy</button>
+  <p class="fine">Local only: no account, no model. MIT licensed. Works with 14 coding agents.</p>
+  <figure class="shot">
+    <img src="assets/graph-explorer.webp" width="1920" height="1140" alt="The fcg graph explorer: the function build_with_overlays with its callers and callees drawn around it">
+    <figcaption><code>fcg ui --target build_with_overlays</code> on fcg's own source, exported as one HTML file.</figcaption>
+  </figure>
+</header>
+
+<div class="wrap">
+  <ul class="proof">
+    <li><b>97.0%</b><span>of named callers are real</span><small>CodeGraph 96.3%</small></li>
+    <li><b>79.1%</b><span>of caller files found</span><small>CodeGraph 79.3%</small></li>
+    <li><b>0.78 s</b><span>to index a repository</span><small>CodeGraph 5.78 s</small></li>
+    <li><b>107 MB</b><span>peak memory</span><small>CodeGraph 725 MB</small></li>
+    <li><b>57</b><span>tokens per caller answer</span><small>CodeGraph 58</small></li>
+  </ul>
+  <p class="fine">Averages over 20 repositories in 15 languages, drawn at random. <code>fcg impact</code> against CodeGraph <code>callers</code>. <a href="#benchmarks">All tools and every repository</a></p>
+</div>
+
+<section id="ask">
+  <div class="wrap">
+    <h2>Four tools. About a thousand tokens of schema.</h2>
+    <p class="lede">An MCP server's tool list is sent with every request, so the default is small and read-only. Editing and analysis are opt-in.</p>
+    <div class="split">
+      <dl class="tools">
+        <dt><code>fcg_find</code></dt><dd>Where is this symbol, string or config key?</dd>
+        <dt><code>fcg_impact</code></dt><dd>What calls this, what does it call, and what breaks if it changes?</dd>
+        <dt><code>fcg_slice</code></dt><dd>Show exactly this function or these lines.</dd>
+        <dt><code>fcg_explore</code></dt><dd>Entry points, code and callers for a task, in one call.</dd>
+      </dl>
+      <pre class="session"><b>$ fcg impact base_names --hops 1</b>
+crates/fcg-core/src/graph/build.rs: imports, build_with_overlays:55
+
+<b>$ fcg affected crates/fcg-core/src/graph/inherit.rs</b>
+# fcg_affected changed=1 affected=32 (direct=2, transitive=30, max_hops=12)
+
+<b>$ fcg hotspots</b>
+  188.9 | churn=24 | callers=116 | crates/fcg-core/src/lib.rs
+  96.8 | churn=27 | callers=5 | crates/fcg-cli/src/main.rs
+  90.4 | churn=13 | callers=61 | crates/fcg-core/src/graph/mod.rs</pre>
     </div>
-    <p class="fine">One Rust binary. No network, no account, no model. MIT.</p>
+    <p class="fine">Real output on fcg's own source, trimmed to the lines shown.</p>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Far more than a symbol search.</h2>
+    <div class="groups">
+      <div class="group wide">
+        <h3>Follows calls across languages</h3>
+        <p>Text search stops where one language calls another. fcg links the two ends, in one repository or across several with <code>fcg workspace</code>.</p>
+        <ul class="chips"><li>Tauri invoke</li><li>Express</li><li>Axum</li><li>FastAPI</li><li>Django</li><li>Rails</li><li>Next.js</li><li>Go routes</li><li>Laravel</li><li>Spring</li><li>NestJS</li><li>gRPC</li><li>GraphQL</li><li>tRPC</li><li>Events</li><li>Front-end navigation</li></ul>
+      </div>
+      <div class="group wide">
+        <h3>Reads the whole repository</h3>
+        <p>Syntax trees for TypeScript, JavaScript, Rust, Python, Go, Java, C, C++, C#, Ruby, PHP, Kotlin, Swift, Scala and more, plus the files around the code.</p>
+        <ul class="chips"><li>Svelte</li><li>Vue</li><li>Astro</li><li>Notebooks</li><li>SQL</li><li>Prisma</li><li>Protobuf</li><li>GraphQL</li><li>Terraform</li><li>Config files</li></ul>
+      </div>
+      <div class="group">
+        <h3>Understand</h3>
+        <ul>
+          <li><code>explore</code> entry points, code and callers in one call</li>
+          <li><code>find</code> <code>refs</code> symbols, text, every field read and write</li>
+          <li><code>outline</code> <code>slice</code> signatures, or exact lines</li>
+          <li><code>impact</code> <code>trace</code> blast radius, shortest path</li>
+          <li><code>ui</code> interactive graph or Mermaid diagram</li>
+        </ul>
+      </div>
+      <div class="group">
+        <h3>Change safely</h3>
+        <ul>
+          <li><code>affected</code> only the tests a change reaches</li>
+          <li><code>review</code> a risk briefing for a diff</li>
+          <li><code>api-diff</code> public signatures that changed</li>
+          <li><code>edit</code> <code>verify-edit</code> edit by symbol, previewed and checked first</li>
+          <li><code>overlap</code> collisions between worktrees</li>
+        </ul>
+      </div>
+      <div class="group">
+        <h3>Keep it healthy</h3>
+        <ul>
+          <li><code>audit</code> taint, empty catch, lock hazards</li>
+          <li><code>clones</code> copies, even with renamed variables</li>
+          <li><code>dead</code> <code>cycles</code> unused code, circular imports</li>
+          <li><code>boundaries</code> layer rules, checkable in CI</li>
+          <li><code>query</code> structural search and codemods</li>
+        </ul>
+      </div>
+      <div class="group wide">
+        <h3>Fits where you work</h3>
+        <p><code>fcg install</code> configures Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, Codex CLI, VS Code, OpenCode, Zed, Cline, Roo Code, Continue, Kiro and Amp. There is also a VS Code extension and a GitHub Action that checks pull requests.</p>
+      </div>
+      <div class="group wide">
+        <h3>Stays fast, gets exact when asked</h3>
+        <p>A file watcher keeps the index fresh and git worktrees share one cache. <code>fcg enrich</code> confirms uncertain links with a language server; <code>fcg index --scip</code> imports compiler indexes. The bridge covers 36 languages.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="night" id="runrail">
+  <div class="wrap">
+    <h2>Powers IDE mode in Runrail.</h2>
+    <p class="lede">Runrail Desktop runs Claude Code, Codex, GitHub Copilot and other agents beside a full editor. Its IDE mode gets its code intelligence from fcg, installed separately.</p>
+    <figure class="shot">
+      <img src="assets/runrail-ide.webp" width="1920" height="1200" loading="lazy" alt="Runrail Desktop IDE mode with file tree, editor, terminal, agent thread and the FCG Graph status in the bottom bar">
+      <figcaption>Runrail Desktop's IDE mode, shown with its sample project.</figcaption>
+    </figure>
+    <dl class="uses">
+      <div><dt>As you type</dt><dd>Diagnostics, completion, hover, signature help and formatting, bridged to your language servers.</dd></div>
+      <div><dt>Moving around</dt><dd>Go to definition and references, with callers and file outline in the bottom panel.</dd></div>
+      <div><dt>Changing names</dt><dd>Code actions and a rename you preview before anything is written.</dd></div>
+      <div><dt>Reviewing the agent</dt><dd>Impact badges on the diff show who calls what it just changed.</dd></div>
+    </dl>
+    <a class="button" href="https://github.com/TechDev009/runrail-desktop">See Runrail Desktop</a>
   </div>
 </div>
 
 <section id="benchmarks">
   <div class="wrap">
-    <h2>Six tools, five repositories nobody picked by hand.</h2>
-    <p class="lede">The repositories were drawn at random from a list of 30; one, actix-web, was swapped for a new draw after its result exposed two bugs. Every tool got the same questions with the network removed. Averages over the five; indexing time is the total.</p>
-    <ul class="repos"><li><a href="https://crates.io/crates/hyper">hyper</a><span>Rust, 64 files</span></li><li><a href="https://crates.io/crates/syn">syn</a><span>Rust, 96 files</span></li><li><a href="https://pypi.org/project/marshmallow/">marshmallow</a><span>Python, 14 files</span></li><li><a href="https://pypi.org/project/httpx/">httpx</a><span>Python, 23 files</span></li><li><a href="https://github.com/colinhacks/zod">zod</a><span>TypeScript, 511 files</span></li></ul>
-    <div class="charts"><figure class="chart"><figcaption><h3>Callers found</h3><p>Share of the files that call a function that were returned; higher is better.</p></figcaption><ol class="bars"><li class="bar" title="hyper 82.5%, syn 97.7%, marshmallow 100%, httpx 100%, zod 93.2%"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:94.7%"></span></span><span class="val">94.7%</span></li><li class="bar us" title="hyper 91.2%, syn 92.0%, marshmallow 100%, httpx 100%, zod 78.3%"><span class="who">fcg</span><span class="track"><span class="fill" style="width:92.3%"></span></span><span class="val">92.3%</span></li><li class="bar" title="hyper 80.0%, syn 78.8%, marshmallow 40.9%, httpx 97.2%, zod 89.2%"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:77.2%"></span></span><span class="val">77.2%</span></li><li class="bar" title="hyper 80.0%, syn 95.8%, marshmallow 18.2%, httpx 100%, zod 42.5%"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:67.3%"></span></span><span class="val">67.3%</span></li><li class="bar" title="hyper 92.5%, syn 99.0%, marshmallow 18.2%, httpx 61.1%, zod 23.1%"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:58.8%"></span></span><span class="val">58.8%</span></li><li class="bar" title="hyper n/a, syn 54.0%, marshmallow n/a, httpx 100%, zod 91.0%"><span class="who">Serena</span><span class="track"><span class="fill" style="width:81.7%"></span></span><span class="val">81.7% <small>3 of 5</small></span></li></ol></figure><figure class="chart"><figcaption><h3>Callers that are real</h3><p>Share of the returned files that do call it; higher is better.</p></figcaption><ol class="bars"><li class="bar us" title="hyper 100%, syn 100%, marshmallow 100%, httpx 100%, zod 92.7%"><span class="who">fcg</span><span class="track"><span class="fill" style="width:98.5%"></span></span><span class="val">98.5%</span></li><li class="bar" title="hyper 100%, syn 100%, marshmallow 100%, httpx 100%, zod 87.4%"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:97.5%"></span></span><span class="val">97.5%</span></li><li class="bar" title="hyper 100%, syn 98.8%, marshmallow 100%, httpx 100%, zod 85.3%"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:96.8%"></span></span><span class="val">96.8%</span></li><li class="bar" title="hyper 100%, syn 100%, marshmallow 100%, httpx 100%, zod 74.8%"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:95.0%"></span></span><span class="val">95.0%</span></li><li class="bar" title="hyper 80.9%, syn 77.2%, marshmallow 100%, httpx 89.8%, zod 61.2%"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:81.8%"></span></span><span class="val">81.8%</span></li><li class="bar" title="hyper n/a, syn 98.9%, marshmallow n/a, httpx 97.2%, zod 93.4%"><span class="who">Serena</span><span class="track"><span class="fill" style="width:96.5%"></span></span><span class="val">96.5% <small>3 of 5</small></span></li></ol></figure><figure class="chart"><figcaption><h3>Right source returned</h3><p>Asked for a function, the answer holds its body; higher is better.</p></figcaption><ol class="bars"><li class="bar" title="hyper 97.5%, syn 100%, marshmallow 100%, httpx 100%, zod 97.5%"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:99.0%"></span></span><span class="val">99.0%</span></li><li class="bar" title="hyper 95.0%, syn 97.5%, marshmallow 100%, httpx 100%, zod 97.5%"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:98.0%"></span></span><span class="val">98.0%</span></li><li class="bar" title="hyper 95.0%, syn 100%, marshmallow 100%, httpx 100%, zod 92.5%"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:97.5%"></span></span><span class="val">97.5%</span></li><li class="bar us" title="hyper 95.0%, syn 97.5%, marshmallow 100%, httpx 100%, zod 85.0%"><span class="who">fcg</span><span class="track"><span class="fill" style="width:95.5%"></span></span><span class="val">95.5%</span></li><li class="bar" title="hyper 95.0%, syn 97.5%, marshmallow 45.5%, httpx 83.3%, zod 77.5%"><span class="who">Serena</span><span class="track"><span class="fill" style="width:79.8%"></span></span><span class="val">79.8%</span></li><li class="bar" title="hyper 95.0%, syn 95.0%, marshmallow 45.5%, httpx 83.3%, zod 70.0%"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:77.8%"></span></span><span class="val">77.8%</span></li></ol></figure><figure class="chart"><figcaption><h3>Time to index all five</h3><p>From nothing to ready; lower is better.</p></figcaption><ol class="bars"><li class="bar" title="hyper 228 ms, syn 436 ms, marshmallow 129 ms, httpx 145 ms, zod 639 ms"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:4.0%"></span></span><span class="val">1.6 s</span></li><li class="bar us" title="hyper 190 ms, syn 562 ms, marshmallow 33 ms, httpx 43 ms, zod 877 ms"><span class="who">fcg</span><span class="track"><span class="fill" style="width:4.3%"></span></span><span class="val">1.7 s</span></li><li class="bar" title="hyper 2.0 s, syn 3.1 s, marshmallow 2.0 s, httpx 1.8 s, zod 4.0 s"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:32.7%"></span></span><span class="val">13.0 s</span></li><li class="bar" title="hyper 1.6 s, syn 3.8 s, marshmallow 779 ms, httpx 1.1 s, zod 7.1 s"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:36.4%"></span></span><span class="val">14.4 s</span></li><li class="bar" title="hyper 1.7 s, syn 4.1 s, marshmallow 551 ms, httpx 1.5 s, zod 12.5 s"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:51.1%"></span></span><span class="val">20.2 s</span></li><li class="bar" title="hyper 6.8 s, syn 18.6 s, marshmallow 1.7 s, httpx 2.0 s, zod 10.6 s"><span class="who">Serena</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">39.6 s</span></li></ol></figure><figure class="chart"><figcaption><h3>Tokens per caller answer</h3><p>What the agent has to read; lower is better.</p></figcaption><ol class="bars"><li class="bar us" title="hyper 33, syn 36, marshmallow 37, httpx 28, zod 40"><span class="who">fcg</span><span class="track"><span class="fill" style="width:5.9%"></span></span><span class="val">35</span></li><li class="bar" title="hyper 54, syn 63, marshmallow 20, httpx 29, zod 19"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:6.3%"></span></span><span class="val">37</span></li><li class="bar" title="hyper 104, syn 119, marshmallow 48, httpx 101, zod 103"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:16.1%"></span></span><span class="val">95</span></li><li class="bar" title="hyper 262, syn 308, marshmallow 302, httpx 386, zod 452"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:57.8%"></span></span><span class="val">342</span></li><li class="bar" title="hyper 616, syn 622, marshmallow 392, httpx 488, zod 841"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">592</span></li><li class="bar" title="hyper n/a, syn 89, marshmallow n/a, httpx 147, zod 246"><span class="who">Serena</span><span class="track"><span class="fill" style="width:27.1%"></span></span><span class="val">161 <small>3 of 5</small></span></li></ol></figure><figure class="chart"><figcaption><h3>Peak memory</h3><p>Highest resident size while running; lower is better.</p></figcaption><ol class="bars"><li class="bar us" title="hyper 20 MB, syn 39 MB, marshmallow 14 MB, httpx 13 MB, zod 163 MB"><span class="who">fcg</span><span class="track"><span class="fill" style="width:5.4%"></span></span><span class="val">50 MB</span></li><li class="bar" title="hyper 80 MB, syn 115 MB, marshmallow 67 MB, httpx 69 MB, zod 129 MB"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:10.0%"></span></span><span class="val">92 MB</span></li><li class="bar" title="hyper 143 MB, syn 184 MB, marshmallow 104 MB, httpx 124 MB, zod 199 MB"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:16.3%"></span></span><span class="val">151 MB</span></li><li class="bar" title="hyper 170 MB, syn 225 MB, marshmallow 163 MB, httpx 170 MB, zod 278 MB"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:21.8%"></span></span><span class="val">201 MB</span></li><li class="bar" title="hyper 427 MB, syn 521 MB, marshmallow 305 MB, httpx 307 MB, zod 779 MB"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:50.6%"></span></span><span class="val">468 MB</span></li><li class="bar" title="hyper 1.1 GB, syn 1.0 GB, marshmallow 110 MB, httpx 114 MB, zod 2.3 GB"><span class="who">Serena</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">924 MB</span></li></ol></figure></div>
-    <details>
-      <summary>Numbers per repository</summary>
-      <h3 class="detail">Caller recall / precision</h3><div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">hyper (Rust)</th><th scope="col">syn (Rust)</th><th scope="col">marshmallow (Python)</th><th scope="col">httpx (Python)</th><th scope="col">zod (TypeScript)</th></tr></thead><tbody><tr class=us><th scope="row">fcg</th><td>91.2% / 100%</td><td>92.0% / 100%</td><td>100% / 100%</td><td>100% / 100%</td><td>78.3% / 92.7%</td></tr><tr><th scope="row">CodeGraph</th><td>82.5% / 80.9%</td><td>97.7% / 77.2%</td><td>100% / 100%</td><td>100% / 89.8%</td><td>93.2% / 61.2%</td></tr><tr><th scope="row">codebase-memory-mcp</th><td>80.0% / 100%</td><td>95.8% / 100%</td><td>18.2% / 100%</td><td>100% / 100%</td><td>42.5% / 74.8%</td></tr><tr><th scope="row">Narsil</th><td>92.5% / 100%</td><td>99.0% / 98.8%</td><td>18.2% / 100%</td><td>61.1% / 100%</td><td>23.1% / 85.3%</td></tr><tr><th scope="row">Serena</th><td>n/a / n/a</td><td>54.0% / 98.9%</td><td>n/a / n/a</td><td>100% / 97.2%</td><td>91.0% / 93.4%</td></tr><tr><th scope="row">code-review-graph</th><td>80.0% / 100%</td><td>78.8% / 100%</td><td>40.9% / 100%</td><td>97.2% / 100%</td><td>89.2% / 87.4%</td></tr></tbody></table></div><h3 class="detail">Symbol found / right source</h3><div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">hyper (Rust)</th><th scope="col">syn (Rust)</th><th scope="col">marshmallow (Python)</th><th scope="col">httpx (Python)</th><th scope="col">zod (TypeScript)</th></tr></thead><tbody><tr class=us><th scope="row">fcg</th><td>100% / 95.0%</td><td>100% / 97.5%</td><td>100% / 100%</td><td>100% / 100%</td><td>100% / 85.0%</td></tr><tr><th scope="row">CodeGraph</th><td>97.5% / 95.0%</td><td>100% / 97.5%</td><td>100% / 100%</td><td>100% / 100%</td><td>100% / 97.5%</td></tr><tr><th scope="row">codebase-memory-mcp</th><td>97.5% / 95.0%</td><td>100% / 100%</td><td>100% / 100%</td><td>100% / 100%</td><td>97.5% / 92.5%</td></tr><tr><th scope="row">Narsil</th><td>97.5% / 97.5%</td><td>100% / 100%</td><td>100% / 100%</td><td>100% / 100%</td><td>100% / 97.5%</td></tr><tr><th scope="row">Serena</th><td>97.5% / 95.0%</td><td>100% / 97.5%</td><td>100% / 45.5%</td><td>100% / 83.3%</td><td>100% / 77.5%</td></tr><tr><th scope="row">code-review-graph</th><td>97.5% / 95.0%</td><td>100% / 95.0%</td><td>100% / 45.5%</td><td>100% / 83.3%</td><td>100% / 70.0%</td></tr></tbody></table></div><h3 class="detail">Index / re-index</h3><div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">hyper (Rust)</th><th scope="col">syn (Rust)</th><th scope="col">marshmallow (Python)</th><th scope="col">httpx (Python)</th><th scope="col">zod (TypeScript)</th></tr></thead><tbody><tr class=us><th scope="row">fcg</th><td>190 ms / 6.00 ms</td><td>562 ms / 5.00 ms</td><td>33 ms / 5.00 ms</td><td>43 ms / 5.00 ms</td><td>877 ms / 13 ms</td></tr><tr><th scope="row">CodeGraph</th><td>1.6 s / 393 ms</td><td>3.8 s / 403 ms</td><td>779 ms / 376 ms</td><td>1.1 s / 358 ms</td><td>7.1 s / 491 ms</td></tr><tr><th scope="row">codebase-memory-mcp</th><td>2.0 s / 2.0 s</td><td>3.1 s / 1.0 s</td><td>2.0 s / 2.0 s</td><td>1.8 s / 2.0 s</td><td>4.0 s / 1.3 s</td></tr><tr><th scope="row">Narsil</th><td>228 ms / n/a</td><td>436 ms / n/a</td><td>129 ms / n/a</td><td>145 ms / n/a</td><td>639 ms / n/a</td></tr><tr><th scope="row">Serena</th><td>6.8 s / 1.9 s</td><td>18.6 s / 2.3 s</td><td>1.7 s / 1.5 s</td><td>2.0 s / 1.4 s</td><td>10.6 s / 2.9 s</td></tr><tr><th scope="row">code-review-graph</th><td>1.7 s / 174 ms</td><td>4.1 s / 211 ms</td><td>551 ms / 153 ms</td><td>1.5 s / 289 ms</td><td>12.5 s / 429 ms</td></tr></tbody></table></div><h3 class="detail">Callers query time / answer tokens</h3><div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">hyper (Rust)</th><th scope="col">syn (Rust)</th><th scope="col">marshmallow (Python)</th><th scope="col">httpx (Python)</th><th scope="col">zod (TypeScript)</th></tr></thead><tbody><tr class=us><th scope="row">fcg</th><td>0.09 ms / 33</td><td>0.10 ms / 36</td><td>0.10 ms / 37</td><td>0.09 ms / 28</td><td>0.11 ms / 40</td></tr><tr><th scope="row">CodeGraph</th><td>4.11 ms / 262</td><td>13 ms / 308</td><td>1.75 ms / 302</td><td>1.67 ms / 386</td><td>4.82 ms / 452</td></tr><tr><th scope="row">codebase-memory-mcp</th><td>12 ms / 104</td><td>12 ms / 119</td><td>11 ms / 48</td><td>12 ms / 101</td><td>12 ms / 103</td></tr><tr><th scope="row">Narsil</th><td>0.17 ms / 54</td><td>0.20 ms / 63</td><td>0.14 ms / 20</td><td>0.15 ms / 29</td><td>0.21 ms / 19</td></tr><tr><th scope="row">Serena</th><td>n/a / n/a</td><td>135 ms / 89</td><td>n/a / n/a</td><td>155 ms / 147</td><td>3.0 s / 246</td></tr><tr><th scope="row">code-review-graph</th><td>5.24 ms / 616</td><td>5.47 ms / 622</td><td>4.72 ms / 392</td><td>4.85 ms / 488</td><td>6.38 ms / 841</td></tr></tbody></table></div><h3 class="detail">Peak memory / index on disk</h3><div class="table"><table><thead><tr><th scope="col">Tool</th><th scope="col">hyper (Rust)</th><th scope="col">syn (Rust)</th><th scope="col">marshmallow (Python)</th><th scope="col">httpx (Python)</th><th scope="col">zod (TypeScript)</th></tr></thead><tbody><tr class=us><th scope="row">fcg</th><td>20 MB / 2 MB</td><td>39 MB / 3 MB</td><td>14 MB / 0 MB</td><td>13 MB / 1 MB</td><td>163 MB / 18 MB</td></tr><tr><th scope="row">CodeGraph</th><td>427 MB / 7 MB</td><td>521 MB / 18 MB</td><td>305 MB / 1 MB</td><td>307 MB / 2 MB</td><td>779 MB / 45 MB</td></tr><tr><th scope="row">codebase-memory-mcp</th><td>143 MB / 20 MB</td><td>184 MB / 35 MB</td><td>104 MB / 8 MB</td><td>124 MB / 11 MB</td><td>199 MB / 44 MB</td></tr><tr><th scope="row">Narsil</th><td>80 MB / 1 MB</td><td>115 MB / 1 MB</td><td>67 MB / 0 MB</td><td>69 MB / 0 MB</td><td>129 MB / 3 MB</td></tr><tr><th scope="row">Serena</th><td>1.1 GB / 2 MB</td><td>1.0 GB / 6 MB</td><td>110 MB / 1 MB</td><td>114 MB / 1 MB</td><td>2.3 GB / 29 MB</td></tr><tr><th scope="row">code-review-graph</th><td>170 MB / 12 MB</td><td>225 MB / 37 MB</td><td>163 MB / 2 MB</td><td>170 MB / 4 MB</td><td>278 MB / 146 MB</td></tr></tbody></table></div>
-    </details>
+    <h2>Twenty repositories nobody picked by hand.</h2>
+    <p class="lede">Drawn at random over 15 languages and not used to tune fcg, 763 functions asked, network removed. fcg and CodeGraph each appear twice: a narrow callers query and a broad explore query.</p>
+    <div class="charts">
+<figure class="chart"><figcaption><h3>Callers found</h3><p>Share of the files that call a function that were returned; higher is better.</p></figcaption><ol class="bars"><li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:84.9%"></span></span><span class="val">84.9%</span></li><li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:80.8%"></span></span><span class="val">80.8%</span></li><li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:80.3%"></span></span><span class="val">80.3%</span></li><li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:79.3%"></span></span><span class="val">79.3%</span></li><li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:79.1%"></span></span><span class="val">79.1%</span></li><li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:63.5%"></span></span><span class="val">63.5%</span></li><li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:29.5%"></span></span><span class="val">29.6%</span></li></ol></figure>
+<figure class="chart"><figcaption><h3>Callers that are real</h3><p>Share of the returned files that do call it; higher is better.</p></figcaption><ol class="bars"><li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:97.0%"></span></span><span class="val">97.0%</span></li><li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:96.3%"></span></span><span class="val">96.3%</span></li><li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:93.2%"></span></span><span class="val">93.2%</span></li><li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:68.7%"></span></span><span class="val">68.7%</span></li><li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:63.3%"></span></span><span class="val">63.3%</span></li><li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:94.7%"></span></span><span class="val">94.7% <small>11 of 20</small></span></li><li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:93.0%"></span></span><span class="val">93.0% <small>19 of 20</small></span></li></ol></figure>
+<figure class="chart"><figcaption><h3>Time to index all twenty</h3><p>From nothing to ready, summed; lower is better.</p></figcaption><ol class="bars"><li class="bar us"><span class="who">fcg</span><span class="track"><span class="fill" style="width:9.0%"></span></span><span class="val">15.54 s</span></li><li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:9.3%"></span></span><span class="val">16.05 s</span></li><li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:58.8%"></span></span><span class="val">101.37 s</span></li><li class="bar"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:67.2%"></span></span><span class="val">115.69 s</span></li><li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">172.27 s</span></li></ol></figure>
+<figure class="chart"><figcaption><h3>Peak memory</h3><p>Highest resident size while running, averaged; lower is better.</p></figcaption><ol class="bars"><li class="bar us"><span class="who">fcg</span><span class="track"><span class="fill" style="width:14.7%"></span></span><span class="val">107 MB</span></li><li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:18.8%"></span></span><span class="val">136 MB</span></li><li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:33.4%"></span></span><span class="val">243 MB</span></li><li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:34.3%"></span></span><span class="val">249 MB</span></li><li class="bar"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">725 MB</span></li></ol></figure>
+<figure class="chart"><figcaption><h3>Tokens per caller answer</h3><p>What the agent has to read; lower is better.</p></figcaption><ol class="bars"><li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:4.3%"></span></span><span class="val">36</span></li><li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:6.7%"></span></span><span class="val">57</span></li><li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:6.9%"></span></span><span class="val">58</span></li><li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:13.5%"></span></span><span class="val">115</span></li><li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:37.3%"></span></span><span class="val">316</span></li><li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:46.3%"></span></span><span class="val">393</span></li><li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">849</span></li></ol></figure>
+<figure class="chart"><figcaption><h3>Right source returned</h3><p>Asked for a function, the answer holds its body; higher is better.</p></figcaption><ol class="bars"><li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:97.3%"></span></span><span class="val">97.3%</span></li><li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:94.3%"></span></span><span class="val">94.3%</span></li><li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:93.1%"></span></span><span class="val">93.1%</span></li><li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:93.1%"></span></span><span class="val">93.1%</span></li><li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:88.1%"></span></span><span class="val">88.1%</span></li><li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:83.0%"></span></span><span class="val">83.0%</span></li><li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:80.4%"></span></span><span class="val">80.4%</span></li></ol></figure>
+    </div>
     <details open>
       <summary>Where other tools do better</summary>
-      <ul class="list"><li>Caller recall: Narsil on hyper, syn; CodeGraph on syn, zod; codebase-memory-mcp on syn; Serena on zod; code-review-graph on zod.</li><li>Caller precision: Serena on zod.</li><li>Right source: Narsil on hyper, syn, zod; codebase-memory-mcp on syn, zod; CodeGraph on zod.</li><li>Faster indexing: Narsil on syn, zod.</li><li>Shorter caller answers: Narsil on marshmallow, zod.</li><li>Less memory: Narsil on zod.</li><li>Smaller index: Narsil on hyper, syn, httpx, zod.</li><li>Smaller tool schema: CodeGraph on all five.</li></ul>
+      <p class="fine">Repositories on which each beat <code>fcg impact</code>.</p>
+      <ul class="list"><li>More callers found: CodeGraph explore on 11, CodeGraph callers on 11, code-review-graph on 10, codebase-memory-mcp on 7, Narsil on 3 of 20.</li><li>More of the named files real: codebase-memory-mcp on 7, code-review-graph on 5, Narsil on 4, CodeGraph callers on 3 of 20.</li><li>Right source more often: CodeGraph explore on 12, Narsil on 9, CodeGraph callers on 9, codebase-memory-mcp on 5, code-review-graph on 1 of 20.</li><li>Faster indexing: Narsil on 7 of 20.</li><li>Shorter caller answers: Narsil on 14, CodeGraph callers on 12, codebase-memory-mcp on 1 of 20.</li><li>Less memory: Narsil on 3, code-review-graph on 1 of 20.</li><li>Smaller index on disk: Narsil on 20, CodeGraph explore on 2, CodeGraph callers on 2 of 20.</li><li>Smaller tool schema: CodeGraph explore on 20 of 20.</li><li>fcg impact trails CodeGraph callers by ten points or more on Lua (42% against 84%), Swift (70% against 94%), TypeScript (75% against 92%), Scala (70% against 83%).</li></ul>
+    </details>
+    <details>
+      <summary>Every repository and language</summary>
+      <h3 class="detail">Callers found, by language</h3><div class="table"><table><thead><tr><th scope="col">Language (repos)</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody><tr><th scope="row">C (1)</th><td>86%</td><td>91%</td><td>88%</td><td>90%</td><td>96%</td><td>27%</td><td>97%</td></tr><tr><th scope="row">C# (1)</th><td>81%</td><td>64%</td><td>89%</td><td>65%</td><td>37%</td><td>49%</td><td>6%</td></tr><tr><th scope="row">C++ (1)</th><td>92%</td><td>100%</td><td>92%</td><td>100%</td><td>16%</td><td>29%</td><td>37%</td></tr><tr><th scope="row">Go (1)</th><td>91%</td><td>98%</td><td>95%</td><td>97%</td><td>100%</td><td>0%</td><td>68%</td></tr><tr><th scope="row">Java (2)</th><td>85%</td><td>76%</td><td>89%</td><td>78%</td><td>80%</td><td>86%</td><td>0%</td></tr><tr><th scope="row">JavaScript (2)</th><td>80%</td><td>73%</td><td>85%</td><td>71%</td><td>82%</td><td>60%</td><td>42%</td></tr><tr><th scope="row">Kotlin (2)</th><td>90%</td><td>92%</td><td>94%</td><td>93%</td><td>92%</td><td>94%</td><td>0%</td></tr><tr><th scope="row">Lua (1)</th><td>42%</td><td>84%</td><td>56%</td><td>88%</td><td>95%</td><td>0%</td><td>0%</td></tr><tr><th scope="row">PHP (1)</th><td>59%</td><td>59%</td><td>82%</td><td>78%</td><td>98%</td><td>69%</td><td>0%</td></tr><tr><th scope="row">Python (2)</th><td>89%</td><td>89%</td><td>92%</td><td>90%</td><td>87%</td><td>78%</td><td>53%</td></tr><tr><th scope="row">Ruby (2)</th><td>73%</td><td>38%</td><td>75%</td><td>40%</td><td>65%</td><td>85%</td><td>0%</td></tr><tr><th scope="row">Rust (1)</th><td>82%</td><td>84%</td><td>87%</td><td>85%</td><td>79%</td><td>81%</td><td>91%</td></tr><tr><th scope="row">Scala (1)</th><td>70%</td><td>83%</td><td>76%</td><td>84%</td><td>100%</td><td>82%</td><td>93%</td></tr><tr><th scope="row">Swift (1)</th><td>70%</td><td>94%</td><td>78%</td><td>94%</td><td>96%</td><td>59%</td><td>0%</td></tr><tr><th scope="row">TypeScript (1)</th><td>75%</td><td>92%</td><td>86%</td><td>82%</td><td>86%</td><td>69%</td><td>9%</td></tr></tbody></table></div><h3 class="detail">Callers that are real, by language</h3><div class="table"><table><thead><tr><th scope="col">Language (repos)</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody><tr><th scope="row">C (1)</th><td>100%</td><td>95%</td><td>68%</td><td>76%</td><td>100%</td><td>30%</td><td>100%</td></tr><tr><th scope="row">C# (1)</th><td>100%</td><td>100%</td><td>59%</td><td>67%</td><td>100%</td><td>100%</td><td>88%</td></tr><tr><th scope="row">C++ (1)</th><td>100%</td><td>94%</td><td>68%</td><td>71%</td><td>28%</td><td>80%</td><td>100%</td></tr><tr><th scope="row">Go (1)</th><td>93%</td><td>92%</td><td>61%</td><td>66%</td><td>91%</td><td>100%</td><td>92%</td></tr><tr><th scope="row">Java (2)</th><td>100%</td><td>100%</td><td>71%</td><td>80%</td><td>100%</td><td>100%</td><td>n/a</td></tr><tr><th scope="row">JavaScript (2)</th><td>90%</td><td>89%</td><td>54%</td><td>56%</td><td>90%</td><td>94%</td><td>82%</td></tr><tr><th scope="row">Kotlin (2)</th><td>99%</td><td>98%</td><td>51%</td><td>63%</td><td>98%</td><td>98%</td><td>n/a</td></tr><tr><th scope="row">Lua (1)</th><td>100%</td><td>96%</td><td>52%</td><td>87%</td><td>97%</td><td>n/a</td><td>n/a</td></tr><tr><th scope="row">PHP (1)</th><td>100%</td><td>100%</td><td>78%</td><td>77%</td><td>100%</td><td>100%</td><td>n/a</td></tr><tr><th scope="row">Python (2)</th><td>98%</td><td>97%</td><td>70%</td><td>79%</td><td>100%</td><td>100%</td><td>100%</td></tr><tr><th scope="row">Ruby (2)</th><td>98%</td><td>98%</td><td>65%</td><td>58%</td><td>94%</td><td>96%</td><td>n/a</td></tr><tr><th scope="row">Rust (1)</th><td>99%</td><td>100%</td><td>70%</td><td>73%</td><td>100%</td><td>100%</td><td>100%</td></tr><tr><th scope="row">Scala (1)</th><td>97%</td><td>98%</td><td>60%</td><td>62%</td><td>98%</td><td>98%</td><td>98%</td></tr><tr><th scope="row">Swift (1)</th><td>100%</td><td>100%</td><td>67%</td><td>64%</td><td>100%</td><td>100%</td><td>n/a</td></tr><tr><th scope="row">TypeScript (1)</th><td>80%</td><td>85%</td><td>59%</td><td>59%</td><td>85%</td><td>83%</td><td>100%</td></tr></tbody></table></div><h3 class="detail">Callers found, by repository</h3><div class="table"><table><thead><tr><th scope="col">Repository</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody><tr><th scope="row">curl (C)</th><td>86.3%</td><td>91.3%</td><td>88.2%</td><td>90.0%</td><td>95.5%</td><td>27.0%</td><td>97.4%</td></tr><tr><th scope="row">AutoFixture (C#)</th><td>81.0%</td><td>64.4%</td><td>88.7%</td><td>65.3%</td><td>37.0%</td><td>49.2%</td><td>6.1%</td></tr><tr><th scope="row">re2 (C++)</th><td>91.5%</td><td>100.0%</td><td>91.5%</td><td>100.0%</td><td>16.5%</td><td>29.3%</td><td>36.7%</td></tr><tr><th scope="row">zap (Go)</th><td>91.0%</td><td>97.6%</td><td>95.4%</td><td>97.2%</td><td>100.0%</td><td>0.5%</td><td>67.8%</td></tr><tr><th scope="row">gson (Java)</th><td>84.9%</td><td>76.1%</td><td>91.1%</td><td>80.0%</td><td>78.0%</td><td>83.3%</td><td>0.0%</td></tr><tr><th scope="row">retrofit (Java)</th><td>84.4%</td><td>75.5%</td><td>87.2%</td><td>76.8%</td><td>81.0%</td><td>87.7%</td><td>0.0%</td></tr><tr><th scope="row">moment (JavaScript)</th><td>68.2%</td><td>67.1%</td><td>74.3%</td><td>60.9%</td><td>71.4%</td><td>67.1%</td><td>46.7%</td></tr><tr><th scope="row">pdf.js (JavaScript)</th><td>92.5%</td><td>78.8%</td><td>96.2%</td><td>81.2%</td><td>92.5%</td><td>52.5%</td><td>37.1%</td></tr><tr><th scope="row">ktor (Kotlin)</th><td>85.4%</td><td>91.8%</td><td>92.5%</td><td>92.7%</td><td>90.6%</td><td>91.2%</td><td>0.0%</td></tr><tr><th scope="row">okio (Kotlin)</th><td>95.0%</td><td>92.5%</td><td>95.8%</td><td>92.5%</td><td>93.4%</td><td>97.5%</td><td>0.0%</td></tr><tr><th scope="row">snacks.nvim (Lua)</th><td>42.1%</td><td>83.8%</td><td>56.3%</td><td>88.2%</td><td>95.0%</td><td>0.0%</td><td>0.0%</td></tr><tr><th scope="row">flysystem (PHP)</th><td>59.2%</td><td>59.4%</td><td>82.0%</td><td>77.7%</td><td>98.1%</td><td>69.0%</td><td>0.0%</td></tr><tr><th scope="row">aiohttp (Python)</th><td>90.8%</td><td>87.0%</td><td>91.1%</td><td>88.6%</td><td>82.9%</td><td>73.9%</td><td>26.1%</td></tr><tr><th scope="row">fastapi (Python)</th><td>87.6%</td><td>90.1%</td><td>92.1%</td><td>90.4%</td><td>91.9%</td><td>82.3%</td><td>80.0%</td></tr><tr><th scope="row">devise (Ruby)</th><td>74.0%</td><td>40.1%</td><td>76.9%</td><td>42.0%</td><td>67.4%</td><td>86.2%</td><td>0.0%</td></tr><tr><th scope="row">jekyll (Ruby)</th><td>71.2%</td><td>36.7%</td><td>72.5%</td><td>37.9%</td><td>62.4%</td><td>83.9%</td><td>0.0%</td></tr><tr><th scope="row">bat (Rust)</th><td>82.0%</td><td>83.8%</td><td>87.0%</td><td>85.0%</td><td>79.2%</td><td>80.6%</td><td>91.2%</td></tr><tr><th scope="row">fs2 (Scala)</th><td>70.1%</td><td>83.1%</td><td>75.5%</td><td>83.5%</td><td>100.0%</td><td>82.1%</td><td>93.1%</td></tr><tr><th scope="row">RxSwift (Swift)</th><td>69.6%</td><td>94.4%</td><td>78.2%</td><td>93.9%</td><td>96.1%</td><td>58.7%</td><td>0.0%</td></tr><tr><th scope="row">typeorm (TypeScript)</th><td>74.7%</td><td>91.8%</td><td>86.1%</td><td>81.9%</td><td>86.5%</td><td>68.9%</td><td>8.8%</td></tr></tbody></table></div><h3 class="detail">Callers that are real, by repository</h3><div class="table"><table><thead><tr><th scope="col">Repository</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody><tr><th scope="row">curl (C)</th><td>100.0%</td><td>95.4%</td><td>67.6%</td><td>75.8%</td><td>100.0%</td><td>29.8%</td><td>100.0%</td></tr><tr><th scope="row">AutoFixture (C#)</th><td>100.0%</td><td>100.0%</td><td>58.8%</td><td>66.9%</td><td>100.0%</td><td>100.0%</td><td>87.5%</td></tr><tr><th scope="row">re2 (C++)</th><td>100.0%</td><td>93.5%</td><td>67.7%</td><td>70.8%</td><td>27.6%</td><td>80.5%</td><td>100.0%</td></tr><tr><th scope="row">zap (Go)</th><td>93.1%</td><td>92.2%</td><td>60.9%</td><td>65.7%</td><td>91.2%</td><td>100.0%</td><td>91.5%</td></tr><tr><th scope="row">gson (Java)</th><td>100.0%</td><td>100.0%</td><td>72.9%</td><td>81.2%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr><tr><th scope="row">retrofit (Java)</th><td>100.0%</td><td>100.0%</td><td>69.2%</td><td>79.2%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr><tr><th scope="row">moment (JavaScript)</th><td>92.9%</td><td>92.9%</td><td>52.1%</td><td>44.2%</td><td>93.8%</td><td>100.0%</td><td>83.3%</td></tr><tr><th scope="row">pdf.js (JavaScript)</th><td>86.9%</td><td>85.7%</td><td>56.5%</td><td>68.6%</td><td>86.7%</td><td>88.6%</td><td>81.4%</td></tr><tr><th scope="row">ktor (Kotlin)</th><td>97.4%</td><td>96.3%</td><td>49.1%</td><td>61.4%</td><td>96.7%</td><td>96.2%</td><td>n/a</td></tr><tr><th scope="row">okio (Kotlin)</th><td>100.0%</td><td>100.0%</td><td>53.7%</td><td>64.3%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr><tr><th scope="row">snacks.nvim (Lua)</th><td>100.0%</td><td>96.5%</td><td>52.3%</td><td>86.6%</td><td>97.4%</td><td>n/a</td><td>n/a</td></tr><tr><th scope="row">flysystem (PHP)</th><td>100.0%</td><td>100.0%</td><td>77.8%</td><td>76.9%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr><tr><th scope="row">aiohttp (Python)</th><td>97.0%</td><td>94.9%</td><td>70.8%</td><td>79.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr><tr><th scope="row">fastapi (Python)</th><td>100.0%</td><td>100.0%</td><td>68.8%</td><td>79.2%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr><tr><th scope="row">devise (Ruby)</th><td>97.5%</td><td>97.1%</td><td>65.8%</td><td>54.2%</td><td>90.7%</td><td>92.7%</td><td>n/a</td></tr><tr><th scope="row">jekyll (Ruby)</th><td>99.1%</td><td>98.4%</td><td>64.8%</td><td>61.0%</td><td>97.2%</td><td>98.5%</td><td>n/a</td></tr><tr><th scope="row">bat (Rust)</th><td>99.4%</td><td>99.5%</td><td>69.9%</td><td>73.2%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr><tr><th scope="row">fs2 (Scala)</th><td>97.4%</td><td>97.9%</td><td>60.5%</td><td>62.5%</td><td>97.5%</td><td>97.5%</td><td>97.8%</td></tr><tr><th scope="row">RxSwift (Swift)</th><td>100.0%</td><td>100.0%</td><td>67.4%</td><td>64.4%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr><tr><th scope="row">typeorm (TypeScript)</th><td>80.2%</td><td>85.4%</td><td>59.0%</td><td>59.2%</td><td>85.1%</td><td>82.9%</td><td>100.0%</td></tr></tbody></table></div>
+    </details>
+    <details>
+      <summary>The twenty repositories</summary>
+      <ul class="repos"><li><a href="https://github.com/curl/curl">curl</a><span>C, 1,136 files</span></li><li><a href="https://github.com/AutoFixture/AutoFixture">AutoFixture</a><span>C#, 1,036 files</span></li><li><a href="https://github.com/google/re2">re2</a><span>C++, 78 files</span></li><li><a href="https://github.com/uber-go/zap">zap</a><span>Go, 142 files</span></li><li><a href="https://github.com/google/gson">gson</a><span>Java, 271 files</span></li><li><a href="https://github.com/square/retrofit">retrofit</a><span>Java, 307 files</span></li><li><a href="https://github.com/moment/moment">moment</a><span>JavaScript, 776 files</span></li><li><a href="https://github.com/mozilla/pdf.js">pdf.js</a><span>JavaScript, 517 files</span></li><li><a href="https://github.com/ktorio/ktor">ktor</a><span>Kotlin, 2,495 files</span></li><li><a href="https://github.com/square/okio">okio</a><span>Kotlin, 313 files</span></li><li><a href="https://github.com/folke/snacks.nvim">snacks.nvim</a><span>Lua, 141 files</span></li><li><a href="https://github.com/thephpleague/flysystem">flysystem</a><span>PHP, 196 files</span></li><li><a href="https://github.com/aio-libs/aiohttp">aiohttp</a><span>Python, 174 files</span></li><li><a href="https://github.com/fastapi/fastapi">fastapi</a><span>Python, 1,246 files</span></li><li><a href="https://github.com/heartcombo/devise">devise</a><span>Ruby, 197 files</span></li><li><a href="https://github.com/jekyll/jekyll">jekyll</a><span>Ruby, 162 files</span></li><li><a href="https://github.com/sharkdp/bat">bat</a><span>Rust, 68 files</span></li><li><a href="https://github.com/typelevel/fs2">fs2</a><span>Scala, 462 files</span></li><li><a href="https://github.com/ReactiveX/RxSwift">RxSwift</a><span>Swift, 1,019 files</span></li><li><a href="https://github.com/typeorm/typeorm">typeorm</a><span>TypeScript, 3,625 files</span></li></ul>
     </details>
     <details>
       <summary>How this was measured</summary>
-      <ul class="list"><li>Five repositories were drawn at random from a published list of 30 (bench/ci/pick.py), after the code under test was committed.</li><li>actix-web was in the first draw. fcg found 69.9% of its callers, which exposed two resolver bugs; after the fix it was swapped for syn, drawn with that fix&#x27;s commit as the seed. On the fixed code fcg found 85.1% of actix-web&#x27;s callers (measured locally).</li><li>Every tool got the same questions over MCP on a GitHub runner (x86_64 Ubuntu 24.04.5 LTS, 4 cores) with the network removed. Timings are medians of 3 runs.</li><li>Compared with CodeGraph 1.6.7, codebase-memory-mcp 0.13.0, Narsil 1.9.0, Serena 2.1.0 and code-review-graph 2.4.0.1.</li><li>The answer key is a text search, not a compiler: up to 40 functions per repository that are defined once, and the files that call them. Its misses count against every tool alike.</li><li>CodeGraph returns surrounding source with every answer, so its precision is understated here.</li><li>Narsil has no index command: its time runs from server start until it reports the index complete.</li><li>Measured at commit bd0f299.</li><li>fcg was built from source after 0.10.0. The released 0.10.0 does not include the resolver fixes measured here.</li></ul>
-      <p class="lede"><a href="https://github.com/TechDev009/fast-code-graph/blob/main/bench/COMPARE.md">Method and raw results</a></p>
+      <ul class="list"><li>20 repositories over 15 languages, drawn from a pool of eight per language (bench/ci/wide.py). The seed is the hash of the commit holding the last link fixes. Repositories run in an earlier draw or fixed against are excluded.</li><li>socket.io was drawn but had only 5 functions to ask about, so the next javascript draw, moment, replaced it.</li><li>Every tool got the same questions over MCP on GitHub runners (x86_64 Ubuntu 24.04.5 LTS, 4 cores) with the network removed. Timings are medians of 3 runs.</li><li>CodeGraph 1.6.7, codebase-memory-mcp 0.13.0, Narsil 1.9.0, code-review-graph 2.4.0.1.</li><li>The answer key is universal-ctags for definitions and a text search for calls, not a compiler: up to 40 functions per repository that are defined once, 763 in all. Its misses count against every tool.</li><li>Each language is one or two repositories. These are not language-wide results.</li><li>A zero can mean the tool does not cover the language or that this harness drives it badly; we have not checked which.</li><li>The explore queries return surrounding code, so they name more files that are not callers.</li><li>Narsil has no index command: its time runs from server start until it reports the index complete.</li><li>Serena was in earlier runs and is not in this one: it took most of each run and often could not start.</li><li>The fcg source measured is that of release 0.11.0. The binary reports 0.10.0 because the version number was raised afterwards.</li></ul>
     </details>
-  </div>
-</section>
-
-<section id="tools">
-  <div class="wrap">
-    <h2>Four tools. About a thousand tokens of schema.</h2>
-    <p class="lede">An MCP server's tool list is sent with every request. The default surface is small and read-only; editing and analysis are opt-in.</p>
-    <dl>
-      <dt><code>fcg_find</code></dt><dd>Where is this symbol, string or config key?</dd>
-      <dt><code>fcg_impact</code></dt><dd>What calls this, what does it call, and what breaks if it changes?</dd>
-      <dt><code>fcg_slice</code></dt><dd>Show exactly this function or these lines.</dd>
-      <dt><code>fcg_explore</code></dt><dd>Entry points, code and callers for a task in one call.</dd>
-    </dl>
-    <pre class="session"><b>$ fcg find get_environment_proxies</b>
-1.00 | fn | httpx/_utils.py:30 | def get_environment_proxies() -&gt; dict[str, str | None]
-
-<b>$ fcg impact get_environment_proxies --hops 1</b>
-httpx/_client.py: imports, _get_proxy_map:239
-
-<b>$ fcg slice get_environment_proxies</b>
-<i>--- httpx/_utils.py:28-78 ---</i>
-  37 |     proxy_info = getproxies()
-  38 |     mounts: dict[str, str | None] = {}
-  39 |
-  40 |     for scheme in (&quot;http&quot;, &quot;https&quot;, &quot;all&quot;):
-  41 |         if proxy_info.get(scheme):
-  42 |             hostname = proxy_info[scheme]</pre>
-    <p class="fine">Real output on httpx 0.29.0, trimmed to the lines shown.</p>
-  </div>
-</section>
-
-<section id="capabilities">
-  <div class="wrap">
-    <h2>Also in the binary.</h2>
-    <dl>
-      <dt>Languages</dt><dd>Syntax trees for TypeScript, JavaScript, Rust, Python, Go, Java, C, C++, C#, Ruby, PHP, Kotlin, Swift, Scala and more, plus Svelte, Vue, Astro, notebooks, SQL, Prisma, Protobuf, GraphQL, Terraform and config files.</dd>
-      <dt>Language servers</dt><dd>Optional bridge for diagnostics, definitions, references and rename, with 36 languages configured. <code>fcg enrich</code> uses it to confirm uncertain call edges.</dd>
-      <dt>Safe edits</dt><dd>Replace, insert or delete by symbol name, syntax-checked, previewed by default, applied all or nothing.</dd>
-      <dt>Change risk</dt><dd>Affected tests, exported API diffs, churn hotspots, import cycles, layer boundaries and unused code.</dd>
-      <dt>Agents</dt><dd><code>fcg install</code> configures Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, Codex CLI, VS Code, OpenCode, Zed, Cline, Roo Code, Continue, Kiro and Amp.</dd>
-      <dt>Worktrees</dt><dd>Git worktrees share one content-addressed cache, so parallel agents do not re-index each other's files.</dd>
-    </dl>
+    <p class="lede"><a href="https://github.com/TechDev009/fast-code-graph/blob/main/bench/WIDE.md">Method and raw results</a> &middot; <a href="https://github.com/TechDev009/fast-code-graph/actions/runs/51383846349">The run on GitHub</a></p>
   </div>
 </section>
 
 <section id="security">
   <div class="wrap">
     <h2>Built to point at code you have not read.</h2>
-    <dl>
+    <dl class="pairs">
       <dt>Local only</dt><dd>No telemetry and no network calls from the indexer or the MCP server.</dd>
       <dt>Read-only by default</dt><dd>The four default tools cannot change a file. No agent approval is pre-granted on install.</dd>
       <dt>Confined reads</dt><dd>Path traversal, symlink escapes and secret files such as <code>.env</code> and private keys are refused.</dd>
@@ -221,7 +358,7 @@ httpx/_client.py: imports, _get_proxy_map:239
 <section id="install">
   <div class="wrap">
     <h2>Install.</h2>
-    <dl>
+    <dl class="pairs">
       <dt>Homebrew</dt><dd><code>brew install TechDev009/tap/fcg</code></dd>
       <dt>Cargo</dt><dd><code>cargo install fcg-cli --locked</code></dd>
       <dt>Binaries</dt><dd><a href="https://github.com/TechDev009/fast-code-graph/releases">Releases for macOS, Linux and Windows</a>, with checksums and build attestations</dd>
@@ -233,13 +370,8 @@ httpx/_client.py: imports, _get_proxy_map:239
 
 <footer>
   <div class="wrap">
-    <h2>Ask your code. Get lines, not files.</h2>
-    <a class="cta" href="https://github.com/TechDev009/fast-code-graph">View the source on GitHub</a>
-    <div class="links">
-      <span>fcg, MIT licensed</span>
-      <a href="https://github.com/TechDev009/fast-code-graph/blob/main/CHANGELOG.md">Changelog</a>
-      <a href="https://github.com/TechDev009/fast-code-graph/blob/main/bench/compare.py">Benchmark script</a>
-    </div>
+    <span>fcg, MIT licensed</span>
+    <span><a href="https://github.com/TechDev009/fast-code-graph">GitHub</a><a href="https://github.com/TechDev009/fast-code-graph/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/TechDev009/fast-code-graph/blob/main/bench/compare.py">Benchmark script</a></span>
   </div>
 </footer>
 <script>
