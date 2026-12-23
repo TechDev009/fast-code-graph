@@ -178,6 +178,11 @@ impl BudgetedWriter {
         true
     }
 
+    /// Counts rows the caller held back itself, so the footer reports them.
+    pub fn omit(&mut self, rows: usize) {
+        self.omitted += rows;
+    }
+
     pub fn shown(&self) -> usize {
         self.shown
     }

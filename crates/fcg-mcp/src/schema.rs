@@ -178,6 +178,7 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
                     "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 8 },
                     "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
                     "bundle": { "type": "boolean", "default": false, "description": "Include target symbol definition body alongside impact graph." },
+                    "limit": { "type": "integer", "minimum": 1, "description": "Most result lines to return." },
                     "maxTokens": { "type": "integer", "default": mcp.default_impact_tokens },
                     "json": { "type": "boolean", "default": false }
                 },

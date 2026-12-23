@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::budget::BudgetedWriter;
 use crate::error::FcgError;
@@ -301,35 +301,137 @@ impl Engine {
         hits: &[ImpactHit],
         hidden_tests: usize,
         max_tokens: usize,
+        limit: Option<usize>,
     ) -> String {
-        let header = format!(
-            "# fcg_impact target={target} hops={hops} hits={}\n# fmt: hop | score | edge | path:lines | symbol | sig",
+        let mut header = format!(
+            "# fcg_impact target={target} hops={hops} hits={}",
             hits.len()
         );
+        // `path: symbol:line` reads by itself; the legend is paid for only when a mark appears.
+        if hits.iter().any(|h| h.hop > 1 || h.score <= WEAK_SCORE) {
+            header.push_str("\n# @N = hops away, ? = weak match");
+        }
         let mut w = BudgetedWriter::new(&header, max_tokens);
-        for h in hits {
-            let row = format!(
-                "{} | {:.2} | {} | {}:{}-{} | {} | {}",
-                h.hop,
-                h.score,
-                h.edge_kind,
-                h.file_path,
-                h.line_start,
-                h.line_end,
-                h.symbol,
-                h.signature
-            );
-            if !w.push_line(&row) {
+        let rows = impact_rows(hits);
+        let asked = rows.len().min(limit.unwrap_or(usize::MAX));
+        for row in &rows[..asked] {
+            if !w.push_line(row) {
                 break;
             }
         }
-        let footer = if hidden_tests > 0 {
-            Some(format!(
+        w.omit(rows.len() - asked);
+        let mut notes = Vec::new();
+        if asked < rows.len() {
+            notes.push("raise limit for the rest".to_owned());
+        }
+        if hidden_tests > 0 {
+            notes.push(format!(
                 "{hidden_tests} test callers hidden; pass includeTests=true"
-            ))
-        } else {
-            None
-        };
+            ));
+        }
+        let footer = (!notes.is_empty()).then(|| notes.join("; "));
         w.finish(footer.as_deref())
+    }
+}
+
+/// Short enough that one busy file cannot lose all its callers to the token budget at once.
+const HITS_PER_ROW: usize = 8;
+
+/// At or below this a direct hit is a name-only guess rather than a resolved edge.
+const WEAK_SCORE: f32 = 0.35;
+
+/// One row per file and hop, in the order `hits` ranks them, so no path or signature repeats.
+fn impact_rows(hits: &[ImpactHit]) -> Vec<String> {
+    let mut slot: HashMap<(u8, &str), usize> = HashMap::new();
+    let mut groups: Vec<(u8, &str, Vec<String>)> = Vec::new();
+    for hit in hits {
+        let file = hit.file_path.as_str();
+        let at = *slot.entry((hit.hop, file)).or_insert_with(|| {
+            groups.push((hit.hop, file, Vec::new()));
+            groups.len() - 1
+        });
+        groups[at].2.push(impact_entry(hit));
+    }
+    let mut rows = Vec::with_capacity(groups.len());
+    for (hop, file, entries) in groups {
+        let depth = if hop > 1 {
+            format!(" @{hop}")
+        } else {
+            String::new()
+        };
+        for chunk in entries.chunks(HITS_PER_ROW) {
+            rows.push(format!("{file}{depth}: {}", chunk.join(", ")));
+        }
+    }
+    rows
+}
+
+fn impact_entry(hit: &ImpactHit) -> String {
+    let weak = if hit.score <= WEAK_SCORE { "?" } else { "" };
+    let calls = hit.edge_kind == "CALLS";
+    if hit.symbol == hit.file_path {
+        // The file itself: an import statement or a call outside any function.
+        let what = if calls {
+            "top-level".to_owned()
+        } else {
+            hit.edge_kind.to_ascii_lowercase()
+        };
+        return format!("{what}{weak}");
+    }
+    let tag = if calls {
+        String::new()
+    } else {
+        format!(" [{}]", hit.edge_kind)
+    };
+    format!("{}:{}{weak}{tag}", hit.symbol, hit.line_start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(hop: u8, score: f32, edge: &str, file: &str, symbol: &str, line: u32) -> ImpactHit {
+        ImpactHit {
+            hop,
+            score,
+            edge_kind: edge.to_owned(),
+            file_path: file.to_owned(),
+            line_start: line,
+            line_end: line + 3,
+            symbol: symbol.to_owned(),
+            signature: format!("fn {symbol}()"),
+            is_test: false,
+        }
+    }
+
+    #[test]
+    fn groups_by_file_and_marks_what_is_not_a_plain_direct_call() {
+        let hits = [
+            hit(1, 0.9, "IMPORTS", "a.rs", "a.rs", 1),
+            hit(1, 0.9, "CALLS", "a.rs", "one", 10),
+            hit(1, 0.9, "IMPLEMENTS", "b.rs", "Two", 4),
+            hit(1, 0.9, "CALLS", "a.rs", "three", 30),
+            hit(2, 0.2, "CALLS", "a.rs", "far", 50),
+            hit(2, 0.6, "CALLS", "c.rs", "c.rs", 1),
+        ];
+        assert_eq!(
+            impact_rows(&hits),
+            [
+                "a.rs: imports, one:10, three:30",
+                "b.rs: Two:4 [IMPLEMENTS]",
+                "a.rs @2: far:50?",
+                "c.rs @2: top-level",
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_a_busy_file_into_several_rows() {
+        let hits: Vec<ImpactHit> = (0..10)
+            .map(|i| hit(1, 0.9, "CALLS", "a.rs", "f", i))
+            .collect();
+        let rows = impact_rows(&hits);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.starts_with("a.rs: ")));
     }
 }

@@ -93,6 +93,7 @@ pub(crate) struct ImpactOpts<'a> {
     pub(crate) include_tests: bool,
     pub(crate) bundle: bool,
     pub(crate) max_tokens: usize,
+    pub(crate) limit: Option<usize>,
     pub(crate) as_json: bool,
 }
 
@@ -105,6 +106,7 @@ pub(crate) fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
     };
     let (hits, hidden_tests) =
         engine.impact(opts.target, direction, opts.hops, opts.include_tests)?;
+    let json_hits = &hits[..hits.len().min(opts.limit.unwrap_or(usize::MAX))];
     if opts.bundle {
         let slices = if opts.target.starts_with("git:") {
             Vec::new()
@@ -119,7 +121,7 @@ pub(crate) fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
                 serde_json::to_string_pretty(&serde_json::json!({
                     "target": opts.target,
                     "slices": slices,
-                    "hits": hits,
+                    "hits": json_hits,
                     "hidden_tests": hidden_tests,
                 }))
                 .unwrap_or_default()
@@ -127,7 +129,14 @@ pub(crate) fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
         } else if slices.is_empty() {
             print!(
                 "{}",
-                engine.format_impact(opts.target, opts.hops, &hits, hidden_tests, opts.max_tokens)
+                engine.format_impact(
+                    opts.target,
+                    opts.hops,
+                    &hits,
+                    hidden_tests,
+                    opts.max_tokens,
+                    opts.limit
+                )
             );
         } else {
             let slice_budget = (opts.max_tokens * 55 / 100).max(128);
@@ -136,19 +145,32 @@ pub(crate) fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
                 .max_tokens
                 .saturating_sub(estimate_tokens(&slice_txt))
                 .max(128);
-            let impact_txt =
-                engine.format_impact(opts.target, opts.hops, &hits, hidden_tests, impact_budget);
+            let impact_txt = engine.format_impact(
+                opts.target,
+                opts.hops,
+                &hits,
+                hidden_tests,
+                impact_budget,
+                opts.limit,
+            );
             print!("{slice_txt}\n{impact_txt}");
         }
     } else if opts.as_json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&hits).unwrap_or_default()
+            serde_json::to_string_pretty(json_hits).unwrap_or_default()
         );
     } else {
         print!(
             "{}",
-            engine.format_impact(opts.target, opts.hops, &hits, hidden_tests, opts.max_tokens)
+            engine.format_impact(
+                opts.target,
+                opts.hops,
+                &hits,
+                hidden_tests,
+                opts.max_tokens,
+                opts.limit
+            )
         );
     }
     Ok(())

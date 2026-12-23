@@ -173,6 +173,7 @@ fn run_cli() -> ExitCode {
             include_tests,
             bundle,
             max_tokens,
+            limit,
             json,
         } => run_impact(ImpactOpts {
             path: &path,
@@ -183,6 +184,7 @@ fn run_cli() -> ExitCode {
             include_tests,
             bundle,
             max_tokens,
+            limit,
             as_json: json,
         }),
         Command::Slice {

@@ -218,6 +218,9 @@ pub(crate) enum Command {
         bundle: bool,
         #[arg(long, default_value_t = 1000)]
         max_tokens: usize,
+        /// Return at most this many result lines (with --json, hits).
+        #[arg(long)]
+        limit: Option<usize>,
         #[arg(long)]
         json: bool,
     },
