@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draws twenty repositories over the fifteen languages both fcg and CodeGraph read.
 
-    wide.py <seed>     print one line per repository: language repo extensions
+    wide.py <seed> [language...]   print one line per repository: language repo extensions.
+                                   Naming languages draws one repository for each.
 
 The seed is the hash of the commit that added this pool, which did not exist while the pool was
 written. Repositories fcg was developed or measured against are left out, including every one an
@@ -17,6 +18,11 @@ USED = {
     "sidekiq/sidekiq", "sinatra/sinatra", "symfony/console", "square/moshi", "cashapp/sqldelight",
     "Alamofire/Alamofire", "http4s/http4s", "typelevel/cats", "nvim-telescope/telescope.nvim",
     "lunarmodules/Penlight",
+    "vuejs/core", "chartjs/Chart.js", "rustls/rustls", "celery/celery", "scrapy/scrapy", "spf13/cobra",
+    "junit-team/junit-framework", "libgit2/libgit2", "gflags/gflags", "nlohmann/json", "restsharp/RestSharp",
+    "jbogard/MediatR", "faker-ruby/faker", "sebastianbergmann/phpunit", "Kotlin/kotlinx.serialization",
+    "coil-kt/coil", "onevcat/Kingfisher", "SnapKit/SnapKit", "apple/swift-argument-parser", "zio/zio",
+    "folke/lazy.nvim",
 }
 
 # Eight per language.
@@ -73,12 +79,13 @@ POOL = {
 }
 
 
-def draw(seed):
+def draw(seed, only=()):
     """Per language, the repositories drawn, then the rest in the order they would replace one."""
     rng = random.Random(seed)
-    twice = set(rng.sample(sorted(POOL), 20 - len(POOL)))
+    twice = set() if only else set(rng.sample(sorted(POOL), 20 - len(POOL)))
     drawn = {}
-    for language, (_, repos) in POOL.items():
+    for language in only or POOL:
+        repos = POOL[language][1]
         unused = [repo for repo in repos if repo not in USED]
         order = rng.sample(unused, len(unused))
         take = 2 if language in twice else 1
@@ -87,9 +94,9 @@ def draw(seed):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2:
         sys.exit(__doc__)
-    for language, (picked, reserve) in draw(sys.argv[1]).items():
+    for language, (picked, reserve) in draw(sys.argv[1], sys.argv[2:]).items():
         for repo in picked:
             print(language, repo, POOL[language][0])
         print(f"# {language} reserve: {' '.join(reserve[:3])}")
