@@ -152,7 +152,7 @@ def answer_key(corpus, extensions, seed):
     prose = []
     for path in sorted(corpus.rglob("*")):
         if path.suffix in (".json", ".toml", ".yml", ".yaml", ".md", ".cfg", ".ini") and ".git" not in path.parts:
-            if "node_modules" not in path.parts and path.stat().st_size < 200_000:
+            if "node_modules" not in path.parts and path.is_file() and path.stat().st_size < 200_000:
                 for line in path.read_text(errors="replace").split("\n"):
                     words = re.findall(r"[A-Za-z][A-Za-z0-9_-]{9,}", line)
                     if words:
