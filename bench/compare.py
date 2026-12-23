@@ -30,6 +30,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tokenize
@@ -533,11 +534,12 @@ def settle(result, answers):
 
 def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     symbols, words, files = key
-    run = work / kind.name / corpus_name
-    shutil.rmtree(run, ignore_errors=True)
+    # A fresh directory each time: a tool that leaves a daemon behind can keep its old one alive.
+    (work / kind.name).mkdir(parents=True, exist_ok=True)
+    run = pathlib.Path(tempfile.mkdtemp(prefix=f"{corpus_name}-", dir=work / kind.name))
     repo, home = run / "repo", run / "home"
     shutil.copytree(corpus, repo, symlinks=True)
-    home.mkdir(parents=True)
+    home.mkdir()
     # Serena fetches language servers on first use; reuse ones already on disk, since the
     # benchmark has no network.
     cached = pathlib.Path(os.path.expanduser("~/.serena/language_servers"))
