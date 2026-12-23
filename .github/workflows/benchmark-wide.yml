@@ -27,10 +27,11 @@ jobs:
       fail-fast: false
       matrix:
         # Drawn by bench/ci/wide.py with seed 73cf56ce73d3b9297d0a0ccdf9210a294428845a, the commit
-        # of the last link fixes: 20 repositories over 15 languages that no earlier draw ran.
+        # of the last link fixes: 20 repositories over 15 languages that no earlier draw ran. socket.io had
+        # only 5 askable functions, so the next javascript reserve, moment, stands in for it.
         include:
           - { name: typescript-typeorm, repo: typeorm/typeorm, sha: a68efbacdfceca3f2b76ffcbdf7de7c1ab8b09a5, dir: ., exts: "ts,tsx" }
-          - { name: javascript-socket-io, repo: socketio/socket.io, sha: 14be6b2215da7c359cc3fd4cd7d5b8e0d1850f6f, dir: ., exts: "js" }
+          - { name: javascript-moment, repo: moment/moment, sha: c2a703a4d84aa57ee2722ff8fb4a8016279fb3c4, dir: ., exts: "js" }
           - { name: javascript-pdf-js, repo: mozilla/pdf.js, sha: 7204814331937410c6ba1b45f4fdc4c9aace24f9, dir: ., exts: "js" }
           - { name: rust-bat, repo: sharkdp/bat, sha: 61398f0338a76f4d0295ef0abe0b326b514322a9, dir: ., exts: "rs" }
           - { name: python-fastapi, repo: fastapi/fastapi, sha: 7cc661ea2f63568045e62e654fb1f5dc7beabc71, dir: ., exts: "py" }
