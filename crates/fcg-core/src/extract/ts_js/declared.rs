@@ -28,11 +28,41 @@ impl ExtractCtx<'_> {
         let Some(mut value) = value else {
             return;
         };
-        if value.kind() == "await_expression" {
-            let Some(inner) = value.named_child(0) else {
-                return;
-            };
-            value = inner;
+        loop {
+            match value.kind() {
+                "await_expression" | "parenthesized_expression" | "satisfies_expression" => {
+                    let Some(inner) = value.named_child(0) else {
+                        return;
+                    };
+                    value = inner;
+                }
+                "as_expression" => {
+                    if let Some(ty_node) = value
+                        .child_by_field_name("type")
+                        .or_else(|| value.named_child(1))
+                    {
+                        let ty = extract_ts_type_name(self.text(ty_node));
+                        if !ty.is_empty() {
+                            self.var_types.insert(name.to_owned(), ty);
+                            return;
+                        }
+                    }
+                    let Some(inner) = value.named_child(0) else {
+                        return;
+                    };
+                    value = inner;
+                }
+                _ => break,
+            }
+        }
+        if value.kind() == "new_expression" {
+            if let Some(ctor) = value.child_by_field_name("constructor") {
+                let ty = extract_ts_type_name(self.text(ctor));
+                if !ty.is_empty() {
+                    self.var_types.insert(name.to_owned(), ty);
+                }
+            }
+            return;
         }
         let callee = (value.kind() == "call_expression")
             .then(|| value.child_by_field_name("function"))

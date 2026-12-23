@@ -206,8 +206,11 @@ impl CodeGraph {
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             for reexp in &pf.reexports {
-                let target_fid =
-                    resolve_import_for_lang(&resolver, pf.lang, rel_path, &reexp.specifier);
+                let target_fid = if reexp.specifier.is_empty() {
+                    Some(file_id)
+                } else {
+                    resolve_import_for_lang(&resolver, pf.lang, rel_path, &reexp.specifier)
+                };
                 if let Some(tfid) = target_fid {
                     reexport_edges.entry(file_id).or_default().push((
                         tfid,

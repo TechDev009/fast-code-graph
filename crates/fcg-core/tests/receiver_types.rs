@@ -49,6 +49,10 @@ const CASES: &[Case] = &[
     (&[("right/svc.java", "public class Svc { public void run() {} }\n"), ("wrong/other.java", "public class Other { public void run() {} }\n"), ("app/Factory.java", "public class Factory { public static Svc make() { return new Svc(); } }\n"), ("app/Main.java", "public class Main { void go() { var h = Factory.make(); h.run(); } }\n")], "run"),
     // A class that extends a namesake, reached through a facade, still finds what it inherits.
     (&[("right/base.py", "class Root:\n    def run(self):\n        pass\nclass Node(Root):\n    pass\n"), ("wrong/other.py", "class Other:\n    def run(self):\n        pass\n"), ("right/facade.py", "from right.base import Node\n"), ("app/child.py", "from right import facade\nclass Node(facade.Node):\n    def go(self):\n        self.run()\n")], "run"),
+    // TypeScript `as` and `satisfies` preserve the concrete receiver type.
+    (&[("right/svc.ts", "export class Svc { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import { Svc } from '../right/svc'\nimport { Other } from '../wrong/other'\ndeclare function make(): unknown\nexport function go() { const h = make() as Svc; h.run() }\n")], "run"),
+    (&[("right/svc.ts", "export class Svc { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import { Svc } from '../right/svc'\nimport { Other } from '../wrong/other'\ndeclare function make(): unknown\nexport function go() { const h = make() as unknown as Svc; h.run() }\n")], "run"),
+    (&[("right/svc.ts", "export class Svc { run() {} }\n"), ("wrong/other.ts", "export class Other { run() {} }\n"), ("app/main.ts", "import { Svc } from '../right/svc'\nimport { Other } from '../wrong/other'\nexport function go() { const h = new Svc() satisfies Svc; h.run() }\n")], "run"),
 ];
 
 #[test]
@@ -79,4 +83,46 @@ fn a_typed_receiver_reaches_its_own_class() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn a_local_export_alias_reaches_its_own_symbol() {
+    let dir = tempdir().unwrap();
+    let files = [
+        (
+            "right/svc.ts",
+            "function realFn() {}\nexport { realFn as aliasFn };\n",
+        ),
+        ("wrong/other.ts", "export function aliasFn() {}\n"),
+        (
+            "app/main.ts",
+            "import { aliasFn } from '../right/svc';\nimport { aliasFn as decoy } from '../wrong/other';\nexport function go() { aliasFn(); }\n",
+        ),
+    ];
+    for (rel, content) in files {
+        let full = dir.path().join(rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, content).unwrap();
+    }
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+
+    let (right_hits, _) = engine
+        .impact("right/svc.ts#realFn", ImpactDirection::Callers, 1, true)
+        .unwrap();
+    let (wrong_hits, _) = engine
+        .impact("wrong/other.ts#aliasFn", ImpactDirection::Callers, 1, true)
+        .unwrap();
+    assert!(
+        right_hits.iter().any(|hit| hit.file_path == "app/main.ts"
+            && hit.symbol == "go"
+            && hit.edge_kind == "CALLS"),
+        "expected app/main.ts#go to call right/svc.ts#realFn, got {right_hits:?}"
+    );
+    assert!(
+        !wrong_hits
+            .iter()
+            .any(|hit| hit.file_path == "app/main.ts" && hit.edge_kind == "CALLS"),
+        "expected app/main.ts not to call wrong/other.ts#aliasFn, got {wrong_hits:?}"
+    );
 }

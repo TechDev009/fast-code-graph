@@ -281,7 +281,7 @@ impl<'a> ExtractCtx<'a> {
             self.record_reexport(node, source_node);
             return;
         }
-
+        self.record_local_export_aliases(node);
         self.walk_children(node, enclosing_sym, parent_name, export_flags);
     }
 
