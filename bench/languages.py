@@ -128,7 +128,7 @@ def answer_key(corpus, extensions, seed):
 
 compare_key = compare.answer_key
 
-TOOLS = ["fcg", "fcg-explore", "codegraph", "codegraph-tools", "codebase-memory-mcp", "narsil-mcp", "serena", "code-review-graph"]
+TOOLS = ["fcg", "fcg-explore", "codegraph", "codegraph-tools", "codebase-memory-mcp", "narsil-mcp", "code-review-graph"]
 MEASURES = [
     ("recall_score", "Callers found (%)"),
     ("precision_score", "Callers that are real (%)"),

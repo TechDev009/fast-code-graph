@@ -25,8 +25,6 @@ tar -xzf "$downloads/narsil-mcp-v1.9.0-linux-x86_64.tar.gz" -C "$tools/narsil/x"
 python3 -m venv "$out/uv"
 "$out/uv/bin/pip" install --quiet uv==0.13.5
 uv=$out/uv/bin/uv
-"$uv" venv --quiet --python 3.12 "$tools/serena/v"
-VIRTUAL_ENV=$tools/serena/v "$uv" pip install --quiet --exclude-newer "${as_of}T00:00:00Z" serena-agent==2.1.0
 "$uv" venv --quiet --python 3.12 "$tools/crg"
 VIRTUAL_ENV=$tools/crg "$uv" pip install --quiet --exclude-newer "${as_of}T00:00:00Z" code-review-graph==2.4.0.1
 ln -sf "$tools/crg/bin/code-review-graph" "$tools/bin/code-review-graph"
@@ -48,7 +46,6 @@ rm -rf "$corpora/zod/.git"
 # A tool that cannot start fails here, not half an hour into the run.
 "$tools/cbm/x/codebase-memory-mcp" --version
 "$tools/narsil/x/narsil-mcp" --version
-"$tools/serena/v/bin/serena" --version
 "$tools/bin/code-review-graph" --version
 node "$tools/codegraph/node_modules/@colbymchenry/codegraph/npm-shim.js" --version
 
@@ -58,22 +55,3 @@ for corpus in "$corpora"/*; do
   git -C "$corpus" add --all
   git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
 done
-
-# Fetched now so that a language server can read the Rust workspaces offline.
-for name in hyper syn; do
-  cargo fetch --quiet --manifest-path "$corpora/$name/Cargo.toml" || echo "cargo fetch failed for $name"
-done
-
-# Its Python server is run through uvx, which fetches its own interpreter too. Both must live
-# outside HOME, which the offline run replaces.
-export PATH=$out/uv/bin:$PATH UV_CACHE_DIR=$out/uv-cache UV_PYTHON_INSTALL_DIR=$out/uv-python
-
-# Serena downloads its language servers on first use. The benchmark has no network, so fetch
-# them now; compare.py copies them into each run.
-warm=$out/warm
-mkdir -p "$warm"
-printf 'export function a() {}\n' >"$warm/a.ts"
-printf 'pub fn b() {}\n' >"$warm/b.rs"
-printf 'def c():\n    pass\n' >"$warm/c.py"
-# It asks before enabling each language; here every one is wanted.
-timeout 600 "$tools/serena/v/bin/serena" project index "$warm" < <(yes) || echo "serena warm-up failed; its cells may be n/a"

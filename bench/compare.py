@@ -11,7 +11,6 @@ workflow `benchmark.yml` does this on Linux with pinned downloads; by hand on ma
     npm install --ignore-scripts --prefix T/codegraph @colbymchenry/codegraph@1.6.7
     gh release download v0.13.0 -R DeusData/codebase-memory-mcp -p '*darwin-arm64.tar.gz'  # unpack to T/cbm/x
     gh release download v1.9.0 -R postrv/narsil-mcp -p '*macos-aarch64.tar.gz'             # unpack to T/narsil/x
-    uv venv T/serena/v && VIRTUAL_ENV=T/serena/v uv pip install serena-agent==2.1.0
     pip install code-review-graph==2.4.0.1
 
     python3 bench/compare.py --tools-dir T --work W --corpus name=path:ext[,ext] ... --out results.json
@@ -417,35 +416,6 @@ class Narsil(Tool):
         return [("search_code", {"repo": self.repo.name, "query": word})]
 
 
-class Serena(Tool):
-    name, index_dirs = "serena", (".serena",)
-
-    def binary(self):
-        return str(self.tools / "serena/v/bin/serena")
-
-    def version(self):
-        return [self.binary(), "--version"]
-
-    def index(self):
-        return [self.binary(), "project", "index", str(self.repo)]
-
-    def serve(self):
-        return [self.binary(), "start-mcp-server", "--project", str(self.repo), "--context", "ide-assistant",
-                "--enable-web-dashboard", "false", "--agent-interface", "tools"]
-
-    def find(self, s):
-        return [("find_symbol", {"name_path_pattern": s["name"]})]
-
-    def callers(self, s):
-        return [("find_referencing_symbols", {"name_path": s["name"], "relative_path": s["path"]})]
-
-    def source(self, s):
-        return [("find_symbol", {"name_path_pattern": s["name"], "include_body": True})]
-
-    def text(self, word):
-        return None
-
-
 class CodeReviewGraph(Tool):
     name, index_dirs = "code-review-graph", (".code-review-graph",)
 
@@ -472,7 +442,7 @@ class CodeReviewGraph(Tool):
         return None
 
 
-TOOLS = [Fcg, FcgExplore, CodeGraph, CodeGraphTools, CodebaseMemory, Narsil, Serena, CodeReviewGraph]
+TOOLS = [Fcg, FcgExplore, CodeGraph, CodeGraphTools, CodebaseMemory, Narsil, CodeReviewGraph]
 
 
 # ---------------------------------------------------------------- measuring
@@ -549,21 +519,11 @@ def ask(server, calls):
     return "\n".join(text), elapsed, failed
 
 
-def settle(result, answers):
+def settle(result):
     """Blank what was not measured, so a failure never reads as a score of zero or a fast time."""
-    if answers and all("language server manager is not initialized" in a for a in answers):
-        result["unavailable"] = "its language server was not available offline"
-        for key in list(result):
-            if key.endswith(("_score", "_ms", "_tokens")) and key not in ("init_ms", "schema_tokens"):
-                result[key] = None
     if "index_error" in result:
         result["index_error"] = "the index command failed"  # its output holds local paths
         result.update(cold_index_ms=None, warm_index_ms=None)
-    # An empty reference list from Serena means its language server never loaded the workspace.
-    if result["tool"] == "serena" and result.get("callers_tokens") == 0:
-        result["no_references"] = "it returned no references, so its caller columns are not scored"
-        result.update(recall_score=None, precision_score=None, recall_leads_score=None,
-                      precision_leads_score=None, callers_ms=None, callers_tokens=None)
     return result
 
 
@@ -575,11 +535,6 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     repo, home = run / "repo", run / "home"
     shutil.copytree(corpus, repo, symlinks=True)
     home.mkdir()
-    # Serena fetches language servers on first use; reuse ones already on disk, since the
-    # benchmark has no network.
-    cached = pathlib.Path(os.path.expanduser("~/.serena/language_servers"))
-    if kind is Serena and cached.is_dir():
-        shutil.copytree(cached, home / ".serena/language_servers", symlinks=True)
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
            "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1",
            # A language server that drives cargo needs the toolchain, which the new HOME hides.
@@ -607,7 +562,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
             listed = server.request("tools/list", {})["tools"]
             result.update(init_ms=round(server.init_ms, 1), tools=len(listed), schema_tokens=len(json.dumps(listed)) // 4)
             ask(server, tool.find(symbols[0]))
-            samples, answers = {}, []
+            samples = {}
             scores = {name: [] for name in ("find", "source", "recall", "precision", "recall_leads", "precision_leads", "text")}
             for symbol in symbols:
                 # A tool with one broad question is asked it once: repeated in a session, it may
@@ -618,7 +573,6 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
                     if repr(calls) not in asked:
                         asked[repr(calls)] = ask(server, calls)
                     answer, elapsed, failed = asked[repr(calls)]
-                    answers.append(answer)
                     samples.setdefault(question, []).append((elapsed, len(answer.encode()) / 4))
                     result.setdefault("examples", {}).setdefault(question, answer[:1500])
                     if question == "find":
@@ -664,7 +618,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
                 os.kill(int(pid), 9)
             except OSError:
                 pass
-    return settle(result, answers)
+    return settle(result)
 
 
 def machine():

@@ -23,6 +23,7 @@ USED = {
     "jbogard/MediatR", "faker-ruby/faker", "sebastianbergmann/phpunit", "Kotlin/kotlinx.serialization",
     "coil-kt/coil", "onevcat/Kingfisher", "SnapKit/SnapKit", "apple/swift-argument-parser", "zio/zio",
     "folke/lazy.nvim",
+    "reduxjs/redux-toolkit", "mochajs/mocha", "jnunemaker/httparty", "slimphp/Slim",
 }
 
 # Eight per language.

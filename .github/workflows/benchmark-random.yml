@@ -75,15 +75,6 @@ jobs:
           git -C "$corpus" add --all
           git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
           python3 bench/languages.py key "$corpus" "$EXTS"
-      - name: Fetch this language's server
-        env:
-          NAME: ${{ matrix.name }}
-        run: |
-          b=$RUNNER_TEMP/bench
-          export PATH=$b/uv/bin:$PATH UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python
-          cp -r "$b/languages/$NAME" "$RUNNER_TEMP/warm-language"
-          cd "$RUNNER_TEMP/warm-language"
-          timeout 900 "$b/tools/serena/v/bin/serena" project index . < <(yes) || echo "serena warm-up failed; its cells may be n/a"
       - name: Run with the network removed
         env:
           NAME: ${{ matrix.name }}
