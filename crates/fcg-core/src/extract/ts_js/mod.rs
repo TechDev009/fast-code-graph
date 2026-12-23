@@ -1,9 +1,14 @@
 mod calls;
+mod declared;
+mod indirect;
 mod jsx_routes;
 mod nestjs_di;
 mod nextjs;
+mod reexports;
+mod require;
 mod rpc;
 
+pub(crate) use declared::{extract_ts_awaited_type_name, extract_ts_type_name};
 pub use nextjs::{attach_nextjs_app_route, attach_nextjs_middleware_routes};
 
 use std::collections::HashMap;
@@ -12,8 +17,8 @@ use tree_sitter::{Language, Node, Parser};
 
 use super::shared::{unquote, AstCtx, ClassScope};
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawImport, RawReexport, RawTypeRef, SymbolKind,
-    SYM_FLAG_DEFAULT_EXPORT, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
+    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawTypeRef, SymbolKind,
+    SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
 };
 
 pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
@@ -43,10 +48,12 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
         current_fn_params: Vec::new(),
         tauri_wrappers: HashMap::new(),
         deferred_wrapper_calls: Vec::new(),
+        indirect_calls: Vec::new(),
         file_middlewares: Vec::new(),
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
     ctx.resolve_deferred_tauri_wrappers();
+    ctx.settle_indirect_calls();
     parsed
 }
 
@@ -67,6 +74,7 @@ pub(super) struct ExtractCtx<'a> {
     pub(super) current_fn_params: Vec<String>,
     pub(super) tauri_wrappers: HashMap<String, usize>,
     pub(super) deferred_wrapper_calls: Vec<DeferredWrapperCall>,
+    indirect_calls: Vec<RawCall>,
     pub(super) file_middlewares: Vec<(String, String)>,
 }
 
@@ -221,6 +229,7 @@ impl<'a> ExtractCtx<'a> {
             }
             "call_expression" | "new_expression" => {
                 let route_enclosing = self.handle_call(node, enclosing_sym, parent_name);
+                self.record_indirect_call(node, enclosing_sym, parent_name);
                 // Detect test runner blocks like describe/it/test and propagate SYM_FLAG_IS_TEST.
                 let next_flags = if self.is_test_call(node) {
                     inherited_flags | SYM_FLAG_IS_TEST
@@ -256,66 +265,6 @@ impl<'a> ExtractCtx<'a> {
         flags: u8,
     ) -> u32 {
         self.push_symbol_with_sig(name, parent, kind, node, signature, flags)
-    }
-
-    fn handle_export(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        let raw = self.text(node);
-        let is_default = raw.starts_with("export default");
-        let export_flags = inherited_flags
-            | SYM_FLAG_EXPORTED
-            | if is_default {
-                SYM_FLAG_DEFAULT_EXPORT
-            } else {
-                0
-            };
-
-        if let Some(source_node) = node.child_by_field_name("source") {
-            let spec = unquote(self.text(source_node)).to_owned();
-            let mut names = Vec::new();
-            let mut is_wildcard = false;
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                match child.kind() {
-                    "*" => is_wildcard = true,
-                    "export_clause" => {
-                        let mut c2 = child.walk();
-                        for spec_node in child.children(&mut c2) {
-                            if spec_node.kind() == "export_specifier" {
-                                let orig = spec_node
-                                    .child_by_field_name("name")
-                                    .map(|n| self.text(n).to_owned())
-                                    .unwrap_or_default();
-                                let alias = spec_node
-                                    .child_by_field_name("alias")
-                                    .map(|n| self.text(n).to_owned())
-                                    .unwrap_or_else(|| orig.clone());
-                                if !orig.is_empty() {
-                                    names.push((alias, orig));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !spec.is_empty() {
-                self.parsed.reexports.push(RawReexport {
-                    specifier: spec,
-                    names,
-                    is_wildcard,
-                    line: Self::line_start(node),
-                });
-            }
-            return;
-        }
-
-        self.walk_children(node, enclosing_sym, parent_name, export_flags);
     }
 
     fn handle_import(&mut self, node: Node<'_>) {
@@ -412,22 +361,7 @@ impl<'a> ExtractCtx<'a> {
             }
             let name = self.text(name_node).to_owned();
             let value = child.child_by_field_name("value");
-            // Track static type from annotation (`const svc: BillingService = ...`) or `new BillingService(...)`.
-            if let Some(ty_ann) = child.child_by_field_name("type") {
-                let ty = extract_ts_type_name(self.text(ty_ann));
-                if !ty.is_empty() {
-                    self.var_types.insert(name.clone(), ty);
-                }
-            } else if let Some(v) = value {
-                if v.kind() == "new_expression" {
-                    if let Some(ctor) = v.child_by_field_name("constructor") {
-                        let ty = extract_ts_type_name(self.text(ctor));
-                        if !ty.is_empty() {
-                            self.var_types.insert(name.clone(), ty);
-                        }
-                    }
-                }
-            }
+            self.record_declared_type(&name, child, value);
             let is_fn = value.is_some_and(|v| {
                 matches!(
                     v.kind(),
@@ -520,12 +454,30 @@ impl<'a> ExtractCtx<'a> {
                     let is_implements = clause.kind() == "implements_clause";
                     let is_extends =
                         matches!(clause.kind(), "extends_clause" | "extends_type_clause");
+                    // JavaScript has no `extends` clause: the parent sits right under the heritage.
+                    if child.kind() == "class_heritage"
+                        && matches!(clause.kind(), "identifier" | "member_expression")
+                    {
+                        self.parsed.type_refs.push(RawTypeRef {
+                            source_sym_idx: Some(sym_idx),
+                            target_name: self.text(clause).to_owned(),
+                            is_implements: false,
+                            line: Self::line_start(clause),
+                        });
+                    }
                     if !is_implements && !is_extends {
                         continue;
                     }
                     let mut c3 = clause.walk();
                     for ident in clause.children(&mut c3) {
-                        if matches!(ident.kind(), "identifier" | "type_identifier") {
+                        // `ns.Base` keeps its namespace, which says which `Base` is meant.
+                        if matches!(
+                            ident.kind(),
+                            "identifier"
+                                | "type_identifier"
+                                | "member_expression"
+                                | "nested_type_identifier"
+                        ) {
                             self.parsed.type_refs.push(RawTypeRef {
                                 source_sym_idx: Some(sym_idx),
                                 target_name: self.text(ident).to_owned(),
@@ -537,34 +489,6 @@ impl<'a> ExtractCtx<'a> {
                 }
             }
         }
-    }
-}
-
-pub(super) fn extract_ts_type_name(raw: &str) -> String {
-    let s = raw.trim().trim_start_matches(':').trim();
-    let s = if let Some((outer, rest)) = s.split_once('<') {
-        let outer = outer.trim();
-        if matches!(outer, "Promise" | "Readonly" | "Partial" | "Required") {
-            rest.trim_end_matches('>').trim()
-        } else {
-            outer
-        }
-    } else {
-        s
-    };
-    let first = s
-        .split(['|', '&', '['])
-        .next()
-        .unwrap_or(s)
-        .trim()
-        .rsplit('.')
-        .next()
-        .unwrap_or(s)
-        .trim();
-    if first.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && is_ident_name(first) {
-        first.to_owned()
-    } else {
-        String::new()
     }
 }
 

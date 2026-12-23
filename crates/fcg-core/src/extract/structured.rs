@@ -2,7 +2,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawCall, RawSymbol, SymbolKind, SYM_FLAG_EXPORTED,
+    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawSymbol, SymbolKind,
+    CSHARP_GLOBAL_STATIC_USING, SYM_FLAG_EXPORTED,
 };
 
 const MAX_CONFIG_SYMBOLS: usize = 512;
@@ -23,6 +24,32 @@ pub fn extract_structured(lang: Lang, bytes: &[u8]) -> ParsedFile {
         Lang::Yaml => extract_yaml(text, &mut parsed),
         Lang::Json => extract_json(text, &mut parsed),
         _ => {}
+    }
+    parsed
+}
+
+/// `<Using Include="A.T" Static="true" />` is a `using static` for the whole project.
+pub(super) fn extract_project_file(lang: Lang, bytes: &[u8]) -> ParsedFile {
+    let mut parsed = ParsedFile::empty(lang, bytes);
+    let text = String::from_utf8_lossy(bytes);
+    for (idx, line) in text.lines().enumerate() {
+        let Some((_, element)) = line.split_once("<Using ") else {
+            continue;
+        };
+        let attribute = |name: &str| {
+            let value = element.split_once(name)?.1.strip_prefix("=\"")?;
+            value.split_once('"').map(|(value, _)| value)
+        };
+        let (Some(target), Some("true")) = (attribute("Include"), attribute("Static")) else {
+            continue;
+        };
+        parsed.imports.push(RawImport {
+            specifier: target.to_owned(),
+            names: Vec::new(),
+            namespace: Some(CSHARP_GLOBAL_STATIC_USING.to_owned()),
+            line: u32::try_from(idx + 1).unwrap_or(u32::MAX),
+            is_type_only: false,
+        });
     }
     parsed
 }

@@ -86,7 +86,7 @@ pub(crate) enum Command {
         path_prefix: Option<String>,
         #[arg(long, default_value_t = 4)]
         max_entries: usize,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 1)]
         hops: u8,
         #[arg(long)]
         include_tests: bool,
@@ -218,6 +218,9 @@ pub(crate) enum Command {
         bundle: bool,
         #[arg(long, default_value_t = 1000)]
         max_tokens: usize,
+        /// Return at most this many result lines (with --json, hits).
+        #[arg(long)]
+        limit: Option<usize>,
         #[arg(long)]
         json: bool,
     },

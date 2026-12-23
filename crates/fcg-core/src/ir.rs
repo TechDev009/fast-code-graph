@@ -5,6 +5,11 @@ pub const SYM_FLAG_IS_TEST: u8 = 1 << 1;
 pub const SYM_FLAG_DEFAULT_EXPORT: u8 = 1 << 2;
 pub const SYM_FLAG_TAURI_CMD: u8 = 1 << 3;
 
+/// C# marks carried in `RawCall::receiver` and `RawImport::namespace`. Keywords, so no name clashes.
+pub const CSHARP_NEW: &str = "new";
+pub const CSHARP_STATIC_USING: &str = "using static";
+pub const CSHARP_GLOBAL_STATIC_USING: &str = "global using static";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Lang {
@@ -181,7 +186,9 @@ impl Lang {
         let file_name = lower.rsplit('/').next().unwrap_or(&lower);
         lower.contains("/test/")
             || lower.contains("/tests/")
-            || lower.contains("/__tests__/")
+            // A .NET test project's folder: `App.Tests/`, `IntegrationTests/`, never `Contests/`.
+        || file_name.ends_with(".cs") && rel_path.split('/').rev().skip(1).any(|d| d.ends_with("Tests"))
+        || lower.contains("/__tests__/")
             || lower.contains("/spec/")
             || lower.starts_with("test/")
             || lower.starts_with("tests/")
@@ -192,7 +199,9 @@ impl Lang {
             || file_name.ends_with("_test.rb")
             || file_name.ends_with("_spec.rb")
             || file_name.ends_with("_test.c")
+            || file_name.ends_with("_test.cc")
             || file_name.ends_with("_test.cpp")
+            || file_name.ends_with("_test.cxx")
             || file_name.ends_with("test.java")
             || file_name.ends_with("tests.java")
             || file_name.ends_with("test.kt")
@@ -354,6 +363,22 @@ pub struct ParsedFile {
     pub reexports: Vec<RawReexport>,
     pub calls: Vec<RawCall>,
     pub type_refs: Vec<RawTypeRef>,
+    /// `(class, field, type)`, for C/C++ where a method body may sit in another file.
+    pub field_types: Vec<(String, String, String)>,
+    pub kotlin: KotlinFacts,
+}
+
+/// What linking Kotlin across files needs besides symbols and calls.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KotlinFacts {
+    pub package: String,
+    /// `(symbol, type, spelled)`: a function's last parameter. `spelled` marks a function type,
+    /// where `type` is its receiver; otherwise it is a type name that may be an alias.
+    pub last_params: Vec<(u32, String, bool)>,
+    /// `(alias, receiver)` of each `typealias` of a function type.
+    pub aliases: Vec<(String, String)>,
+    /// `(line, callee, functions)`: who takes the lambdas around a bare call, innermost first.
+    pub lambda_calls: Vec<(u32, String, Vec<String>)>,
 }
 
 impl ParsedFile {
@@ -368,6 +393,8 @@ impl ParsedFile {
             reexports: Vec::new(),
             calls: Vec::new(),
             type_refs: Vec::new(),
+            field_types: Vec::new(),
+            kotlin: KotlinFacts::default(),
         }
     }
 }

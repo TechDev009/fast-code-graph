@@ -38,7 +38,7 @@ enum ProcessOutcome {
     Processed {
         rel_path: String,
         entry: ManifestEntry,
-        new_blob: Option<NewCasBlob>,
+        new_blob: Option<Box<NewCasBlob>>,
     },
 }
 
@@ -319,7 +319,13 @@ impl Engine {
                         flags: ast_flag,
                     };
                     let new_blob = (!self.cas.contains(&hash)).then(|| {
-                        Self::parse_blob(&file.rel_path, hash, ast_flag, file.size, &bytes)
+                        Box::new(Self::parse_blob(
+                            &file.rel_path,
+                            hash,
+                            ast_flag,
+                            file.size,
+                            &bytes,
+                        ))
                     });
 
                     ProcessOutcome::Processed {
@@ -356,7 +362,7 @@ impl Engine {
                     if let Some(blob) = new_blob {
                         cas_misses += 1;
                         if seen_new_hashes.insert(blob.hash) {
-                            new_blobs.push(blob);
+                            new_blobs.push(*blob);
                         }
                     } else {
                         cas_hits += 1;
@@ -421,8 +427,16 @@ impl Engine {
 
             let sem_cas = crate::sem_cas::SemCasStore::new(self.paths.sem_cas_dir.clone());
             let edge_overlays = sem_cas.load_edge_overlays(&file_hashes);
-            let graph =
-                CodeGraph::build_with_overlay(&self.paths.repo_root, &parsed_files, &edge_overlays);
+            let override_overlays = sem_cas.load_override_overlays(&file_hashes);
+            let hash_map: HashMap<&str, [u8; 32]> =
+                file_hashes.iter().map(|(p, h)| (p.as_str(), *h)).collect();
+            let graph = CodeGraph::build_with_overlays(
+                &self.paths.repo_root,
+                &parsed_files,
+                &edge_overlays,
+                &override_overlays,
+                &hash_map,
+            );
             let tri_refs: Vec<(FileId, &[u32])> = file_tris
                 .iter()
                 .map(|(fid, v)| (*fid, v.as_slice()))

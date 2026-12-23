@@ -19,6 +19,8 @@ const SEM_MAGIC: &[u8; 8] = b"FCGSEM01";
 const MAX_SEM_BLOB_BYTES: u64 = 16 * 1024 * 1024;
 
 pub const NS_LSP_EDGES: &str = "lsp-edges-v1";
+pub const NS_LSP_OVERRIDES: &str = "lsp-overrides-v1";
+pub const NS_LSP_MISSES: &str = "lsp-misses-v1";
 pub const NS_FUNC_SUMMARY: &str = "func-summary-v5";
 pub const NS_AST_CLONES: &str = "ast-clones-v1";
 
@@ -112,6 +114,19 @@ impl SemCasStore {
 
     /// Loads LSP-verified edge overlays for indexed files; O(1) no-op if `cas-sem/` does not exist.
     pub fn load_edge_overlays(&self, entries: &[(String, [u8; 32])]) -> EdgeOverlayMap {
+        self.load_overlay_namespace(NS_LSP_EDGES, entries)
+    }
+
+    /// Loads opt-in LSP override overlays written by `fcg enrich --verify-resolved`.
+    pub fn load_override_overlays(&self, entries: &[(String, [u8; 32])]) -> EdgeOverlayMap {
+        self.load_overlay_namespace(NS_LSP_OVERRIDES, entries)
+    }
+
+    fn load_overlay_namespace(
+        &self,
+        namespace: &str,
+        entries: &[(String, [u8; 32])],
+    ) -> EdgeOverlayMap {
         if !self.root.is_dir() {
             return HashMap::new();
         }
@@ -125,13 +140,16 @@ impl SemCasStore {
         let mut out = HashMap::new();
         for (rel_path, hash) in entries {
             let key = edges_key(rel_path, hash);
-            let name = format!("{}.sem", hex_encode(&Self::entry_key(NS_LSP_EDGES, &key)));
+            let name = format!("{}.sem", hex_encode(&Self::entry_key(namespace, &key)));
             if !present.contains(&name) {
                 continue;
             }
-            if let Some(mut records) = self.get::<Vec<SemanticEdgeRecord>>(NS_LSP_EDGES, &key) {
-                records
-                    .retain(|r| current.get(r.target_rel_path.as_str()) == Some(&&r.target_hash));
+            if let Some(mut records) = self.get::<Vec<SemanticEdgeRecord>>(namespace, &key) {
+                records.retain(|r| {
+                    current
+                        .get(r.target_rel_path.as_str())
+                        .is_some_and(|h| **h == r.target_hash)
+                });
                 if !records.is_empty() {
                     out.insert(rel_path.clone(), records);
                 }

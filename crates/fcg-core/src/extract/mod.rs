@@ -3,8 +3,12 @@ pub mod generic;
 pub mod notebook;
 pub mod polyglot;
 pub mod rust;
+mod rust_calls;
+mod rust_macros;
 pub mod schemas_infra;
 mod shared;
+pub(crate) use rust::unwrap_rust_type_name;
+pub(crate) use ts_js::{extract_ts_awaited_type_name, extract_ts_type_name};
 pub mod structured;
 pub mod ts_js;
 pub mod web_sfc;
@@ -110,6 +114,10 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         let mut pf = web_sfc::extract_astro(bytes);
         attach_frontend_page_route(rel_path, &mut pf);
         return pf;
+    }
+
+    if rel_path.ends_with(".csproj") || rel_path.ends_with(".props") {
+        return structured::extract_project_file(lang, bytes);
     }
 
     if lang.is_polyglot_ast() {

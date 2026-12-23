@@ -2,6 +2,90 @@
 
 All notable changes to `fast-code-graph` (`fcg`) will be documented in this file.
 
+## [Unreleased]
+
+## [0.11.0] - 2026-12-23
+
+### Changed
+
+- `fcg_impact` / `fcg impact` text answers group callers by file as `path: symbol:line, ...`, without signatures, scores or end lines; `[EDGE]`, `@hop` and `?` mark non-calls, indirect and weak hits. Use `fcg_slice` for a signature. JSON fields are unchanged.
+- `fcg_explore` / `fcg explore` lists callers and callees under separate headings, one line per file, and follows 1 hop
+  by default instead of 2 (`hops` still goes to 3). In JSON, `related` now holds callers only and `callees` is new.
+- Callers are found for PHP trait methods (`$this->`, `self::`, `static::`), Java `import static` methods and C# generic
+  calls (`Checks.NotNull<T>(x)`).
+- TypeScript no longer treats `Box[]` or an un-awaited `Promise<Box>` as `Box`, and follows names a barrel imports and
+  then exports (`import { a } from './a'; export { a as b }`).
+- TypeScript callers are found through `as` and `satisfies` casts (`const h = make() as Svc`) and through same-file export
+  aliases (`export { run as go }`, `export { run as default }`).
+- JavaScript and TypeScript: a default import names the exported value itself, not a name declared inside it. An
+  anonymous exported function appears as `default`, and `export default name;` and default-exported objects resolve.
+- `f.call(..)`, `f.apply(..)` and `f.bind(..)` count as callers of `f` when the file imports or declares it.
+- C and C++: a free or `ns::` call declared in an included header links to the definition in the file that includes that
+  header, through nested includes, enclosing namespaces and `using namespace`. Member fields are typed even when the
+  class is declared below the method or in a header.
+- C++: `.h` files with C++ syntax are read as C++, export macros such as `class API_EXPORT Foo` no longer hide the
+  class, bare calls inside a method reach sibling and inherited methods, and `_test.cc` / `_test.cxx` count as tests.
+  A `.h` or `.c` file that parses cleanly as C is still read as C.
+- C#: method parameters, fields, properties and primary-constructor parameters type the calls made on them, and a
+  bare or `this.` call reaches a method inherited from a base class or written in another `partial` part.
+- JavaScript: `const x = require(..)`, `const { a, b: c } = require(..)` and `const a = require(..).a` bind their
+  names the way the matching `import` does.
+- Kotlin: calls reach top-level and extension functions by package and name (imported, renamed, wildcard or same
+  package), and a class is no longer lost when annotations with arguments precede a `protected constructor()`.
+- Kotlin: a bare call inside a trailing lambda reaches a method of the lambda's receiver, when the function taking
+  it is declared in the repository and visible by import or package, and all its declarations name one receiver.
+- C#: extension methods are linked to receivers of the type they extend, which typed parameters and fields had
+  stopped doing; a member inherited from a base class is no longer mistaken for an outside type; and `.cs` files in a
+  `*Tests` folder count as tests.
+- A long, multi-word method that an interface or trait declares and implementers define is now linked from
+  receivers of unknown type, as a weak match.
+- JavaScript classes now record their parent, so `this.method()` reaches an inherited method. Ruby links a parent
+  class's method called bare and `A::B.method`, and `< Gem::Base` no longer matches an unrelated `Base`.
+- A `tsconfig.json` path alias may have its `*` anywhere in the target, and a `package.json` `exports` entry that
+  points at unbuilt files no longer hides the package's `src/index.ts`.
+- A package's own `tsconfig.json` now names aliases for the files under it, and an unbuilt `./name` export resolves to
+  `src/name`. Ruby bare calls reach modules added with `include`, and specs reach `config.include` helpers.
+- Lua: `M.name = function` and `local name = function` are now symbols, and `obj:name()` calls are linked. A call on a
+  value a module holds (`mod.thing.f()`) no longer guesses a function of the module, and a `local` function is not
+  reached by a bare call from another file.
+- `fcg impact` (and `fcg_impact`) now ends with an `unresolved` list for a function or method: calls of the name
+  that the graph ties to no definition. They are leads to check, not callers; JSON output is unchanged.
+- C#: `new T()` now counts as a use of `T`, `using static` (also from the `.csproj`) brings a type's methods into
+  reach, and a test class that shares a method's name no longer hides the method.
+- Rust: `Ok(..)` and `Err(..)` no longer link to an associated `type Ok` or `type Err`. A type alias cannot be called.
+- Rust `crate::f()` reaches the crate root, and JavaScript `require(..).f()` reaches the required module.
+- `var s = new Svc();` types `s` in Java, C#, C++ and Scala, so `s.run()` reaches `Svc`. A chain such as
+  `new Builder().build()` is not typed as `Builder`.
+- Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command
+  names excepted), shown as a weak match. `source` paths built at run time (`"$(dirname "$0")/lib.sh"`,
+  `"$DIR/lib.sh"`) are followed by their literal end.
+- `fcg enrich` takes `--include-unresolved` (calls with no edge whose name the repository defines) and `--verify-resolved` (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (`--retry-misses` retries them).
+- `fcg_impact` takes `limit` (`fcg impact --limit N`): the most result lines to return (hits with `--json`). The footer counts what was left out.
+- Rust: calls into a library's own test-support modules (`src/test/`, `test_*.rs`) are linked, as are calls through a `mod name;` whose file is `name/mod.rs` or sits beside an `examples/`, `tests/`, `benches/` or `bin/` root.
+
+### Added
+- **Benchmark against other tools** (`bench/compare.py`, results in `bench/COMPARE.md`), and a test that asks each language the same call shapes.
+
+### Fixed
+- **Finding callers, all languages**: an imported module or package is a namespace (`util.f()`, `pkg.f()`); a method missing on a class, trait or mixin is looked up in its bases (`self.m()`, `super().m()`, `parent::m()`); a long, unique method name links even when the receiver's type is unknown.
+- **Rust**: code inside item macros such as `cfg_rt! { .. }` is indexed, including its `mod` and `pub use` lines; calls in macro arguments, chained calls, module paths, initializers of constants and `Arc`/`Box`-wrapped values resolve; trait methods are symbols.
+- **Python**: `src/` and `lib/` layouts, module-level re-exports, parameter and assignment types.
+- **TypeScript**: wildcard `exports` such as `"./*": "./src/*.ts"`.
+- **Go, PHP, Ruby, Scala, Kotlin, Swift**: package imports, inheritance and local variable types.
+- **Rust**: a trait method resolves once its trait is in scope, so extension methods on standard types are found (`use rayon::prelude::*`); `super::` from a `mod.rs`, turbofish methods and calls inside `macro_rules!` bodies.
+- **TypeScript**: `export * as ns` and `extends ns.Base`.
+- **Java, C#, C++, Go**: base classes and embedded structs; C++ out-of-line methods keep their class.
+- **Java, C#, C++, Scala**: `var`, `val` and `auto` locals take the declared return type of the function that made them.
+- **All languages**: a bare call reaches every same-named definition it can see; classes that share a name keep their own bases.
+- **Python**: an import of a standard-library module no longer binds to a repository file of the same name; nested functions see the enclosing locals.
+- **Elixir, Lua**: `alias`, `defdelegate` and `require` aliases resolve.
+- Indexing no longer slows sharply on barrel files that re-export one another.
+- **Factories in other files**: a variable made by `make()`, `pkg.Make()` or `Factory::make()` takes the return type that function declares, wherever it is declared.
+- **Python** `Optional[T]`, **PHP** promoted constructor properties and **C++** locals such as `Svc h;` are typed.
+- **Fields**: `self.x`, `@x` and `$this->x` take the type assigned to them.
+- A usage-stats record is no longer dropped when another thread is starting a process.
+- Existing indexes rebuild once after upgrading.
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

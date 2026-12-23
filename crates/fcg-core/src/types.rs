@@ -110,7 +110,9 @@ pub struct ExploreResult {
     pub query: String,
     pub entries: Vec<ExploreEntry>,
     pub slices: Vec<SliceEntry>,
+    /// Callers of the entry points.
     pub related: Vec<ImpactHit>,
+    pub callees: Vec<ImpactHit>,
     pub hidden_tests: usize,
 }
 

@@ -1,5 +1,7 @@
 mod manifests;
+mod modules;
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -15,10 +17,12 @@ pub struct WorkspaceResolver {
     by_file_name: HashMap<String, Vec<(String, FileId)>>,
     /// Non-leading directory name -> paths beneath it, sorted.
     by_dir_name: HashMap<String, Vec<(String, FileId)>>,
+    /// Go package directory -> its non-test files.
+    go_dirs: HashMap<String, Vec<FileId>>,
     /// Package name (e.g. `@nifrajs/core` or `@nifrajs/core/server`) -> repo-relative target path.
     ts_package_exports: HashMap<String, String>,
-    /// `tsconfig.json` path alias prefixes: `(prefix, replacement_dir)`.
-    ts_path_aliases: Vec<(String, String)>,
+    /// `tsconfig.json` path aliases: `(directory they hold in, alias, target)`.
+    ts_path_aliases: Vec<(String, String, String)>,
     /// Normalized Rust crate name (e.g. `nifra_http`) -> repo-relative root (`.../src/lib.rs`).
     rust_crate_roots: HashMap<String, String>,
     /// Repo-relative crate dir prefix -> crate root file path.
@@ -28,6 +32,7 @@ pub struct WorkspaceResolver {
 impl WorkspaceResolver {
     pub fn build(repo_root: &Path, files: &[String]) -> Self {
         let mut resolver = Self::default();
+        resolver.index_go_dirs(files);
         for (idx, rel) in files.iter().enumerate() {
             resolver
                 .file_ids
@@ -36,11 +41,13 @@ impl WorkspaceResolver {
 
         resolver.index_names();
         resolver.load_ts_packages(repo_root, files);
-        resolver.load_tsconfig_paths(repo_root);
+        resolver.load_tsconfig_paths(repo_root, files);
         // Most specific alias first, as TypeScript does.
-        resolver
-            .ts_path_aliases
-            .sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+        resolver.ts_path_aliases.sort_by_key(|(scope, alias, _)| {
+            let exact = alias.trim_end_matches('*').len();
+            let wildcard = alias.ends_with('*');
+            (Reverse(scope.len()), Reverse(exact), wildcard)
+        });
         resolver.load_rust_crates(repo_root, files);
         resolver
     }
@@ -90,11 +97,21 @@ impl WorkspaceResolver {
                 return Some(id);
             }
         }
+        if let Some(target) = self.ts_pattern_target(specifier) {
+            if let Some(id) = self.probe_ts_candidates(&target) {
+                return Some(id);
+            }
+        }
 
         // tsconfig path aliases (e.g. `@/*` -> `src/*`).
-        for (prefix, repl) in &self.ts_path_aliases {
-            if let Some(rest) = specifier.strip_prefix(prefix) {
-                let candidate = format!("{repl}{rest}");
+        let holding = self.ts_path_aliases.iter();
+        for (_, alias, target) in holding.filter(|(scope, ..)| from_file.starts_with(scope)) {
+            let matched = match alias.strip_suffix('*') {
+                Some(prefix) => specifier.strip_prefix(prefix),
+                None => (specifier == alias).then_some(""),
+            };
+            if let Some(rest) = matched {
+                let candidate = target.replacen('*', rest, 1);
                 if let Some(id) = self.probe_ts_candidates(&candidate) {
                     return Some(id);
                 }
@@ -123,10 +140,19 @@ impl WorkspaceResolver {
             }
             "self" => self.walk_rust_segments(from_file, &segments[1..]),
             "super" => {
-                let parent = self.rust_parent_mod(from_file)?;
-                self.walk_rust_segments(&parent, &segments[1..])
+                let mut parent = self.rust_parent_mod(from_file)?;
+                let mut rest = &segments[1..];
+                while let Some(("super", tail)) = rest.split_first().map(|(s, t)| (*s, t)) {
+                    parent = self.rust_parent_mod(&parent)?;
+                    rest = tail;
+                }
+                self.walk_rust_segments(&parent, rest)
             }
             crate_name => {
+                // `use semaphore::Semaphore;` names a child module of this file.
+                if self.resolve_rust_child_mod(from_file, crate_name).is_some() {
+                    return self.walk_rust_segments(from_file, &segments);
+                }
                 let norm = crate_name.replace('-', "_");
                 let root = self.rust_crate_roots.get(&norm)?;
                 if segments.len() == 1 {
@@ -139,6 +165,19 @@ impl WorkspaceResolver {
     }
 
     /// Resolves imports for Python, Go, Java, C, C++, C#, Ruby, PHP, Bash, and generic code.
+    /// `import static a.b.Owner.member;` names a member, so the file is the owner class's. Only
+    /// its full package path counts: another package's `Owner` is a different class.
+    fn java_member_owner(&self, specifier: &str) -> Option<FileId> {
+        let (owner, _) = specifier.rsplit_once('.')?;
+        let class = owner.rsplit('.').next()?;
+        if !class.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let path = format!("{}.java", owner.replace('.', "/"));
+        self.file_id(&path)
+            .or_else(|| self.find_suffix_match(&format!("/{path}")))
+    }
+
     pub fn resolve_polyglot_import(
         &self,
         lang: crate::ir::Lang,
@@ -165,16 +204,36 @@ impl WorkspaceResolver {
                 let bases: Vec<String> = if dots > 0 {
                     vec![normalize_joined_path(&dir, &tail)]
                 } else {
-                    vec![tail.clone(), normalize_joined_path(base_dir, &tail)]
+                    vec![
+                        tail.clone(),
+                        format!("src/{tail}"),
+                        format!("lib/{tail}"),
+                        normalize_joined_path(base_dir, &tail),
+                    ]
                 };
                 for b in bases {
                     let b = b.trim_matches('/');
+                    if b.is_empty() {
+                        continue;
+                    }
                     for cand in [
                         format!("{b}.py"),
                         format!("{b}/__init__.py"),
                         format!("{b}.pyi"),
                     ] {
                         if let Some(id) = self.file_id(&cand) {
+                            return Some(id);
+                        }
+                    }
+                }
+                // Only dotted names: `import typing` must not land on a repository's `util/typing.py`.
+                if dots == 0 && tail.contains('/') && !tail.contains("..") {
+                    for suffix in [
+                        format!("/{tail}.py"),
+                        format!("/{tail}/__init__.py"),
+                        format!("/{tail}.pyi"),
+                    ] {
+                        if let Some(id) = self.find_suffix_match(&suffix) {
                             return Some(id);
                         }
                     }
@@ -229,6 +288,7 @@ impl WorkspaceResolver {
                 let as_path = format!("{stem}{ext}");
                 self.file_id(&as_path)
                     .or_else(|| self.find_suffix_match(&format!("/{as_path}")))
+                    .or_else(|| (lang == Lang::Java).then(|| self.java_member_owner(specifier))?)
                     .or_else(|| {
                         // `java.util.List` must not bind to whatever `List.java` the repo has.
                         (!is_platform_namespace(specifier))
@@ -396,25 +456,42 @@ impl WorkspaceResolver {
     }
 
     fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<FileId> {
-        let search_dir = Self::rust_search_dir(from_file);
-        let file_cand = normalize_joined_path(&search_dir, &format!("{mod_name}.rs"));
-        if let Some(id) = self.file_id(&file_cand) {
-            return Some(id);
-        }
-        let mod_cand = normalize_joined_path(&search_dir, &format!("{mod_name}/mod.rs"));
-        self.file_id(&mod_cand)
+        let in_dir = |dir: &Path| {
+            self.file_id(&normalize_joined_path(dir, &format!("{mod_name}.rs")))
+                .or_else(|| {
+                    self.file_id(&normalize_joined_path(dir, &format!("{mod_name}/mod.rs")))
+                })
+        };
+        // Cargo also makes each file directly under these a crate root, whose modules sit beside it.
+        let beside = || {
+            let dir = Path::new(from_file).parent()?;
+            let name = dir.file_name()?.to_str()?;
+            matches!(name, "examples" | "tests" | "benches" | "bin")
+                .then(|| in_dir(dir))
+                .flatten()
+        };
+        in_dir(&Self::rust_search_dir(from_file)).or_else(beside)
     }
 
     fn rust_parent_mod(&self, from_file: &str) -> Option<String> {
         let p = Path::new(from_file);
-        let parent_dir = p.parent()?;
+        let name = p.file_name()?.to_str()?;
+        if matches!(name, "lib.rs" | "main.rs") {
+            return None;
+        }
+        let mut dir = p.parent()?;
+        // `a/b/mod.rs` is module `b`, so its parent lives beside `b/`, not inside it.
+        if name == "mod.rs" {
+            dir = dir.parent()?;
+        }
         [
-            normalize_joined_path(parent_dir, "mod.rs"),
-            normalize_joined_path(parent_dir, "lib.rs"),
-            normalize_joined_path(parent_dir, "main.rs"),
+            normalize_joined_path(dir, "mod.rs"),
+            normalize_joined_path(dir, "lib.rs"),
+            normalize_joined_path(dir, "main.rs"),
+            format!("{}.rs", normalize_joined_path(dir, "")),
         ]
         .into_iter()
-        .find(|cand| cand != from_file && self.file_id(cand).is_some())
+        .find(|cand| self.file_id(cand).is_some())
     }
 
     fn walk_rust_segments(&self, start_file: &str, segments: &[&str]) -> Option<FileId> {

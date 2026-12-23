@@ -37,10 +37,12 @@ mod engine;
 mod error;
 mod fs_guard;
 mod git;
+mod returns;
 mod seeds;
 mod threads;
 mod types;
 
+pub use engine::mentions::Mention;
 pub(crate) use engine::search::is_test_path;
 pub use engine::{dedent_and_collapse_slice, Engine};
 pub use error::FcgError;

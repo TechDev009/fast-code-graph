@@ -11,10 +11,19 @@ pub(crate) struct EnrichArgs {
     /// Optional file path substring or symbol name filter.
     #[arg(long)]
     pub(crate) target: Option<String>,
-    /// Maximum heuristic call sites to resolve via LSP (1..=128).
+    /// Maximum heuristic call sites to resolve via LSP (1..=1024).
     #[arg(long, default_value_t = 32)]
     pub(crate) max_queries: usize,
-    /// Dry-run: list candidate heuristic call sites without launching LSP servers.
+    /// Re-query call sites previously cached as unresolved/external in `cas-sem`.
+    #[arg(long)]
+    pub(crate) retry_misses: bool,
+    /// Also queue zero-edge (unresolved) call sites from indexed files.
+    #[arg(long)]
+    pub(crate) include_unresolved: bool,
+    /// Also verify statically resolved (`CONF_RESOLVED`) call sites and record LSP overrides.
+    #[arg(long)]
+    pub(crate) verify_resolved: bool,
+    /// Dry-run: list candidate call sites without launching LSP servers.
     #[arg(long)]
     pub(crate) dry_run: bool,
     /// Output JSON.

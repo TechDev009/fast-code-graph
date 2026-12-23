@@ -1,0 +1,108 @@
+name: Benchmark languages
+
+# The same comparison as benchmark.yml on one repository per popular language. It downloads and
+# runs third-party code, so it starts only by hand: from the Actions tab, or by putting the
+# `benchmark-languages` label on a pull request. It holds no secrets and a read-only token.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# The label is part of the group, so labelling a pull request for something else cancels nothing.
+concurrency:
+  group: benchmark-languages-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  languages:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-languages'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # The ten most used languages in GitHub's Octoverse 2025, with C in place of HCL, which
+        # has no functions to call. Each repository is pinned to a release.
+        include:
+          - { name: typescript-nest, repo: nestjs/nest, sha: 985066a0118ab5c31a3a23161d8e61c8afc5d249, dir: packages, exts: ts }
+          - { name: python-flask, repo: pallets/flask, sha: 22d924701a6ae2e4cd01e9a15bbaf3946094af65, dir: ., exts: py }
+          - { name: javascript-axios, repo: axios/axios, sha: 18688132587885a6e376057b1cf7daaffdeae9d0, dir: ., exts: js, drop: dist }
+          - { name: java-guava, repo: google/guava, sha: 309d377f8178f54af3e2cf893c3c4d2014e537c5, dir: guava/src, exts: java }
+          - { name: csharp-newtonsoft, repo: JamesNK/Newtonsoft.Json, sha: 4e13299d4b0ec96bd4df9954ef646bd2d1b5bf2a, dir: Src, exts: cs }
+          - { name: php-laravel, repo: laravel/framework, sha: c784622ee7ca60c909fe97bd02acbd26bc1df6ac, dir: src, exts: php }
+          - { name: shell-acme, repo: acmesh-official/acme.sh, sha: b97f768379c96213161ff2f8d2ae8a67dbf0411b, dir: ., exts: sh }
+          - { name: cpp-leveldb, repo: google/leveldb, sha: 99b3c03b3284f5886f9ef9a4ef703d57373e61be, dir: ., exts: "cc,h" }
+          - { name: go-gin, repo: gin-gonic/gin, sha: 73726dc606796a025971fe451f0aa6f1b9b847f6, dir: ., exts: go }
+          - { name: c-redis, repo: redis/redis, sha: 048c952b2e2625af56ed152431a18556804a322d, dir: src, exts: "c,h" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rust-analyzer
+      - name: Build fcg
+        run: cargo build --release --locked -p fcg-cli
+      - name: Fetch tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -qq -y universal-ctags >/dev/null
+          sudo ln -sf "$(rustup which rust-analyzer)" /usr/local/bin/rust-analyzer
+          bench/ci/setup.sh "$RUNNER_TEMP/bench"
+          cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"
+      - name: Fetch the repository
+        env:
+          NAME: ${{ matrix.name }}
+          REPO: ${{ matrix.repo }}
+          SHA: ${{ matrix.sha }}
+          DIR: ${{ matrix.dir }}
+          DROP: ${{ matrix.drop }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          b=$RUNNER_TEMP/bench
+          git init --quiet "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" fetch --quiet --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/src" checkout --quiet FETCH_HEAD
+          rm -rf "$RUNNER_TEMP/src/.git"
+          corpus=$b/languages/$NAME
+          mkdir -p "$b/languages"
+          from=$RUNNER_TEMP/src
+          if [ "$DIR" != . ]; then from=$from/$DIR; fi  # `mv src/.` is refused
+          mv "$from" "$corpus"
+          if [ -n "$DROP" ]; then rm -rf "${corpus:?}/$DROP"; fi
+          git -C "$corpus" init --quiet
+          git -C "$corpus" add --all
+          git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
+          python3 bench/languages.py key "$corpus" "$EXTS"
+      - name: Run with the network removed
+        env:
+          NAME: ${{ matrix.name }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          b=$RUNNER_TEMP/bench
+          export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python UV_OFFLINE=1
+          python3 -u bench/languages.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --out "$b/results.json" \
+              --corpus "$NAME=$b/languages/$NAME:$EXTS"
+          SCRIPT
+          # A new network namespace has no route out; only loopback is brought up.
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" "NAME=$4" "EXTS=$5" bash "$3/run.sh"' \
+            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$NAME" "$EXTS"
+      - name: Print results
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/bench/results.json
+          [ -f "$f" ] && echo "RESULT results.json $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-${{ matrix.name }}
+          path: ${{ runner.temp }}/bench/results.json
+          if-no-files-found: ignore

@@ -321,7 +321,7 @@ fn split_member_segments(target: &str) -> Vec<&str> {
     out
 }
 
-fn uses_hash_comments(path: &str) -> bool {
+pub(crate) fn uses_hash_comments(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".py")
         || lower.ends_with(".pyi")
@@ -380,7 +380,7 @@ enum LexState {
 
 /// Single-pass scanner that skips comments and string literals, matches exact identifier
 /// chains (supporting `.`, `?.`, `!.`, `::`, `->`), and classifies each site.
-fn scan_file_references(
+pub(crate) fn scan_file_references(
     content: &str,
     segments: &[&str],
     hash_comments: bool,

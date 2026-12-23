@@ -1,9 +1,8 @@
 {
   "crates/fcg-core/src/bm25.rs": 789,
   "crates/fcg-core/src/extract/polyglot/routes.rs": 622,
-  "crates/fcg-core/src/extract/rust.rs": 721,
   "crates/fcg-core/src/extract/ts_js/calls.rs": 797,
-  "crates/fcg-core/src/extract/ts_js/mod.rs": 665,
+  "crates/fcg-core/src/extract/ts_js/mod.rs": 624,
   "crates/fcg-core/src/refs.rs": 709,
   "crates/fcg-core/src/walker.rs": 615
 }

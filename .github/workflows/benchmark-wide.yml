@@ -1,0 +1,118 @@
+name: Benchmark wide
+
+# Every tool in bench/compare.py, on a fresh draw of repositories in the languages fcg and
+# CodeGraph both read. It downloads and runs third-party code, so it starts only by hand:
+# from the Actions tab, or by putting the `benchmark-wide` label on a pull request. It holds no
+# secrets and a read-only token.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# The label is part of the group, so labelling a pull request for something else cancels nothing.
+concurrency:
+  group: benchmark-wide-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  languages:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-wide'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Drawn by bench/ci/wide.py with seed 73cf56ce73d3b9297d0a0ccdf9210a294428845a, the commit
+        # of the last link fixes: 20 repositories over 15 languages that no earlier draw ran. socket.io had
+        # only 5 askable functions, so the next javascript reserve, moment, stands in for it.
+        include:
+          - { name: typescript-typeorm, repo: typeorm/typeorm, sha: a68efbacdfceca3f2b76ffcbdf7de7c1ab8b09a5, dir: ., exts: "ts,tsx" }
+          - { name: javascript-moment, repo: moment/moment, sha: c2a703a4d84aa57ee2722ff8fb4a8016279fb3c4, dir: ., exts: "js" }
+          - { name: javascript-pdf-js, repo: mozilla/pdf.js, sha: 7204814331937410c6ba1b45f4fdc4c9aace24f9, dir: ., exts: "js" }
+          - { name: rust-bat, repo: sharkdp/bat, sha: 61398f0338a76f4d0295ef0abe0b326b514322a9, dir: ., exts: "rs" }
+          - { name: python-fastapi, repo: fastapi/fastapi, sha: 7cc661ea2f63568045e62e654fb1f5dc7beabc71, dir: ., exts: "py" }
+          - { name: python-aiohttp, repo: aio-libs/aiohttp, sha: 74895a473efbfb78a51252b034edb398bd242f8c, dir: ., exts: "py" }
+          - { name: go-zap, repo: uber-go/zap, sha: 4892335e05f14bce8a98a69a577fcf3844a42623, dir: ., exts: "go" }
+          - { name: java-retrofit, repo: square/retrofit, sha: 15c73375c1bd118fcb8ddab24b77c95585b13269, dir: ., exts: "java" }
+          - { name: java-gson, repo: google/gson, sha: e44a74aa314719656369f5f6773fe0d358f8a8cd, dir: ., exts: "java" }
+          - { name: c-curl, repo: curl/curl, sha: c31fa548b72deb3c14ad1cdbca149f1a242063f2, dir: ., exts: "c,h" }
+          - { name: cpp-re2, repo: google/re2, sha: f8d59480c652c6ced3de7de5a54f43769c6feb1a, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-autofixture, repo: AutoFixture/AutoFixture, sha: 7f5cc7e71d1641aba7fe7d06c548027974c68caf, dir: ., exts: "cs" }
+          - { name: ruby-devise, repo: heartcombo/devise, sha: 05811fb8366edd08874111d0f6fb44543e1c91ef, dir: ., exts: "rb" }
+          - { name: ruby-jekyll, repo: jekyll/jekyll, sha: 97c3bdc822df9d5bea4c269b29a28de5a5e29d70, dir: ., exts: "rb" }
+          - { name: php-flysystem, repo: thephpleague/flysystem, sha: 53fd5d4aa1946d00b12406ad21743146b952aa79, dir: ., exts: "php" }
+          - { name: kotlin-ktor, repo: ktorio/ktor, sha: fbe0e560cc27500d1bdd9211d02eb25cec065655, dir: ., exts: "kt" }
+          - { name: kotlin-okio, repo: square/okio, sha: da3a9d72d2cdca98833d5007770de94cd6e0ed8e, dir: ., exts: "kt" }
+          - { name: swift-rxswift, repo: ReactiveX/RxSwift, sha: 3e33f90c1bcd3cdea25bdb49bd4a594a50c3ab84, dir: ., exts: "swift" }
+          - { name: scala-fs2, repo: typelevel/fs2, sha: f679d5b45054c133406ba1f5b08b403efd705aff, dir: ., exts: "scala" }
+          - { name: lua-snacks-nvim, repo: folke/snacks.nvim, sha: c3c86b1f7bd0b5da81f04d6a36b137ae50f2f44e, dir: ., exts: "lua" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rust-analyzer
+      - name: Build fcg
+        run: cargo build --release --locked -p fcg-cli
+      - name: Fetch tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -qq -y universal-ctags >/dev/null
+          sudo ln -sf "$(rustup which rust-analyzer)" /usr/local/bin/rust-analyzer
+          bench/ci/setup.sh "$RUNNER_TEMP/bench"
+          cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"
+      - name: Fetch the repository
+        env:
+          NAME: ${{ matrix.name }}
+          REPO: ${{ matrix.repo }}
+          SHA: ${{ matrix.sha }}
+          DIR: ${{ matrix.dir }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          b=$RUNNER_TEMP/bench
+          git init --quiet "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" fetch --quiet --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/src" checkout --quiet FETCH_HEAD
+          rm -rf "$RUNNER_TEMP/src/.git"
+          corpus=$b/languages/$NAME
+          mkdir -p "$b/languages"
+          from=$RUNNER_TEMP/src
+          if [ "$DIR" != . ]; then from=$from/$DIR; fi  # `mv src/.` is refused
+          mv "$from" "$corpus"
+          git -C "$corpus" init --quiet
+          git -C "$corpus" add --all
+          git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
+          python3 bench/languages.py key "$corpus" "$EXTS"
+      - name: Run with the network removed
+        env:
+          NAME: ${{ matrix.name }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          b=$RUNNER_TEMP/bench
+          export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python UV_OFFLINE=1
+          python3 -u bench/languages.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --out "$b/results.json" \
+              --corpus "$NAME=$b/languages/$NAME:$EXTS"
+          SCRIPT
+          # A new network namespace has no route out; only loopback is brought up.
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" "NAME=$4" "EXTS=$5" bash "$3/run.sh"' \
+            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$NAME" "$EXTS"
+      - name: Print results
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/bench/results.json
+          [ -f "$f" ] && echo "RESULT results.json $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-${{ matrix.name }}
+          path: ${{ runner.temp }}/bench/results.json
+          if-no-files-found: ignore

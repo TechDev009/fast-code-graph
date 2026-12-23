@@ -21,7 +21,7 @@ pub(crate) fn run_bench(path: &Path, symbol: &str) -> Result<(), FcgError> {
     let t_imp = Instant::now();
     let (imp_hits, hidden_tests) = engine.impact(symbol, ImpactDirection::Callers, 2, false)?;
     let imp_ms = t_imp.elapsed().as_secs_f64() * 1000.0;
-    let imp_out = engine.format_impact(symbol, 2, &imp_hits, hidden_tests, 1000);
+    let imp_out = engine.format_impact(symbol, 2, &imp_hits, hidden_tests, 1000, None);
 
     let total_mb = (status.cas_db_bytes
         + status.manifest_db_bytes

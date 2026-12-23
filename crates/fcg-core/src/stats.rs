@@ -87,7 +87,9 @@ impl Engine {
         entry.emitted_tokens = entry.emitted_tokens.saturating_add(emitted);
         entry.baseline_tokens = entry.baseline_tokens.saturating_add(baseline);
         let _ = save_stats_atomic(&path, &stats);
-        drop(lock_file);
+        // Closing is not enough: a child being spawned on another thread briefly shares the
+        // descriptor, and with it the lock.
+        let _ = lock_file.unlock();
     }
 
     /// Loads cumulative local token-savings telemetry for this worktree.
@@ -100,7 +102,7 @@ impl Engine {
     pub fn reset_stats(&self) -> Result<(), FcgError> {
         let path = self.paths.worktree_dir.join(STATS_FILE_NAME);
         let lock_path = self.paths.worktree_dir.join("stats.lock");
-        let _lock = fs::create_dir_all(&self.paths.worktree_dir)
+        let lock = fs::create_dir_all(&self.paths.worktree_dir)
             .ok()
             .and_then(|()| {
                 fs::OpenOptions::new()
@@ -111,11 +113,15 @@ impl Engine {
                     .ok()
                     .filter(|f| f.lock().is_ok())
             });
-        match fs::remove_file(&path) {
+        let removed = match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
+        };
+        if let Some(lock) = lock {
+            let _ = lock.unlock();
         }
+        removed
     }
 }
 

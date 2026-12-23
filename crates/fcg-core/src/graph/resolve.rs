@@ -3,9 +3,8 @@ use std::path::Path;
 
 use crate::graph::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, ParsedFile};
+use crate::ir::{Lang, ParsedFile, RawCall};
 use crate::resolve::WorkspaceResolver;
-use crate::sem_cas::SemanticEdgeRecord;
 
 pub(crate) fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
     if a == b {
@@ -226,6 +225,18 @@ fn search_exports<'a>(
     None
 }
 
+/// The `#[tauri::command]` functions an `invoke` or a tauri-specta `commands.x()` call names.
+pub(crate) fn tauri_targets<'a>(
+    call: &RawCall,
+    commands: &'a HashMap<String, Vec<SymbolId>>,
+) -> Option<&'a Vec<SymbolId>> {
+    match call.receiver.as_deref() {
+        Some("__tauri__") => commands.get(&call.callee),
+        Some("commands") => commands.get(&camel_to_snake(&call.callee)),
+        _ => None,
+    }
+}
+
 pub(crate) fn camel_to_snake(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 4);
     for (i, ch) in s.chars().enumerate() {
@@ -241,37 +252,6 @@ pub(crate) fn camel_to_snake(s: &str) -> String {
     out
 }
 
-pub(crate) fn resolve_overlay_target(
-    records: &[SemanticEdgeRecord],
-    call_line: u32,
-    callee: &str,
-    file_id_by_rel: &HashMap<&str, FileId>,
-    local_to_global: &[Vec<SymbolId>],
-    symbols: &[BuildSymbol],
-) -> Option<SymbolId> {
-    let rec = records
-        .iter()
-        .find(|r| r.line == call_line && r.callee == callee)?;
-    let target_fid = *file_id_by_rel.get(rec.target_rel_path.as_str())?;
-    let syms = local_to_global.get(target_fid.index())?;
-    let mut best_line_match: Option<(u32, SymbolId)> = None;
-    for &sid in syms {
-        let s = &symbols[sid.index()];
-        if s.line_start <= rec.target_line && rec.target_line <= s.line_end {
-            let span = s.line_end.saturating_sub(s.line_start);
-            if best_line_match.is_none_or(|(best, _)| span < best) {
-                best_line_match = Some((span, sid));
-            }
-        }
-    }
-    if let Some((_, sid)) = best_line_match {
-        return Some(sid);
-    }
-    syms.iter()
-        .copied()
-        .find(|&sid| symbols[sid.index()].name == rec.callee)
-}
-
 /// Maps normalized HTTP route paths (e.g. `/api/users/:*`) to their `SymbolKind::Route` IDs
 /// so frontend `fetch("/api/users/${id}")` calls link across languages to `:id` / `{id}` / `<int:id>` routes.
 pub(crate) fn build_canonical_route_map(symbols: &[BuildSymbol]) -> HashMap<String, Vec<SymbolId>> {
@@ -284,6 +264,31 @@ pub(crate) fn build_canonical_route_map(symbols: &[BuildSymbol]) -> HashMap<Stri
         }
     }
     map
+}
+
+/// Commands a script runs far more often than a function another folder happens to define.
+const SHELL_COMMANDS: &[&str] = &[
+    "awk", "cat", "cd", "chmod", "chown", "cp", "curl", "cut", "date", "echo", "env", "eval",
+    "exec", "exit", "export", "false", "find", "git", "grep", "head", "kill", "local", "log", "ls",
+    "make", "mkdir", "mv", "printf", "pwd", "read", "return", "rm", "sed", "set", "shift", "sleep",
+    "sort", "source", "sudo", "tail", "tar", "test", "touch", "tr", "trap", "true", "unset",
+    "wait", "wc", "wget", "xargs",
+];
+
+/// Shell scripts share one function namespace once sourced, often by a path built at run time, so
+/// a name that only one of the repository's scripts defines is enough to link a call.
+pub(crate) fn names_one_shell_function(
+    callee: &str,
+    cands: &[SymbolId],
+    symbols: &[BuildSymbol],
+    parsed_files: &[(String, ParsedFile)],
+) -> bool {
+    !SHELL_COMMANDS.contains(&callee)
+        && cands
+            .iter()
+            .filter(|id| parsed_files[symbols[id.index()].file_id.index()].1.lang == Lang::Bash)
+            .count()
+            == 1
 }
 
 /// Whether `name(..)` with no receiver can reach a method: not in these languages, which all
@@ -302,14 +307,47 @@ pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {
     )
 }
 
-/// A JavaScript package name. Relative paths and the usual path aliases are excluded: failing to
-/// resolve one of those says nothing about where the name is defined.
+/// An import specifier known to refer outside the repository: JS/TS package names, Rust
+/// `std`/`core`/`alloc`, Go domain-qualified external modules, JVM/.NET platform namespaces, and
+/// Python standard-library top-level modules (only checked after local resolution misses).
 pub(crate) fn is_package_specifier(lang: Lang, specifier: &str) -> bool {
-    matches!(
-        lang,
-        Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte
-    ) && !specifier.starts_with(['.', '/', '~', '#'])
-        && !specifier.starts_with("@/")
+    match lang {
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte => {
+            !specifier.starts_with(['.', '/', '~', '#']) && !specifier.starts_with("@/")
+        }
+        Lang::Rust => {
+            matches!(specifier.split("::").next(), Some("std" | "core" | "alloc"))
+        }
+        Lang::Go => {
+            !specifier.starts_with('.')
+                && specifier
+                    .split('/')
+                    .next()
+                    .is_some_and(|host| host.contains('.'))
+        }
+        Lang::Java | Lang::Kotlin | Lang::CSharp => matches!(
+            specifier.split('.').next(),
+            Some(
+                "java"
+                    | "javax"
+                    | "jakarta"
+                    | "kotlin"
+                    | "kotlinx"
+                    | "android"
+                    | "androidx"
+                    | "System"
+            )
+        ),
+        Lang::Python => {
+            !specifier.starts_with('.')
+                && specifier.split('.').next().is_some_and(|top| {
+                    super::python_stdlib::PYTHON_STDLIB
+                        .binary_search(&top)
+                        .is_ok()
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Method names every collection, stream, emitter and promise has: on their own they say nothing
@@ -339,6 +377,18 @@ pub(crate) fn calls_outside_repo(
                     && !declared.contains_key(recv))
         }
     }
+}
+
+/// Whether a variable's `callee` is distinctive enough to mean the repository's only method of
+/// that name: long and of several words, unlike `get` or `unwrap`.
+pub(crate) fn names_one_thing(recv: &str, callee: &str) -> bool {
+    let words = callee.trim_matches('_');
+    let several = words.contains('_')
+        || words
+            .as_bytes()
+            .windows(2)
+            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
+    words.len() >= 12 && several && !matches!(recv, "this" | "self" | "super" | "cls")
 }
 
 /// Whether `recv.callee()` may be a guess at `owner`'s method. A ubiquitous name needs more: the
@@ -377,9 +427,13 @@ impl CallerScope<'_> {
             || same_parent_dir(self.rel_path, &self.files[target.index()])
     }
 
-    /// Production code does not call into tests.
+    /// Production code does not call into tests. Inside a crate's `src/`, though, Rust ships test
+    /// helpers as ordinary library modules (`actix_web::test`), so a `test` name proves nothing.
     pub(crate) fn may_call(&self, target: FileId) -> bool {
-        self.is_test || !Lang::is_test_path(&self.files[target.index()])
+        let path = &self.files[target.index()];
+        let rust_library =
+            path.ends_with(".rs") && (path.starts_with("src/") || path.contains("/src/"));
+        self.is_test || rust_library || !Lang::is_test_path(path)
     }
 
     /// `recv.callee()` matched on the parent's name. A lowercase receiver is a variable, so it
@@ -402,58 +456,6 @@ impl CallerScope<'_> {
                 (!variable || self.is_near(fid)) && self.may_call(fid)
             })
             .collect()
-    }
-}
-
-/// Methods a call on a trait or interface name may reach, computed once per name pair: generated
-/// code can give one trait thousands of implementors, called from thousands of places.
-pub(crate) struct TraitDispatch<'a> {
-    implementors: &'a HashMap<String, Vec<String>>,
-    methods: &'a HashMap<(String, String), Vec<SymbolId>>,
-    cache: HashMap<(String, String), Vec<SymbolId>>,
-}
-
-impl<'a> TraitDispatch<'a> {
-    pub(crate) fn new(
-        implementors: &'a HashMap<String, Vec<String>>,
-        methods: &'a HashMap<(String, String), Vec<SymbolId>>,
-    ) -> Self {
-        Self {
-            implementors,
-            methods,
-            cache: HashMap::new(),
-        }
-    }
-
-    /// [`Self::methods`] without the caller itself.
-    pub(crate) fn others(&mut self, base: &str, callee: &str, caller: SymbolId) -> Vec<SymbolId> {
-        let found = self.methods(base, callee).iter().copied();
-        found.filter(|&target| target != caller).collect()
-    }
-
-    /// Stops two past the edge cap, so dropping the caller still shows the set was too large.
-    pub(crate) fn methods(&mut self, base: &str, callee: &str) -> &[SymbolId] {
-        let Some(types) = self.implementors.get(base) else {
-            return &[];
-        };
-        let methods = self.methods;
-        self.cache
-            .entry((base.to_owned(), callee.to_owned()))
-            .or_insert_with(|| {
-                let mut found = Vec::new();
-                for implementor in types {
-                    let key = (implementor.clone(), callee.to_owned());
-                    for &target in methods.get(&key).into_iter().flatten() {
-                        if !found.contains(&target) {
-                            found.push(target);
-                        }
-                    }
-                    if found.len() >= super::types::MAX_HEURISTIC_TARGETS + 2 {
-                        break;
-                    }
-                }
-                found
-            })
     }
 }
 
@@ -525,23 +527,60 @@ pub(crate) fn push_resolved_edges(
     }
 }
 
-#[cfg(test)]
-mod export_search_tests {
-    use super::*;
-
-    #[test]
-    fn dense_wildcard_reexports_finish() {
-        // Every file re-exports every other: unmemoized this is 39^8 visits.
-        let ids: Vec<FileId> = (0..40).map(FileId::from_index).collect();
-        let reexports: ReexportMap = ids
-            .iter()
-            .map(|&from| {
-                let to = ids.iter().filter(|&&t| t != from);
-                (from, to.map(|&t| (t, Vec::new(), true)).collect())
-            })
-            .collect();
-        assert!(
-            resolve_exported_symbol(ids[0], "missing", &HashMap::new(), &reexports, 0).is_none()
-        );
+/// Resolves barrel re-exports (and same-file/imported `export { ... }` clauses) so callers land
+/// directly on defining symbols.
+pub(crate) fn build_reexport_edges(
+    resolver: &WorkspaceResolver,
+    parsed_files: &[(String, ParsedFile)],
+) -> ReexportMap {
+    let mut reexport_edges: ReexportMap = HashMap::new();
+    for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
+        if matches!(pf.lang, Lang::C | Lang::Cpp) {
+            continue;
+        }
+        let file_id = FileId::from_index(fidx);
+        for reexp in &pf.reexports {
+            if reexp.specifier.is_empty() {
+                for (exported, orig) in &reexp.names {
+                    let imported = pf.imports.iter().find_map(|imp| {
+                        let target_fid =
+                            resolve_import_for_lang(resolver, pf.lang, rel_path, &imp.specifier)?;
+                        if let Some((_, src_name)) =
+                            imp.names.iter().find(|(local, _)| local == orig)
+                        {
+                            return Some((target_fid, src_name.clone()));
+                        }
+                        if imp.namespace.as_deref() == Some(orig.as_str()) {
+                            return Some((target_fid, "*".to_owned()));
+                        }
+                        None
+                    });
+                    if let Some((tfid, src_name)) = imported {
+                        reexport_edges.entry(file_id).or_default().push((
+                            tfid,
+                            vec![(exported.clone(), src_name)],
+                            false,
+                        ));
+                    } else if exported != orig {
+                        reexport_edges.entry(file_id).or_default().push((
+                            file_id,
+                            vec![(exported.clone(), orig.clone())],
+                            false,
+                        ));
+                    }
+                }
+                continue;
+            }
+            if let Some(tfid) =
+                resolve_import_for_lang(resolver, pf.lang, rel_path, &reexp.specifier)
+            {
+                reexport_edges.entry(file_id).or_default().push((
+                    tfid,
+                    reexp.names.clone(),
+                    reexp.is_wildcard,
+                ));
+            }
+        }
     }
+    reexport_edges
 }

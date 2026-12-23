@@ -136,15 +136,7 @@ impl<'a> ExtractCtx<'a> {
             "identifier" => {
                 let callee = self.text(func).to_owned();
                 if callee == "require" {
-                    if let Some(spec) = self.first_string_arg(node) {
-                        self.parsed.imports.push(RawImport {
-                            specifier: spec,
-                            names: Vec::new(),
-                            namespace: None,
-                            line,
-                            is_type_only: false,
-                        });
-                    }
+                    self.record_require(node, line);
                     return None;
                 }
                 if matches!(callee.as_str(), "invoke" | "invokeWithTimeout") {
@@ -216,9 +208,9 @@ impl<'a> ExtractCtx<'a> {
             "member_expression" => {
                 let receiver = func.child_by_field_name("object").and_then(|o| {
                     if o.kind() == "this" {
-                        parent_name
-                            .map(str::to_owned)
-                            .or_else(|| Some("this".to_owned()))
+                        Some(parent_name.unwrap_or("this").to_owned())
+                    } else if o.kind() == "super" {
+                        Some("super".to_owned())
                     } else if o.kind() == "identifier" {
                         let raw = self.text(o);
                         Some(
@@ -227,6 +219,8 @@ impl<'a> ExtractCtx<'a> {
                                 .cloned()
                                 .unwrap_or_else(|| raw.to_owned()),
                         )
+                    } else if self.is_require(o) {
+                        Some(self.text(o).to_owned())
                     } else if o.kind() == "member_expression" {
                         // Resolve DI field calls: `this.billingService.charge()` -> `BillingService`
                         let is_this = o

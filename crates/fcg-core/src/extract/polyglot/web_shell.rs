@@ -5,6 +5,21 @@ use crate::ir::{compact_signature, RawCall, SymbolKind, SYM_FLAG_EXPORTED};
 use super::super::shared::{unquote, AstCtx};
 use super::PolyCtx;
 
+/// The written-out end of a `source` path: what follows the last segment built at run time,
+/// read from the script's folder. A path under the home directory is not a repository file.
+fn sourced_path(word: &str) -> Option<&str> {
+    let path = unquote(word);
+    let first = path.split('/').next().unwrap_or_default();
+    if first.starts_with('~') || matches!(first.trim_matches('"'), "$HOME" | "${HOME}") {
+        return None;
+    }
+    let tail = match path.rfind(['$', '`', ')', '}', '"']) {
+        Some(dynamic) => path[dynamic..].split_once('/')?.1,
+        None => path,
+    };
+    (!tail.is_empty()).then_some(tail)
+}
+
 impl<'a> PolyCtx<'a> {
     pub(super) fn walk_bash(
         &mut self,
@@ -32,14 +47,10 @@ impl<'a> PolyCtx<'a> {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let cmd = self.text(name_node);
                     if cmd == "source" || cmd == "." {
-                        let raw = self.text(node);
-                        let mut parts = raw.split_whitespace();
-                        let _ = parts.next();
-                        if let Some(arg) = parts.next() {
-                            let spec = unquote(arg).to_owned();
-                            if !spec.is_empty() {
-                                self.push_import(spec, Vec::new(), None, node);
-                            }
+                        let argument = node.child_by_field_name("argument");
+                        if let Some(spec) = argument.and_then(|arg| sourced_path(self.text(arg))) {
+                            let spec = spec.to_owned();
+                            self.push_import(spec, Vec::new(), None, node);
                         }
                         return;
                     }

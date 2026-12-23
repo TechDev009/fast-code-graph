@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Draws twenty repositories over the fifteen languages both fcg and CodeGraph read.
+
+    wide.py <seed> [language...]   print one line per repository: language repo extensions.
+                                   Naming languages draws one repository for each.
+
+The seed is the hash of the commit that added this pool, which did not exist while the pool was
+written. Repositories fcg was developed or measured against are left out, including every one an
+earlier draw ran. Each is indexed from its root, so the config that resolves its imports is there.
+"""
+import random
+import sys
+
+# Run by an earlier draw, so no longer unseen.
+USED = {
+    "drizzle-team/drizzle-orm", "expressjs/express", "eslint/eslint", "preactjs/preact", "crossbeam-rs/crossbeam",
+    "encode/starlette", "go-gorm/gorm", "mockito/mockito", "nginx/nginx", "google/benchmark", "DapperLib/Dapper",
+    "sidekiq/sidekiq", "sinatra/sinatra", "symfony/console", "square/moshi", "cashapp/sqldelight",
+    "Alamofire/Alamofire", "http4s/http4s", "typelevel/cats", "nvim-telescope/telescope.nvim",
+    "lunarmodules/Penlight",
+    "vuejs/core", "chartjs/Chart.js", "rustls/rustls", "celery/celery", "scrapy/scrapy", "spf13/cobra",
+    "junit-team/junit-framework", "libgit2/libgit2", "gflags/gflags", "nlohmann/json", "restsharp/RestSharp",
+    "jbogard/MediatR", "faker-ruby/faker", "sebastianbergmann/phpunit", "Kotlin/kotlinx.serialization",
+    "coil-kt/coil", "onevcat/Kingfisher", "SnapKit/SnapKit", "apple/swift-argument-parser", "zio/zio",
+    "folke/lazy.nvim",
+    "reduxjs/redux-toolkit", "mochajs/mocha", "jnunemaker/httparty", "slimphp/Slim",
+}
+
+# Eight per language.
+POOL = {
+    "typescript": ("ts,tsx", ["TanStack/query", "drizzle-team/drizzle-orm",
+                              "trpc/trpc", "vuejs/core",
+                              "reduxjs/redux-toolkit", "ReactiveX/rxjs",
+                              "typeorm/typeorm", "mobxjs/mobx"]),
+    "javascript": ("js", ["expressjs/express", "chartjs/Chart.js", "moment/moment",
+                          "preactjs/preact", "socketio/socket.io", "mochajs/mocha",
+                          "eslint/eslint", "mozilla/pdf.js"]),
+    "rust": ("rs", ["BurntSushi/ripgrep", "clap-rs/clap", "crossbeam-rs/crossbeam",
+                    "hyperium/tonic", "rustls/rustls", "sharkdp/bat", "sharkdp/fd",
+                    "tokio-rs/tracing"]),
+    "python": ("py", ["psf/requests", "pallets/click", "encode/starlette",
+                      "celery/celery", "scrapy/scrapy", "aio-libs/aiohttp",
+                      "fastapi/fastapi", "pydantic/pydantic"]),
+    "go": ("go", ["spf13/cobra", "go-chi/chi", "labstack/echo", "gofiber/fiber",
+                  "uber-go/zap", "sirupsen/logrus", "charmbracelet/bubbletea",
+                  "go-gorm/gorm"]),
+    "java": ("java", ["square/retrofit", "junit-team/junit-framework",
+                      "mockito/mockito", "FasterXML/jackson-databind",
+                      "apache/commons-lang", "google/gson", "ReactiveX/RxJava",
+                      "resilience4j/resilience4j"]),
+    "c": ("c,h", ["curl/curl", "libuv/libuv", "jqlang/jq", "tmux/tmux",
+                  "nginx/nginx", "memcached/memcached", "libgit2/libgit2",
+                  "allinurl/goaccess"]),
+    "cpp": ("cc,cpp,cxx,h,hpp,hh", ["fmtlib/fmt", "gabime/spdlog", "google/googletest",
+                                    "catchorg/Catch2", "google/re2", "google/benchmark",
+                                    "nlohmann/json", "gflags/gflags"]),
+    "csharp": ("cs", ["App-vNext/Polly", "serilog/serilog", "jbogard/MediatR",
+                      "FluentValidation/FluentValidation", "DapperLib/Dapper",
+                      "restsharp/RestSharp", "AutoFixture/AutoFixture",
+                      "dotnet/BenchmarkDotNet"]),
+    "ruby": ("rb", ["sinatra/sinatra", "jekyll/jekyll", "heartcombo/devise",
+                    "sidekiq/sidekiq", "puma/puma", "faker-ruby/faker",
+                    "rubocop/rubocop", "jnunemaker/httparty"]),
+    "php": ("php", ["guzzle/guzzle", "symfony/console", "composer/composer",
+                    "Seldaek/monolog", "slimphp/Slim", "sebastianbergmann/phpunit",
+                    "thephpleague/flysystem", "briannesbitt/Carbon"]),
+    "kotlin": ("kt", ["square/okio", "square/moshi", "coil-kt/coil", "arrow-kt/arrow",
+                      "Kotlin/kotlinx.coroutines", "ktorio/ktor", "Kotlin/kotlinx.serialization",
+                      "cashapp/sqldelight"]),
+    "swift": ("swift", ["Alamofire/Alamofire", "onevcat/Kingfisher",
+                        "vapor/vapor", "apple/swift-argument-parser",
+                        "ReactiveX/RxSwift", "SnapKit/SnapKit",
+                        "pointfreeco/swift-composable-architecture", "apple/swift-nio"]),
+    "scala": ("scala", ["typelevel/cats", "zio/zio", "gatling/gatling", "http4s/http4s",
+                        "com-lihaoyi/os-lib", "circe/circe", "typelevel/fs2",
+                        "playframework/playframework"]),
+    "lua": ("lua", ["nvim-lua/plenary.nvim", "luarocks/luarocks", "folke/lazy.nvim",
+                    "hrsh7th/nvim-cmp", "lunarmodules/Penlight",
+                    "nvim-telescope/telescope.nvim", "Kong/kong", "folke/snacks.nvim"]),
+}
+
+
+def draw(seed, only=()):
+    """Per language, the repositories drawn, then the rest in the order they would replace one."""
+    rng = random.Random(seed)
+    twice = set() if only else set(rng.sample(sorted(POOL), 20 - len(POOL)))
+    drawn = {}
+    for language in only or POOL:
+        repos = POOL[language][1]
+        unused = [repo for repo in repos if repo not in USED]
+        order = rng.sample(unused, len(unused))
+        take = 2 if language in twice else 1
+        drawn[language] = order[:take], order[take:]
+    return drawn
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    for language, (picked, reserve) in draw(sys.argv[1], sys.argv[2:]).items():
+        for repo in picked:
+            print(language, repo, POOL[language][0])
+        print(f"# {language} reserve: {' '.join(reserve[:3])}")

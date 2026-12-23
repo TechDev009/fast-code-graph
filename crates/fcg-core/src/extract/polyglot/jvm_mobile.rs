@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::ir::{RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
+use crate::ir::{Lang, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 
 use super::super::shared::AstCtx;
 use super::{first_identifier_text, visibility_export_flag, PolyCtx};
@@ -41,6 +41,8 @@ impl<'a> PolyCtx<'a> {
                     let prev_scope = std::mem::take(&mut self.class_scope);
                     self.class_scope.route_prefix = self.extract_spring_class_prefix(node);
                     self.record_java_di_fields(node, idx);
+                    self.record_csharp_members(node);
+                    self.collect_java_csharp_inheritance(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), flags);
                     self.class_scope = prev_scope;
                     return;
@@ -70,6 +72,7 @@ impl<'a> PolyCtx<'a> {
                     self.maybe_record_spring_routes(node, &name);
                     let saved = (!self.var_types.is_empty()).then(|| self.var_types.clone());
                     self.record_java_param_types(node);
+                    self.record_csharp_param_types(node);
                     self.walk_children(node, Some(idx), parent_name, flags);
                     if let Some(prev) = saved {
                         self.var_types = prev;
@@ -79,6 +82,11 @@ impl<'a> PolyCtx<'a> {
                     return;
                 }
             }
+            "using_directive" if self.record_csharp_static_using(node) => return,
+            "local_function_statement" => self.record_csharp_local_function(node),
+            "object_creation_expression" if self.lang == Lang::CSharp => {
+                self.record_csharp_creation(node, enclosing_sym);
+            }
             "import_declaration" | "using_directive" => {
                 let raw = self.text(node);
                 let cleaned = raw
@@ -86,17 +94,31 @@ impl<'a> PolyCtx<'a> {
                     .trim_start_matches("import ")
                     .trim_start_matches("static ")
                     .trim_start_matches("using ")
+                    .trim_start_matches("global ")
+                    .trim_start_matches("using ")
                     .trim_end_matches(';')
                     .trim();
                 if !cleaned.is_empty() {
-                    let leaf = cleaned.rsplit('.').next().unwrap_or(cleaned);
+                    let (alias, target) = if node.kind() == "using_directive" {
+                        match cleaned.split_once('=') {
+                            Some((lhs, rhs)) => (Some(lhs.trim()), rhs.trim()),
+                            None => (None, cleaned),
+                        }
+                    } else {
+                        (None, cleaned)
+                    };
+                    let leaf = target.rsplit('.').next().unwrap_or(target);
                     let names = if leaf == "*" {
                         Vec::new()
                     } else {
-                        vec![(leaf.to_owned(), leaf.to_owned())]
+                        let local = alias.unwrap_or(leaf);
+                        if let Some(a) = alias {
+                            self.record_var_type(a, leaf);
+                        }
+                        vec![(local.to_owned(), leaf.to_owned())]
                     };
                     self.parsed.imports.push(RawImport {
-                        specifier: cleaned.to_owned(),
+                        specifier: target.to_owned(),
                         names,
                         namespace: None,
                         line: Self::line_start(node),
@@ -114,7 +136,7 @@ impl<'a> PolyCtx<'a> {
                             .get(field)
                             .or_else(|| self.class_scope.field_types.get(field))
                             .cloned()
-                            .unwrap_or_else(|| raw.to_owned())
+                            .unwrap_or_else(|| self.normalize_generic_receiver(raw))
                     });
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
@@ -124,6 +146,9 @@ impl<'a> PolyCtx<'a> {
                     });
                 }
             }
+            "local_variable_declaration" | "local_declaration_statement" => {
+                self.record_java_csharp_local_type(node);
+            }
             "invocation_expression" => {
                 if let Some(func) = node.child_by_field_name("function") {
                     self.record_generic_call(func, enclosing_sym, Self::line_start(node));
@@ -132,6 +157,59 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn record_java_csharp_local_type(&mut self, node: Node<'_>) {
+        // C# wraps `variable_declaration` inside `local_declaration_statement`.
+        let decl = if node.kind() == "local_declaration_statement" {
+            let mut cursor = node.walk();
+            let found = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "variable_declaration");
+            let Some(d) = found else { return };
+            d
+        } else {
+            node
+        };
+        let Some(ty_node) = decl.child_by_field_name("type") else {
+            return;
+        };
+        let ty_text = self.text(ty_node).trim();
+        if ty_text == "var" {
+            self.record_bound_call(decl);
+            return;
+        }
+        let ty_owned = ty_text.to_owned();
+        let mut cursor = decl.walk();
+        for child in decl.named_children(&mut cursor) {
+            if child.kind() != "variable_declarator" {
+                continue;
+            }
+            if let Some(name_node) = child.child_by_field_name("name") {
+                self.record_var_type(self.text(name_node), &ty_owned);
+            }
+        }
+    }
+
+    fn collect_java_csharp_inheritance(&mut self, class_node: Node<'_>, sym_idx: u32) {
+        let mut cursor = class_node.walk();
+        for child in class_node.named_children(&mut cursor) {
+            let is_impl = match child.kind() {
+                "superclass" | "extends_interfaces" => false,
+                "super_interfaces" | "base_list" => true,
+                _ => continue,
+            };
+            let mut inner = child.walk();
+            for ty in child.named_children(&mut inner) {
+                let raw = self.text(ty);
+                let base = raw
+                    .trim()
+                    .strip_prefix("extends ")
+                    .or_else(|| raw.trim().strip_prefix("implements "))
+                    .unwrap_or(raw);
+                self.push_supertype(sym_idx, base, is_impl, ty);
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -193,11 +271,23 @@ impl<'a> PolyCtx<'a> {
                 return;
             }
             "function_declaration" => {
-                if self.walk_named_fn(node, parent_name, inherited_flags, false) {
+                self.record_kotlin_last_param(node, self.parsed.symbols.len());
+                if self.walk_named_fn_with_params(
+                    node,
+                    parent_name,
+                    inherited_flags,
+                    false,
+                    Self::collect_kotlin_param_types,
+                ) {
                     return;
                 }
             }
+            "property_declaration" => {
+                self.collect_kotlin_property_type(node);
+                self.record_bound_call(node);
+            }
             "type_alias" => {
+                self.record_kotlin_alias(node);
                 if let Some(name) = first_identifier_text(node, self.src) {
                     let flags =
                         inherited_flags | visibility_export_flag(&self.sig_head(node), false);
@@ -210,6 +300,14 @@ impl<'a> PolyCtx<'a> {
                     );
                     return;
                 }
+            }
+            "package_header" => {
+                let header = self.text(node).trim().trim_end_matches(';');
+                header
+                    .strip_prefix("package")
+                    .unwrap_or(header)
+                    .trim()
+                    .clone_into(&mut self.parsed.kotlin.package);
             }
             "import" => {
                 let raw = self.text(node).trim();
@@ -233,10 +331,49 @@ impl<'a> PolyCtx<'a> {
                 }
                 return;
             }
-            "call_expression" => self.record_first_child_call(node, enclosing_sym),
+            "call_expression" => {
+                self.record_kotlin_lambda_call(node);
+                self.record_first_child_call(node, enclosing_sym);
+            }
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn collect_kotlin_param_types(&mut self, fn_node: Node<'_>) {
+        let mut cursor = fn_node.walk();
+        for child in fn_node.named_children(&mut cursor) {
+            if child.kind() != "function_value_parameters" {
+                continue;
+            }
+            let mut inner = child.walk();
+            for param in child.named_children(&mut inner) {
+                if param.kind() != "parameter" {
+                    continue;
+                }
+                if let (Some(name_node), Some(ty_node)) = (
+                    param.named_child(0),
+                    param
+                        .child_by_field_name("type")
+                        .or_else(|| param.named_child(1)),
+                ) {
+                    self.record_var_type(self.text(name_node), self.text(ty_node));
+                }
+            }
+        }
+    }
+
+    fn collect_kotlin_property_type(&mut self, node: Node<'_>) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if child.kind() == "variable_declaration" {
+                if let (Some(name_node), Some(ty_node)) =
+                    (child.named_child(0), child.named_child(1))
+                {
+                    self.record_var_type(self.text(name_node), self.text(ty_node));
+                }
+            }
+        }
     }
 
     pub(super) fn walk_swift(
@@ -287,7 +424,13 @@ impl<'a> PolyCtx<'a> {
                 }
             }
             "function_declaration" | "protocol_function_declaration" => {
-                if self.walk_named_fn(node, parent_name, inherited_flags, true) {
+                if self.walk_named_fn_with_params(
+                    node,
+                    parent_name,
+                    inherited_flags,
+                    true,
+                    Self::collect_swift_param_types,
+                ) {
                     return;
                 }
             }
@@ -300,7 +443,10 @@ impl<'a> PolyCtx<'a> {
                     node,
                     flags,
                 );
+                let saved = std::mem::take(&mut self.var_types);
+                self.collect_swift_param_types(node);
                 self.walk_children(node, Some(idx), parent_name, flags);
+                self.var_types = saved;
                 return;
             }
             "typealias_declaration" => {
@@ -353,8 +499,68 @@ impl<'a> PolyCtx<'a> {
                 return;
             }
             "call_expression" => self.record_first_child_call(node, enclosing_sym),
+            "property_declaration" => {
+                self.collect_swift_property_type(node);
+                self.record_bound_call(node);
+            }
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    fn collect_swift_property_type(&mut self, node: Node<'_>) {
+        // In tree-sitter-swift, `property_declaration` has `pattern` and `type_annotation`
+        // as siblings (or nested inside `pattern`).
+        let mut var_name: Option<String> = None;
+        let mut ty_text: Option<String> = None;
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "pattern" => {
+                    let id = child
+                        .child_by_field_name("bound_identifier")
+                        .or_else(|| child.named_child(0));
+                    if let Some(id_node) = id {
+                        let v = self.text(id_node).trim();
+                        if !v.is_empty() && v != "_" {
+                            var_name = Some(v.to_owned());
+                        }
+                    }
+                    let mut inner = child.walk();
+                    for sub in child.named_children(&mut inner) {
+                        if sub.kind() == "type_annotation" {
+                            ty_text =
+                                Some(self.text(sub).trim_start_matches(':').trim().to_owned());
+                        }
+                    }
+                }
+                "type_annotation" => {
+                    ty_text = Some(self.text(child).trim_start_matches(':').trim().to_owned());
+                }
+                _ => {}
+            }
+        }
+        if let (Some(v), Some(ty)) = (var_name, ty_text) {
+            self.record_var_type(&v, &ty);
+        }
+    }
+
+    fn collect_swift_param_types(&mut self, fn_node: Node<'_>) {
+        let mut cursor = fn_node.walk();
+        for child in fn_node.named_children(&mut cursor) {
+            if child.kind() != "parameter" {
+                continue;
+            }
+            let Some(name_node) = child.child_by_field_name("name") else {
+                continue;
+            };
+            let Some(ty_node) = child.child_by_field_name("type") else {
+                continue;
+            };
+            let var = self.text(name_node).trim();
+            if var != "_" {
+                self.record_var_type(var, self.text(ty_node));
+            }
+        }
     }
 }

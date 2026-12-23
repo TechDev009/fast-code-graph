@@ -43,7 +43,16 @@ impl WorkspaceResolver {
                         continue;
                     };
                     let joined = normalize_joined_path(pkg_dir, target_raw);
-                    let mapped = map_dist_to_src(&joined);
+                    let mut mapped = map_dist_to_src(&joined);
+                    // `./react` built into `dist/` is `src/react` in the repository.
+                    if let Some(rest) = subpath.strip_prefix("./") {
+                        let source = normalize_joined_path(pkg_dir, &format!("src/{rest}"));
+                        if self.probe_ts_candidates(&mapped).is_none()
+                            && self.probe_ts_candidates(&source).is_some()
+                        {
+                            mapped = source;
+                        }
+                    }
                     let full_spec = if subpath == "." {
                         pkg_name.to_owned()
                     } else if let Some(rest) = subpath.strip_prefix("./") {
@@ -51,17 +60,34 @@ impl WorkspaceResolver {
                     } else {
                         continue;
                     };
-                    self.ts_package_exports.insert(full_spec, mapped);
+                    // An unbuilt `dist/` target must not replace the source entry found above.
+                    if self.probe_ts_candidates(&mapped).is_some()
+                        || !self.ts_package_exports.contains_key(&full_spec)
+                    {
+                        self.ts_package_exports.insert(full_spec, mapped);
+                    }
                 }
             }
         }
     }
 
-    pub(super) fn load_tsconfig_paths(&mut self, repo_root: &Path) {
+    /// A package's `tsconfig.json` names aliases for the files under it.
+    pub(super) fn load_tsconfig_paths(&mut self, repo_root: &Path, files: &[String]) {
         let Ok(canon_root) = fs::canonicalize(repo_root) else {
             return;
         };
-        let mut current = Some(repo_root.join("tsconfig.json"));
+        self.load_tsconfig_chain(repo_root, &canon_root, "");
+        for scope in files
+            .iter()
+            .filter_map(|rel| rel.strip_suffix("tsconfig.json"))
+            .filter(|dir| dir.ends_with('/'))
+        {
+            self.load_tsconfig_chain(repo_root, &canon_root, scope);
+        }
+    }
+
+    fn load_tsconfig_chain(&mut self, repo_root: &Path, canon_root: &Path, scope: &str) {
+        let mut current = Some(repo_root.join(scope).join("tsconfig.json"));
         let mut depth = 0usize;
         while let Some(path) = current {
             if depth >= 6 || !path.is_file() {
@@ -71,7 +97,7 @@ impl WorkspaceResolver {
             let Ok(canon_path) = fs::canonicalize(&path) else {
                 break;
             };
-            if !canon_path.starts_with(&canon_root) {
+            if !canon_path.starts_with(canon_root) {
                 break;
             }
             depth += 1;
@@ -104,17 +130,10 @@ impl WorkspaceResolver {
                         else {
                             continue;
                         };
-                        let alias_prefix = alias.trim_end_matches('*');
-                        let target_prefix = first.trim_end_matches('*');
-                        let mut joined =
-                            normalize_joined_path(&rel_base.join(base_url), target_prefix);
-                        // Normalizing drops the separator that `@/*` -> `./src/*` depends on.
-                        let takes_path = first.ends_with('*')
-                            && (target_prefix.is_empty() || target_prefix.ends_with('/'));
-                        if takes_path && !joined.is_empty() {
-                            joined.push('/');
-                        }
-                        self.ts_path_aliases.push((alias_prefix.to_owned(), joined));
+                        // Normalizing keeps `*`, which may stand anywhere in the target.
+                        let target = normalize_joined_path(&rel_base.join(base_url), first);
+                        self.ts_path_aliases
+                            .push((scope.to_owned(), alias.clone(), target));
                     }
                 }
             }

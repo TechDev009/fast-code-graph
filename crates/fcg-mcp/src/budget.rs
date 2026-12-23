@@ -340,7 +340,8 @@ pub(crate) fn format_explore_json_budgeted(
         .entries
         .len()
         .saturating_add(result.slices.len())
-        .saturating_add(result.related.len());
+        .saturating_add(result.related.len())
+        .saturating_add(result.callees.len());
 
     let (mut base, avail) = init_budgeted_envelope(
         &[
@@ -348,6 +349,7 @@ pub(crate) fn format_explore_json_budgeted(
             ("entries", Value::Array(Vec::new())),
             ("slices", Value::Array(Vec::new())),
             ("related", Value::Array(Vec::new())),
+            ("callees", Value::Array(Vec::new())),
         ],
         result.hidden_tests,
         total_items,
@@ -361,7 +363,7 @@ pub(crate) fn format_explore_json_budgeted(
         serde_json::to_string(&kept_entries).map_or(2, |s| s.len().saturating_sub(2));
 
     let rem_after_entries = avail.saturating_sub(entries_used);
-    let slice_budget = if result.related.is_empty() {
+    let slice_budget = if result.related.is_empty() && result.callees.is_empty() {
         rem_after_entries
     } else {
         rem_after_entries * 65 / 100
@@ -372,10 +374,15 @@ pub(crate) fn format_explore_json_budgeted(
 
     let rel_budget = rem_after_entries.saturating_sub(slices_used);
     let (kept_related, omitted_related) = budget_json_items(&result.related, rel_budget);
+    let related_used =
+        serde_json::to_string(&kept_related).map_or(2, |s| s.len().saturating_sub(2));
+    let (kept_callees, omitted_callees) =
+        budget_json_items(&result.callees, rel_budget.saturating_sub(related_used));
 
     let omitted = omitted_entries
         .saturating_add(omitted_slices)
-        .saturating_add(omitted_related);
+        .saturating_add(omitted_related)
+        .saturating_add(omitted_callees);
 
     base.insert("entries".to_owned(), Value::Array(kept_entries));
     base.insert(
@@ -383,6 +390,7 @@ pub(crate) fn format_explore_json_budgeted(
         serde_json::to_value(kept_slices).unwrap_or(Value::Array(Vec::new())),
     );
     base.insert("related".to_owned(), Value::Array(kept_related));
+    base.insert("callees".to_owned(), Value::Array(kept_callees));
     base.insert(
         "truncated".to_owned(),
         Value::Bool(query_clipped || slice_clipped || omitted > 0),

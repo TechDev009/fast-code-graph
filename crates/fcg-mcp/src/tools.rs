@@ -92,7 +92,7 @@ pub(crate) fn handle_tool_call(
                 usize::try_from(args.get("maxEntries").and_then(Value::as_u64).unwrap_or(4))
                     .unwrap_or(4);
             let hops =
-                u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(2)).unwrap_or(2);
+                u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
             let include_tests = args
                 .get("includeTests")
                 .and_then(Value::as_bool)
@@ -278,6 +278,11 @@ pub(crate) fn handle_tool_call(
                 let (hits, hidden_tests) = engine
                     .impact(target, direction, hops, include_tests)
                     .map_err(|e| (-32000, format!("impact error: {e}")))?;
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok());
+                let json_hits = &hits[..hits.len().min(limit.unwrap_or(usize::MAX))];
                 if bundle {
                     let slices = if target.starts_with("git:") {
                         Vec::new()
@@ -289,7 +294,7 @@ pub(crate) fn handle_tool_call(
                             format_impact_bundle_json_budgeted(
                                 target,
                                 &slices,
-                                &hits,
+                                json_hits,
                                 hidden_tests,
                                 &fresh_snap,
                                 max_tokens,
@@ -299,7 +304,14 @@ pub(crate) fn handle_tool_call(
                     } else {
                         let body_budget = max_tokens.saturating_sub(banner_tokens);
                         let formatted = if slices.is_empty() {
-                            engine.format_impact(target, hops, &hits, hidden_tests, body_budget)
+                            engine.format_impact(
+                                target,
+                                hops,
+                                &hits,
+                                hidden_tests,
+                                body_budget,
+                                limit,
+                            )
                         } else {
                             let slice_budget = (body_budget * 55 / 100).min(body_budget);
                             let slice_txt =
@@ -313,6 +325,7 @@ pub(crate) fn handle_tool_call(
                                     &hits,
                                     hidden_tests,
                                     impact_budget,
+                                    limit,
                                 );
                                 format!("{slice_txt}\n{impact_txt}")
                             } else {
@@ -325,7 +338,7 @@ pub(crate) fn handle_tool_call(
                     (
                         format_list_json_budgeted(
                             "hits",
-                            &hits,
+                            json_hits,
                             json!({
                                 "target": target,
                                 "total": hits.len(),
@@ -338,10 +351,22 @@ pub(crate) fn handle_tool_call(
                     )
                 } else {
                     let body_budget = max_tokens.saturating_sub(banner_tokens);
-                    (
-                        engine.format_impact(target, hops, &hits, hidden_tests, body_budget),
-                        Some(max_tokens),
-                    )
+                    let mentions = match direction {
+                        ImpactDirection::Callees => Vec::new(),
+                        _ => engine
+                            .mentions(target, include_tests)
+                            .map_err(|e| (-32000, format!("impact error: {e}")))?,
+                    };
+                    let text = engine.format_impact_with_mentions(
+                        target,
+                        hops,
+                        &hits,
+                        hidden_tests,
+                        body_budget,
+                        limit,
+                        &mentions,
+                    );
+                    (text, Some(max_tokens))
                 }
             }
         }
