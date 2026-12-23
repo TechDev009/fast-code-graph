@@ -1,0 +1,114 @@
+name: Benchmark random
+
+# The same comparison as benchmark-languages.yml on repositories drawn at random, as a check that
+# fixes made for those ten carry over. It downloads and runs third-party code, so it starts only by
+# hand: from the Actions tab, or by putting the `benchmark-random` label on a pull request.
+# It holds no secrets and a read-only token.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# The label is part of the group, so labelling a pull request for something else cancels nothing.
+concurrency:
+  group: benchmark-random-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  languages:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-random'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # Five languages and one repository in each, drawn at random (seed 1526851043) from
+        # repositories fcg had never been run against. Shell was drawn too, but its repository keeps
+        # its code in `.bash` files, which the answer key cannot read, so JavaScript was drawn instead.
+        include:
+          - { name: kotlin-koin, repo: InsertKoinIO/koin, sha: 992804d6198c38d23115a558eb062ec73b66a948, dir: ., exts: kt }
+          - { name: typescript-hono, repo: honojs/hono, sha: 602ee7762c7fe2e1152a64ab963fdd38f190c0a7, dir: ., exts: ts }
+          - { name: csharp-automapper, repo: AutoMapper/AutoMapper, sha: 6fb123e235695267d63355a5871773c206db200b, dir: ., exts: cs }
+          - { name: rust-axum, repo: tokio-rs/axum, sha: 6627d33b94464b7393b243dc6ed6d928e4a2e4e7, dir: ., exts: rs }
+          - { name: javascript-webpack, repo: webpack/webpack, sha: a4027f66c9c4378c805361bd4ebd63fbaa93a295, dir: lib, exts: js, drop: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rust-analyzer
+      - name: Build fcg
+        run: cargo build --release --locked -p fcg-cli
+      - name: Fetch tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -qq -y universal-ctags >/dev/null
+          sudo ln -sf "$(rustup which rust-analyzer)" /usr/local/bin/rust-analyzer
+          bench/ci/setup.sh "$RUNNER_TEMP/bench"
+          cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"
+      - name: Fetch the repository
+        env:
+          NAME: ${{ matrix.name }}
+          REPO: ${{ matrix.repo }}
+          SHA: ${{ matrix.sha }}
+          DIR: ${{ matrix.dir }}
+          DROP: ${{ matrix.drop }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          b=$RUNNER_TEMP/bench
+          git init --quiet "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" fetch --quiet --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/src" checkout --quiet FETCH_HEAD
+          rm -rf "$RUNNER_TEMP/src/.git"
+          corpus=$b/languages/$NAME
+          mkdir -p "$b/languages"
+          from=$RUNNER_TEMP/src
+          if [ "$DIR" != . ]; then from=$from/$DIR; fi  # `mv src/.` is refused
+          mv "$from" "$corpus"
+          if [ -n "$DROP" ]; then rm -rf "${corpus:?}/$DROP"; fi
+          git -C "$corpus" init --quiet
+          git -C "$corpus" add --all
+          git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
+          python3 bench/languages.py key "$corpus" "$EXTS"
+      - name: Fetch this language's server
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          b=$RUNNER_TEMP/bench
+          export PATH=$b/uv/bin:$PATH UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python
+          cp -r "$b/languages/$NAME" "$RUNNER_TEMP/warm-language"
+          cd "$RUNNER_TEMP/warm-language"
+          timeout 900 "$b/tools/serena/v/bin/serena" project index . < <(yes) || echo "serena warm-up failed; its cells may be n/a"
+      - name: Run with the network removed
+        env:
+          NAME: ${{ matrix.name }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          b=$RUNNER_TEMP/bench
+          export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python UV_OFFLINE=1
+          python3 -u bench/languages.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --out "$b/results.json" \
+              --corpus "$NAME=$b/languages/$NAME:$EXTS"
+          SCRIPT
+          # A new network namespace has no route out; only loopback is brought up.
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" "NAME=$4" "EXTS=$5" bash "$3/run.sh"' \
+            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$NAME" "$EXTS"
+      - name: Print results
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/bench/results.json
+          [ -f "$f" ] && echo "RESULT results.json $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-random-${{ matrix.name }}
+          path: ${{ runner.temp }}/bench/results.json
+          if-no-files-found: ignore
