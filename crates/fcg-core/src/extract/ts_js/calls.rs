@@ -219,6 +219,8 @@ impl<'a> ExtractCtx<'a> {
                                 .cloned()
                                 .unwrap_or_else(|| raw.to_owned()),
                         )
+                    } else if self.is_require(o) {
+                        Some(self.text(o).to_owned())
                     } else if o.kind() == "member_expression" {
                         // Resolve DI field calls: `this.billingService.charge()` -> `BillingService`
                         let is_this = o

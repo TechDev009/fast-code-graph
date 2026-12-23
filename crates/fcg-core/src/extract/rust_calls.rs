@@ -302,6 +302,18 @@ impl RustExtractCtx<'_> {
 
     /// `crate::task::coop::poll()` depends on `coop` as much as a `use` of it would.
     fn record_module_path(&mut self, path: &str, line: u32) {
+        if path == "crate" {
+            if !self.parsed.imports.iter().any(|i| i.specifier == path) {
+                self.parsed.imports.push(RawImport {
+                    specifier: path.to_owned(),
+                    names: Vec::new(),
+                    namespace: Some(path.to_owned()),
+                    line,
+                    is_type_only: false,
+                });
+            }
+            return;
+        }
         let Some((prefix, last)) = path.rsplit_once("::") else {
             return;
         };

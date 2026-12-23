@@ -2,10 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::resolve::CallerScope;
+use super::resolve::{names_one_thing, CallerScope};
 use super::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::SymbolKind;
+use crate::ir::{Lang, SymbolKind};
 
 const MAX_DEPTH: usize = 8;
 
@@ -71,6 +71,79 @@ impl<'a> Inheritance<'a> {
             return near;
         }
         self.bases.get(ty).cloned().unwrap_or_default()
+    }
+
+    /// The methods a `recv.callee()` of unknown type may be guessed to reach: one method with a
+    /// distinctive name, or one that an interface declares and every other candidate implements.
+    /// Where `new` builds a type, a class that merely shares the name cannot be what is called.
+    pub(crate) fn one_method(
+        &self,
+        recv: &str,
+        (callee, lang): (&str, Lang),
+        symbols: &[BuildSymbol],
+        named: &HashMap<String, Vec<SymbolId>>,
+        scope: &CallerScope<'_>,
+    ) -> Vec<SymbolId> {
+        if !names_one_thing(recv, callee) {
+            return Vec::new();
+        }
+        // Python or TypeScript builds a type by calling its name, so there it stays a candidate.
+        let types_called = !matches!(lang, Lang::CSharp | Lang::Java);
+        let methods: Vec<SymbolId> = named
+            .get(callee)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| {
+                let kind = symbols[id.index()].kind;
+                types_called || matches!(kind, SymbolKind::Function | SymbolKind::Method)
+            })
+            .collect();
+        let owners: Option<Vec<&str>> = methods
+            .iter()
+            .map(|id| symbols[id.index()].parent.as_deref())
+            .collect();
+        let Some(owners) = owners.filter(|_| methods.len() <= MAX_HEURISTIC_TARGETS) else {
+            return Vec::new();
+        };
+        let is_interface = |name: &str| {
+            named.get(name).into_iter().flatten().any(|id| {
+                matches!(
+                    symbols[id.index()].kind,
+                    SymbolKind::Interface | SymbolKind::Trait
+                )
+            })
+        };
+        let family = methods.len() == 1
+            || owners.iter().any(|&root| {
+                is_interface(root)
+                    && owners
+                        .iter()
+                        .all(|&owner| owner == root || self.lineage(owner, scope).contains(&root))
+            });
+        if family {
+            methods
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// `ty` and its ancestors, nearest first.
+    pub(crate) fn lineage<'s>(&self, ty: &'s str, scope: &CallerScope<'_>) -> Vec<&'s str>
+    where
+        'a: 's,
+    {
+        let mut seen: Vec<&'s str> = vec![ty];
+        let mut next = 0;
+        while next < seen.len() && seen.len() <= MAX_DEPTH {
+            for base in self.first_level(seen[next], next == 0, scope) {
+                if !seen.contains(&base) {
+                    seen.push(base);
+                }
+            }
+            next += 1;
+        }
+        seen
     }
 
     /// The methods a bare call inside `class` names: its own, those `near` the caller first, else

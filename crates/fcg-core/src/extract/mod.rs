@@ -116,6 +116,10 @@ pub fn extract_file(rel_path: &str, bytes: &[u8], ast_eligible: bool) -> ParsedF
         return pf;
     }
 
+    if rel_path.ends_with(".csproj") || rel_path.ends_with(".props") {
+        return structured::extract_project_file(lang, bytes);
+    }
+
     if lang.is_polyglot_ast() {
         return polyglot::extract_polyglot(lang, bytes);
     }

@@ -5,6 +5,11 @@ pub const SYM_FLAG_IS_TEST: u8 = 1 << 1;
 pub const SYM_FLAG_DEFAULT_EXPORT: u8 = 1 << 2;
 pub const SYM_FLAG_TAURI_CMD: u8 = 1 << 3;
 
+/// C# marks carried in `RawCall::receiver` and `RawImport::namespace`. Keywords, so no name clashes.
+pub const CSHARP_NEW: &str = "new";
+pub const CSHARP_STATIC_USING: &str = "using static";
+pub const CSHARP_GLOBAL_STATIC_USING: &str = "global using static";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Lang {
@@ -181,7 +186,9 @@ impl Lang {
         let file_name = lower.rsplit('/').next().unwrap_or(&lower);
         lower.contains("/test/")
             || lower.contains("/tests/")
-            || lower.contains("/__tests__/")
+            // A .NET test project's folder: `App.Tests/`, `IntegrationTests/`, never `Contests/`.
+        || file_name.ends_with(".cs") && rel_path.split('/').rev().skip(1).any(|d| d.ends_with("Tests"))
+        || lower.contains("/__tests__/")
             || lower.contains("/spec/")
             || lower.starts_with("test/")
             || lower.starts_with("tests/")

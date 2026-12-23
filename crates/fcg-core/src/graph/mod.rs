@@ -1,6 +1,7 @@
 mod build;
 mod codec;
 mod cpp_headers;
+mod csharp;
 mod dispatch;
 mod export;
 mod impact;

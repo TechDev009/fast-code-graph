@@ -10,7 +10,7 @@ mod systems;
 mod web_shell;
 
 use crate::returns::{declared_return, extract_ident_and_type, pending};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tree_sitter::{Language, Node, Parser};
 
@@ -62,8 +62,10 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
         var_types: HashMap::new(),
         fn_return_types: HashMap::new(),
         go_grpc_servers: HashMap::new(),
+        local_functions: HashSet::new(),
     };
     ctx.walk(tree.root_node(), None, None, 0);
+    ctx.drop_csharp_local_calls();
     parsed
 }
 
@@ -99,6 +101,7 @@ pub(super) struct PolyCtx<'a> {
     pub(super) var_types: HashMap<String, String>,
     pub(super) fn_return_types: HashMap<String, String>,
     pub(super) go_grpc_servers: HashMap<String, String>,
+    pub(super) local_functions: HashSet<String>,
 }
 
 super::shared::impl_ast_ctx!(PolyCtx, walk);

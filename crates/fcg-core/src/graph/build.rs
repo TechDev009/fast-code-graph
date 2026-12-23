@@ -1,6 +1,6 @@
 use crate::graph::dispatch::TraitDispatch;
 use crate::graph::producers::Producers;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::ids::{FileId, SymbolId};
@@ -12,14 +12,15 @@ use crate::resolve::WorkspaceResolver;
 
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::cpp_headers::CppIncludes;
+use super::csharp::{constructs, may_extend, CSharp};
 use super::inherit::Inheritance;
 use super::kotlin::KotlinPackages;
-use super::lookup::{exported_namespace, ScopedLookup};
+use super::lookup::{drop_uncallable, exported_namespace, glob_hits, ScopedLookup};
 use super::overlay::apply_overlay_edges;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, build_reexport_edges, calls_outside_repo,
     file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
-    names_one_shell_function, names_one_thing, push_dispatch_edges, push_resolved_edges,
+    names_one_shell_function, push_dispatch_edges, push_resolved_edges,
     resolve_canonical_route_targets, resolve_exported_symbol, resolve_import_for_lang,
     tauri_targets, CallerScope,
 };
@@ -217,6 +218,7 @@ impl CodeGraph {
 
         let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
         let kotlin = KotlinPackages::new(parsed_files, &symbols, &by_parent_name, &local_to_global);
+        let csharp = CSharp::new(parsed_files);
         let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases)
             .with_php_traits(&symbols, &files);
         let mut cpp = CppIncludes::new(&resolver, parsed_files);
@@ -380,7 +382,16 @@ impl CodeGraph {
                     .and_then(|idx| local_to_global[fidx].get(idx as usize).copied())
                     .unwrap_or(file_sym);
                 let caller_class = symbols[caller_sym.index()].parent.as_deref();
-                let call = &cpp.settle_field(file_id, call, caller_class);
+                let call = cpp.settle_field(file_id, call, caller_class);
+                let (call, is_value) = csharp.settle(
+                    file_id,
+                    call,
+                    caller_class,
+                    &inheritance,
+                    &scope,
+                    &global_by_name,
+                );
+                let call = &call;
                 let is_test = (symbols[caller_sym.index()].flags & SYM_FLAG_IS_TEST) != 0;
                 let edge_flags = if is_test { EDGE_FLAG_IS_TEST } else { 0 };
                 let edge_kind = if is_test {
@@ -485,33 +496,18 @@ impl CodeGraph {
                 }
 
                 if call.receiver.is_none() && pf.lang != Lang::Rust && !glob_fids.is_empty() {
-                    let glob_hits: Vec<SymbolId> = glob_fids
-                        .iter()
-                        .flat_map(|&gfid| {
-                            let key = (gfid, call.callee.clone());
-                            file_export_collisions.get(&key).map_or_else(
-                                || {
-                                    resolve_exported_symbol(
-                                        gfid,
-                                        &call.callee,
-                                        &file_exports,
-                                        &reexport_edges,
-                                        0,
-                                    )
-                                    .into_iter()
-                                    .collect()
-                                },
-                                |dups| dups.clone(),
-                            )
-                        })
-                        .collect::<BTreeSet<SymbolId>>()
-                        .into_iter()
-                        .collect();
-                    if !glob_hits.is_empty() && glob_hits.len() <= MAX_HEURISTIC_TARGETS {
+                    let hits = glob_hits(
+                        &glob_fids,
+                        &call.callee,
+                        &file_export_collisions,
+                        &file_exports,
+                        &reexport_edges,
+                    );
+                    if !hits.is_empty() && hits.len() <= MAX_HEURISTIC_TARGETS {
                         push_resolved_edges(
                             &mut raw_edges,
                             caller_sym,
-                            &glob_hits,
+                            &hits,
                             call.line,
                             edge_kind,
                             edge_flags,
@@ -663,29 +659,13 @@ impl CodeGraph {
                     continue;
                 }
 
-                // C# reaches an inherited method, or one in another `partial` part, by its bare name.
-                if pf.lang == Lang::CSharp
-                    && matches!(call.receiver.as_deref(), None | Some("this"))
-                {
-                    let members = symbols[caller_sym.index()]
-                        .parent
-                        .as_deref()
-                        .and_then(|class| {
-                            let in_csharp = |t: SymbolId| {
-                                let file = symbols[t.index()].file_id;
-                                parsed_files[file.index()].1.lang == Lang::CSharp
-                                    && scope.may_call(file)
-                            };
-                            let near = |file| scope.is_near(file);
-                            inheritance.members(
-                                (class, &call.callee),
-                                &scope,
-                                &symbols,
-                                in_csharp,
-                                near,
-                            )
-                        });
-                    if let Some(targets) = members.filter(|targets| !targets.is_empty()) {
+                // C#: an inherited or `partial` method by its bare name, or an extension of the receiver.
+                if pf.lang == Lang::CSharp {
+                    let class = symbols[caller_sym.index()].parent.as_deref();
+                    let named = global_by_name.get(&call.callee);
+                    let targets =
+                        csharp.targets(call, class, &inheritance, named, &symbols, &scope);
+                    if !targets.is_empty() || constructs(call) {
                         push_resolved_edges(
                             &mut raw_edges,
                             caller_sym,
@@ -781,14 +761,32 @@ impl CodeGraph {
                             | Lang::Toml
                     );
                     let receiver = call.receiver.as_deref();
-                    if !calls_outside_repo(receiver, &call.callee, &external_names, &global_by_name)
-                    {
+                    let outside = !is_value
+                        && calls_outside_repo(
+                            receiver,
+                            &call.callee,
+                            &external_names,
+                            &global_by_name,
+                        );
+                    // An outside type can still carry this repository's C# extension methods.
+                    if !outside || pf.lang == Lang::CSharp {
+                        let guessed = receiver.map_or_else(Vec::new, |recv| {
+                            inheritance.one_method(
+                                recv,
+                                (call.callee.as_str(), pf.lang),
+                                &symbols,
+                                &global_by_name,
+                                &scope,
+                            )
+                        });
                         let mut filtered: Vec<(SymbolId, u8)> = Vec::new();
                         for &target_sym in cands_slice {
                             if filtered.len() > MAX_HEURISTIC_TARGETS {
                                 break;
                             }
-                            if target_sym == caller_sym {
+                            if target_sym == caller_sym
+                                || outside && !may_extend(&symbols[target_sym.index()], call)
+                            {
                                 continue;
                             }
                             let target = &symbols[target_sym.index()];
@@ -816,10 +814,7 @@ impl CodeGraph {
                             let is_local_or_imported = scope.is_near(target.file_id);
 
                             if let Some(recv) = call.receiver.as_deref() {
-                                let only_one = cands.len() == 1
-                                    && target.parent.is_some()
-                                    && names_one_thing(recv, &call.callee);
-                                if !is_local_or_imported && !only_one {
+                                if !is_local_or_imported && !guessed.contains(&target_sym) {
                                     continue;
                                 }
                                 if target.parent.is_none() {
@@ -977,6 +972,7 @@ impl CodeGraph {
         }
 
         let num_syms = symbols.len();
+        drop_uncallable(&mut raw_edges, &symbols, parsed_files);
         let (fwd_offsets, fwd_edges) = build_csr(num_syms, &raw_edges, false);
         let (rev_offsets, rev_edges) = build_csr(num_syms, &raw_edges, true);
 

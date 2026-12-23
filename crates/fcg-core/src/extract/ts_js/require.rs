@@ -25,6 +25,10 @@ impl ExtractCtx<'_> {
 
     /// `x = require(..)` is a namespace; `{ a, b: c } = require(..)` and `a = require(..).a` are names.
     fn require_bindings(&self, call: Node<'_>) -> Option<Bindings> {
+        // `require(..).f()`: the call's text is the receiver, bound like a namespace.
+        if self.is_called_on(call) {
+            return Some((Vec::new(), Some(self.text(call).to_owned())));
+        }
         let mut value = call;
         let mut member = None;
         if let Some(parent) = call.parent().filter(|p| p.kind() == "member_expression") {
@@ -45,6 +49,23 @@ impl ExtractCtx<'_> {
             ("object_pattern", None) => Some((self.destructured_names(binding), None)),
             _ => None,
         }
+    }
+
+    pub(super) fn is_require(&self, node: Node<'_>) -> bool {
+        node.kind() == "call_expression"
+            && node
+                .child_by_field_name("function")
+                .is_some_and(|f| self.text(f) == "require")
+    }
+
+    fn is_called_on(&self, call: Node<'_>) -> bool {
+        call.parent()
+            .filter(|p| p.kind() == "member_expression")
+            .is_some_and(|member| {
+                member
+                    .parent()
+                    .is_some_and(|outer| outer.child_by_field_name("function") == Some(member))
+            })
     }
 
     fn destructured_names(&self, pattern: Node<'_>) -> Vec<(String, String)> {

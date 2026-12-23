@@ -1,6 +1,6 @@
 use tree_sitter::Node;
 
-use crate::ir::{RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
+use crate::ir::{Lang, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST};
 
 use super::super::shared::AstCtx;
 use super::{first_identifier_text, visibility_export_flag, PolyCtx};
@@ -81,6 +81,11 @@ impl<'a> PolyCtx<'a> {
                     }
                     return;
                 }
+            }
+            "using_directive" if self.record_csharp_static_using(node) => return,
+            "local_function_statement" => self.record_csharp_local_function(node),
+            "object_creation_expression" if self.lang == Lang::CSharp => {
+                self.record_csharp_creation(node, enclosing_sym);
             }
             "import_declaration" | "using_directive" => {
                 let raw = self.text(node);

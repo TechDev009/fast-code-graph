@@ -1,9 +1,11 @@
-//! Looking a name up through barrels, and near a file when too many files define it.
+//! Looking a name up through barrels, near a file, or among glob imports, and what cannot be called.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::types::{ReexportMap, MAX_HEURISTIC_CANDIDATES};
+use super::resolve::resolve_exported_symbol;
+use super::types::{BuildSymbol, EdgeKind, PackedEdge, ReexportMap, MAX_HEURISTIC_CANDIDATES};
 use crate::ids::{FileId, SymbolId};
+use crate::ir::{Lang, ParsedFile, SymbolKind};
 
 /// The module behind a name that a barrel passes on as `export * as name from "./m"`.
 ///
@@ -70,4 +72,38 @@ impl ScopedLookup<'_> {
         out.dedup();
         out
     }
+}
+
+/// What the files imported with `*` export under `callee`.
+pub(super) fn glob_hits<'a>(
+    files: impl IntoIterator<Item = &'a FileId>,
+    callee: &str,
+    collisions: &HashMap<(FileId, String), Vec<SymbolId>>,
+    exports: &HashMap<(FileId, String), SymbolId>,
+    reexports: &ReexportMap,
+) -> Vec<SymbolId> {
+    let found: BTreeSet<SymbolId> = files
+        .into_iter()
+        .flat_map(|&file| match collisions.get(&(file, callee.to_owned())) {
+            Some(same_name) => same_name.clone(),
+            None => resolve_exported_symbol(file, callee, exports, reexports, 0)
+                .into_iter()
+                .collect(),
+        })
+        .collect();
+    found.into_iter().collect()
+}
+
+/// Rust cannot call a type alias or an associated type: `Ok(..)` is the prelude's, not `type Ok`.
+pub(super) fn drop_uncallable(
+    edges: &mut Vec<(SymbolId, PackedEdge)>,
+    symbols: &[BuildSymbol],
+    parsed_files: &[(String, ParsedFile)],
+) {
+    edges.retain(|(_, edge)| {
+        let target = &symbols[edge.target.index()];
+        !(matches!(edge.kind, EdgeKind::Calls | EdgeKind::TestedBy)
+            && target.kind == SymbolKind::TypeAlias
+            && parsed_files[target.file_id.index()].1.lang == Lang::Rust)
+    });
 }

@@ -30,6 +30,15 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   package), and a class is no longer lost when annotations with arguments precede a `protected constructor()`.
 - Kotlin: a bare call inside a trailing lambda reaches a method of the lambda's receiver, when the function taking
   it is declared in the repository and visible by import or package, and all its declarations name one receiver.
+- C#: extension methods are linked to receivers of the type they extend, which typed parameters and fields had
+  stopped doing; a member inherited from a base class is no longer mistaken for an outside type; and `.cs` files in a
+  `*Tests` folder count as tests.
+- A long, multi-word method that an interface or trait declares and implementers define is now linked from
+  receivers of unknown type, as a weak match.
+- C#: `new T()` now counts as a use of `T`, `using static` (also from the `.csproj`) brings a type's methods into
+  reach, and a test class that shares a method's name no longer hides the method.
+- Rust: `Ok(..)` and `Err(..)` no longer link to an associated `type Ok` or `type Err`. A type alias cannot be called.
+- Rust `crate::f()` reaches the crate root, and JavaScript `require(..).f()` reaches the required module.
 - `var s = new Svc();` types `s` in Java, C#, C++ and Scala, so `s.run()` reaches `Svc`. A chain such as
   `new Builder().build()` is not typed as `Builder`.
 - Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command
