@@ -8,6 +8,7 @@ use crate::graph::{AffectedTestsResult, GraphExport, ImpactDirection, ImpactHit,
 use crate::ids::{FileId, SymbolId};
 use crate::seeds::{file_seeds, resolve_graph_seeds, resolve_graph_seeds_filtered};
 
+use super::mentions::{write_mentions, Mention};
 use super::Engine;
 
 impl Engine {
@@ -303,6 +304,22 @@ impl Engine {
         max_tokens: usize,
         limit: Option<usize>,
     ) -> String {
+        self.format_impact_with_mentions(target, hops, hits, hidden_tests, max_tokens, limit, &[])
+    }
+
+    /// `format_impact`, followed by the calls of the name that are tied to no definition.
+    // fcg-allow(unjustifiedAllow): mirrors format_impact with one more section
+    #[allow(clippy::too_many_arguments)]
+    pub fn format_impact_with_mentions(
+        &self,
+        target: &str,
+        hops: u8,
+        hits: &[ImpactHit],
+        hidden_tests: usize,
+        max_tokens: usize,
+        limit: Option<usize>,
+        mentions: &[Mention],
+    ) -> String {
         let mut header = format!(
             "# fcg_impact target={target} hops={hops} hits={}",
             hits.len()
@@ -320,6 +337,7 @@ impl Engine {
             }
         }
         w.omit(rows.len() - asked);
+        write_mentions(&mut w, mentions);
         let mut notes = Vec::new();
         if asked < rows.len() {
             notes.push("raise limit for the rest".to_owned());

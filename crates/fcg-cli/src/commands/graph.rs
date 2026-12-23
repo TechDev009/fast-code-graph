@@ -161,15 +161,20 @@ pub(crate) fn run_impact(opts: ImpactOpts<'_>) -> Result<(), FcgError> {
             serde_json::to_string_pretty(json_hits).unwrap_or_default()
         );
     } else {
+        let mentions = match direction {
+            ImpactDirection::Callees => Vec::new(),
+            _ => engine.mentions(opts.target, opts.include_tests)?,
+        };
         print!(
             "{}",
-            engine.format_impact(
+            engine.format_impact_with_mentions(
                 opts.target,
                 opts.hops,
                 &hits,
                 hidden_tests,
                 opts.max_tokens,
-                opts.limit
+                opts.limit,
+                &mentions,
             )
         );
     }

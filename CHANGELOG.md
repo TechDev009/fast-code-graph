@@ -37,6 +37,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   `*Tests` folder count as tests.
 - A long, multi-word method that an interface or trait declares and implementers define is now linked from
   receivers of unknown type, as a weak match.
+- `fcg impact` (and `fcg_impact`) now ends with an `unresolved` list for a function or method: calls of the name
+  that the graph ties to no definition. They are leads to check, not callers; JSON output is unchanged.
 - C#: `new T()` now counts as a use of `T`, `using static` (also from the `.csproj`) brings a type's methods into
   reach, and a test class that shares a method's name no longer hides the method.
 - Rust: `Ok(..)` and `Err(..)` no longer link to an associated `type Ok` or `type Err`. A type alias cannot be called.

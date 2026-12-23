@@ -351,10 +351,22 @@ pub(crate) fn handle_tool_call(
                     )
                 } else {
                     let body_budget = max_tokens.saturating_sub(banner_tokens);
-                    (
-                        engine.format_impact(target, hops, &hits, hidden_tests, body_budget, limit),
-                        Some(max_tokens),
-                    )
+                    let mentions = match direction {
+                        ImpactDirection::Callees => Vec::new(),
+                        _ => engine
+                            .mentions(target, include_tests)
+                            .map_err(|e| (-32000, format!("impact error: {e}")))?,
+                    };
+                    let text = engine.format_impact_with_mentions(
+                        target,
+                        hops,
+                        &hits,
+                        hidden_tests,
+                        body_budget,
+                        limit,
+                        &mentions,
+                    );
+                    (text, Some(max_tokens))
                 }
             }
         }
