@@ -422,9 +422,13 @@ impl CallerScope<'_> {
             || same_parent_dir(self.rel_path, &self.files[target.index()])
     }
 
-    /// Production code does not call into tests.
+    /// Production code does not call into tests. Inside a crate's `src/`, though, Rust ships test
+    /// helpers as ordinary library modules (`actix_web::test`), so a `test` name proves nothing.
     pub(crate) fn may_call(&self, target: FileId) -> bool {
-        self.is_test || !Lang::is_test_path(&self.files[target.index()])
+        let path = &self.files[target.index()];
+        let rust_library =
+            path.ends_with(".rs") && (path.starts_with("src/") || path.contains("/src/"));
+        self.is_test || rust_library || !Lang::is_test_path(path)
     }
 
     /// `recv.callee()` matched on the parent's name. A lowercase receiver is a variable, so it

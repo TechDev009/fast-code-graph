@@ -17,6 +17,10 @@ impl WorkspaceResolver {
     ) -> Option<FileId> {
         match lang {
             Lang::Rust => {
+                // `mod foo;` names the module itself, whether it is `foo.rs` or `foo/mod.rs`.
+                if specifier.starts_with("mod::") {
+                    return self.resolve_rust_import(from_file, specifier);
+                }
                 let full = format!("{specifier}::{leaf}");
                 let full = self.resolve_rust_import(from_file, &full)?;
                 // Walking stops at the deepest module, so an item leaves the answer at its parent.

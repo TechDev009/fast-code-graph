@@ -170,3 +170,35 @@ fn calls_resolve_from_mod_rs_turbofish_and_macro_rules() {
         );
     }
 }
+
+/// Test support that ships in the library (`actix_web::test`) and a module shared by examples.
+#[test]
+fn library_test_modules_and_example_modules_are_callable() {
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.0.0\"\n"),
+        ("src/lib.rs", "pub mod app;\npub mod test;\n"),
+        ("src/test/mod.rs", "mod test_request;\npub use self::test_request::TestRequest;\n"),
+        (
+            "src/test/test_request.rs",
+            "pub struct TestRequest;\nimpl TestRequest {\n    pub fn with_uri(_u: &str) -> TestRequest { TestRequest }\n}\n",
+        ),
+        (
+            "src/app.rs",
+            "use crate::test::TestRequest;\npub fn build() { TestRequest::with_uri(\"/\"); only_in_tests(); }\n",
+        ),
+        ("tests/support.rs", "pub fn only_in_tests() {}\n"),
+        ("examples/basic.rs", "mod common;\nfn main() { common::init_logger(); }\n"),
+        ("examples/common/mod.rs", "pub fn init_logger() {}\n"),
+    ];
+    let dir = tempdir().unwrap();
+    for (rel, body) in files {
+        let path = dir.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    let engine = Engine::open(dir.path()).unwrap();
+    assert_eq!(caller_files(&engine, "with_uri"), ["src/app.rs"]);
+    assert_eq!(caller_files(&engine, "init_logger"), ["examples/basic.rs"]);
+    // Cargo's `tests/` is a separate target, which the library cannot call into.
+    assert!(caller_files(&engine, "only_in_tests").is_empty());
+}

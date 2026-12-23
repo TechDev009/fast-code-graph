@@ -434,13 +434,21 @@ impl WorkspaceResolver {
     }
 
     fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<FileId> {
-        let search_dir = Self::rust_search_dir(from_file);
-        let file_cand = normalize_joined_path(&search_dir, &format!("{mod_name}.rs"));
-        if let Some(id) = self.file_id(&file_cand) {
-            return Some(id);
-        }
-        let mod_cand = normalize_joined_path(&search_dir, &format!("{mod_name}/mod.rs"));
-        self.file_id(&mod_cand)
+        let in_dir = |dir: &Path| {
+            self.file_id(&normalize_joined_path(dir, &format!("{mod_name}.rs")))
+                .or_else(|| {
+                    self.file_id(&normalize_joined_path(dir, &format!("{mod_name}/mod.rs")))
+                })
+        };
+        // Cargo also makes each file directly under these a crate root, whose modules sit beside it.
+        let beside = || {
+            let dir = Path::new(from_file).parent()?;
+            let name = dir.file_name()?.to_str()?;
+            matches!(name, "examples" | "tests" | "benches" | "bin")
+                .then(|| in_dir(dir))
+                .flatten()
+        };
+        in_dir(&Self::rust_search_dir(from_file)).or_else(beside)
     }
 
     fn rust_parent_mod(&self, from_file: &str) -> Option<String> {
