@@ -27,7 +27,8 @@ jobs:
       fail-fast: false
       matrix:
         # Drawn by bench/ci/wide.py with seed 8e5bebe70c4f41e113b621593e479eac6e369034, from
-        # repositories no earlier draw ran.
+        # repositories no earlier draw ran. SnapKit was drawn too, but has only 7 functions the key can
+        # ask about, so the next of its reserve replaced it.
         include:
           - { name: typescript-core, repo: vuejs/core, sha: 82ff518935300ae62411c7c9e89ebb648ee3b61f, dir: ., exts: "ts,tsx" }
           - { name: javascript-chart.js, repo: chartjs/Chart.js, sha: d96eb34e1fcb60e0fc959fa0d3f7d23e372a5cc1, dir: ., exts: "js" }
@@ -46,7 +47,7 @@ jobs:
           - { name: kotlin-kotlinx.serialization, repo: Kotlin/kotlinx.serialization, sha: 99172ab9ff063e16466226bbeb9a5d00703bbf41, dir: ., exts: "kt" }
           - { name: kotlin-coil, repo: coil-kt/coil, sha: e29760107ebede2ce3a3141a777f86f36e35c2c7, dir: ., exts: "kt" }
           - { name: swift-kingfisher, repo: onevcat/Kingfisher, sha: cc82a37d97fb340b72253fffa74d2c92de6e3b79, dir: ., exts: "swift" }
-          - { name: swift-snapkit, repo: SnapKit/SnapKit, sha: 250529bec615066185ff328984855101820fcbee, dir: ., exts: "swift" }
+          - { name: swift-swift-argument-parser, repo: apple/swift-argument-parser, sha: 56a2bc5f22e05cce8d3dfddda6112bd7aca01141, dir: ., exts: "swift" }
           - { name: scala-zio, repo: zio/zio, sha: 26ddef1418b339b345eb62aaddc9d7108d52e56c, dir: ., exts: "scala" }
           - { name: lua-lazy.nvim, repo: folke/lazy.nvim, sha: 306a05526ada86a7b30af95c5cc81ffba93fef97, dir: ., exts: "lua" }
     steps:
