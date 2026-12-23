@@ -354,6 +354,8 @@ pub struct ParsedFile {
     pub reexports: Vec<RawReexport>,
     pub calls: Vec<RawCall>,
     pub type_refs: Vec<RawTypeRef>,
+    /// `(class, field, type)`, for C/C++ where a method body may sit in another file.
+    pub field_types: Vec<(String, String, String)>,
 }
 
 impl ParsedFile {
@@ -368,6 +370,7 @@ impl ParsedFile {
             reexports: Vec::new(),
             calls: Vec::new(),
             type_refs: Vec::new(),
+            field_types: Vec::new(),
         }
     }
 }

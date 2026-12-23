@@ -6,6 +6,7 @@ use crate::ir::{
 };
 
 use super::super::shared::{unquote, AstCtx};
+use super::cpp_types::{extract_cpp_ident_and_type, find_function_declarator};
 use super::{first_identifier_text, simple_java_or_go_type, PolyCtx};
 
 impl<'a> PolyCtx<'a> {
@@ -198,10 +199,18 @@ impl<'a> PolyCtx<'a> {
                         node,
                         inherited_flags | SYM_FLAG_EXPORTED,
                     );
+                    let is_type = matches!(node.kind(), "struct_specifier" | "class_specifier");
+                    let prev_scope = is_type.then(|| std::mem::take(&mut self.class_scope));
                     self.collect_cpp_base_classes(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), inherited_flags);
+                    if let Some(scope) = prev_scope {
+                        self.class_scope = scope;
+                    }
                     return;
                 }
+            }
+            "using_declaration" => {
+                self.record_cpp_using(node);
             }
             "preproc_include" => {
                 if let Some(path_node) = node.child_by_field_name("path") {
@@ -214,12 +223,24 @@ impl<'a> PolyCtx<'a> {
                 }
                 return;
             }
+            "field_declaration" => {
+                self.record_cpp_declared_type(node, Some(parent_name.unwrap_or_default()));
+            }
             "declaration" => {
+                let in_free_scope = enclosing_sym
+                    .and_then(|idx| self.parsed.symbols.get(idx as usize))
+                    .is_none_or(|sym| sym.kind == SymbolKind::Module);
+                if in_free_scope && self.record_cpp_fn_decl(node, parent_name) {
+                    return;
+                }
+                let is_auto = node.child_by_field_name("type").is_some_and(|t| {
+                    t.kind() == "placeholder_type_specifier" && self.text(t).trim() == "auto"
+                });
                 let raw = self.text(node).trim_start();
-                if raw.starts_with("auto ") || raw.starts_with("const auto ") {
+                if is_auto || raw.starts_with("auto ") || raw.starts_with("const auto ") {
                     self.record_bound_call(node);
                 } else {
-                    self.record_declared_type(node);
+                    self.record_cpp_declared_type(node, None);
                 }
             }
             "call_expression" => {
@@ -230,31 +251,6 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
-    }
-
-    /// `Svc h;`, `Svc h(1);` and `Svc* h = ..` name the type outright.
-    fn record_declared_type(&mut self, node: Node<'_>) {
-        let (Some(ty), Some(mut decl)) = (
-            node.child_by_field_name("type"),
-            node.child_by_field_name("declarator"),
-        ) else {
-            return;
-        };
-        while matches!(
-            decl.kind(),
-            "init_declarator" | "pointer_declarator" | "reference_declarator" | "array_declarator"
-        ) {
-            let Some(inner) = decl
-                .child_by_field_name("declarator")
-                .or_else(|| decl.named_child(0))
-            else {
-                return;
-            };
-            decl = inner;
-        }
-        if decl.kind() == "identifier" {
-            self.record_var_type(self.text(decl), self.text(ty));
-        }
     }
 
     fn record_go_struct_literal_type(&mut self, node: Node<'_>) {
@@ -349,7 +345,10 @@ impl<'a> PolyCtx<'a> {
     }
 
     fn record_cpp_param_types(&mut self, decl_node: Node<'_>) {
-        let Some(params) = decl_node.child_by_field_name("parameters") else {
+        let Some(fn_decl) = find_function_declarator(decl_node) else {
+            return;
+        };
+        let Some(params) = fn_decl.child_by_field_name("parameters") else {
             return;
         };
         let mut cursor = params.walk();
@@ -364,7 +363,9 @@ impl<'a> PolyCtx<'a> {
                 continue;
             };
             if let Some((_, var)) = extract_c_declarator_name(d, self.src) {
-                self.record_var_type(&var, self.text(ty));
+                if let Some((v, ty_name)) = extract_cpp_ident_and_type(&var, self.text(ty)) {
+                    self.var_types.insert(v, ty_name);
+                }
             }
         }
     }
@@ -473,6 +474,7 @@ pub(super) fn extract_c_declarator_name(
         let txt = node.utf8_text(src).ok()?.trim();
         return if let Some((owner, leaf)) = txt.rsplit_once("::") {
             let owner_leaf = owner.rsplit("::").next().unwrap_or(owner).trim();
+            let owner_leaf = owner_leaf.split('<').next().unwrap_or(owner_leaf).trim();
             let owner_opt = (!owner_leaf.is_empty()).then(|| owner_leaf.to_owned());
             Some((owner_opt, leaf.trim().to_owned()))
         } else {

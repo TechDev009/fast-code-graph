@@ -259,3 +259,298 @@ fn imported_then_reexported_barrel_bindings_reach_original_symbol() {
         );
     }
 }
+
+#[test]
+fn cpp_header_declarations_link_free_and_qualified_calls_only_when_included() {
+    let (_dir, engine) = build_fixture(&[
+        (
+            "include/right.hpp",
+            "void right_helper();\nnamespace right_ns {\nvoid ns_helper();\n}\n",
+        ),
+        (
+            "src/right.cpp",
+            "#include \"../include/right.hpp\"\nvoid right_helper() {}\nnamespace right_ns {\nvoid ns_helper() {}\n}\n",
+        ),
+        (
+            "include/wrong.hpp",
+            "void only_in_wrong();\nnamespace wrong_ns {\nvoid ns_helper();\n}\n",
+        ),
+        (
+            "src/wrong.cpp",
+            "#include \"../include/wrong.hpp\"\nvoid only_in_wrong() {}\nnamespace wrong_ns {\nvoid ns_helper() {}\n}\n",
+        ),
+        (
+            "app/main.cpp",
+            "#include \"../include/right.hpp\"\nvoid go() { right_helper(); right_ns::ns_helper(); only_in_wrong(); }\n",
+        ),
+    ]);
+
+    assert!(
+        has_call_edge(&engine, "src/right.cpp#right_helper", "app/main.cpp"),
+        "expected app/main.cpp to call src/right.cpp#right_helper"
+    );
+    assert!(
+        has_call_edge(&engine, "src/right.cpp#ns_helper", "app/main.cpp"),
+        "expected app/main.cpp to call src/right.cpp#ns_helper"
+    );
+    assert!(
+        !has_call_edge(&engine, "src/wrong.cpp#ns_helper", "app/main.cpp"),
+        "expected app/main.cpp not to call src/wrong.cpp#ns_helper"
+    );
+    assert!(
+        !has_call_edge(&engine, "src/wrong.cpp#only_in_wrong", "app/main.cpp"),
+        "expected app/main.cpp not to call un-included src/wrong.cpp#only_in_wrong"
+    );
+}
+
+#[test]
+fn cpp_member_fields_ptr_returns_auto_templates_and_lowercase_types() {
+    type CppCase = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    let cases: &[CppCase] = &[
+        (
+            "member field",
+            &[
+                ("right/svc.cpp", "class Svc { public: void run() {} };\n"),
+                ("wrong/other.cpp", "class Other { public: void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nclass App { Svc svc_; public: void go() { this->svc_.run(); } };\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+        (
+            "pointer return hiding param type",
+            &[
+                ("right/svc.cpp", "class Svc { public: void run() {} };\n"),
+                ("wrong/other.cpp", "class Other { public: void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nint* go(Svc* s) { s->run(); return nullptr; }\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+        (
+            "auto pointer",
+            &[
+                ("right/svc.cpp", "class Svc { public: void run() {} };\n"),
+                ("wrong/other.cpp", "class Other { public: void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nSvc* make() { return nullptr; }\nvoid go() { auto* h = make(); h->run(); }\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+        (
+            "const auto ref",
+            &[
+                ("right/svc.cpp", "class Svc { public: void run() {} };\n"),
+                ("wrong/other.cpp", "class Other { public: void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nSvc& make_ref() { static Svc s; return s; }\nvoid go() { const auto& r = make_ref(); r.run(); }\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+        (
+            "static auto",
+            &[
+                ("right/svc.cpp", "class Svc { public: void run() {} };\n"),
+                ("wrong/other.cpp", "class Other { public: void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nSvc* make() { return nullptr; }\nvoid go() { static auto h = make(); h->run(); }\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+        (
+            "template class method definition",
+            &[
+                (
+                    "right/box.cpp",
+                    "template<typename T> class Box { public: void put(); };\ntemplate<typename T> void Box<T>::put() {}\n",
+                ),
+                ("wrong/other.cpp", "class Other { public: void put() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/box.cpp\"\n#include \"../wrong/other.cpp\"\nvoid go() { Box<int> b; b.put(); }\n",
+                ),
+            ],
+            "right/box.cpp#put",
+            "wrong/other.cpp#put",
+            "app/main.cpp",
+        ),
+        (
+            "unique_ptr smart pointer unwrap",
+            &[
+                ("right/svc.cpp", "class Svc { public: void run() {} };\n"),
+                ("wrong/other.cpp", "class Other { public: void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nvoid go(std::unique_ptr<Svc> s) { s->run(); }\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+        (
+            "lowercase struct type",
+            &[
+                ("right/svc.cpp", "struct svc_t { void run() {} };\n"),
+                ("wrong/other.cpp", "struct other_t { void run() {} };\n"),
+                (
+                    "app/main.cpp",
+                    "#include \"../right/svc.cpp\"\n#include \"../wrong/other.cpp\"\nvoid go(svc_t* s) { s->run(); }\n",
+                ),
+            ],
+            "right/svc.cpp#run",
+            "wrong/other.cpp#run",
+            "app/main.cpp",
+        ),
+    ];
+
+    for &(label, files, right_target, wrong_target, caller) in cases {
+        let (_dir, engine) = build_fixture(files);
+        assert!(
+            has_call_edge(&engine, right_target, caller),
+            "{label}: expected {caller} to call {right_target}"
+        );
+        assert!(
+            !has_call_edge(&engine, wrong_target, caller),
+            "{label}: expected {caller} not to call {wrong_target}"
+        );
+    }
+
+    // Primitive/builtin names like size_t must not be treated as receiver class types.
+    let (_dir, engine) = build_fixture(&[
+        ("wrong/fake.cpp", "struct size_t { void run() {} };\n"),
+        (
+            "app/main.cpp",
+            "#include \"../wrong/fake.cpp\"\nvoid go() { size_t n = 0; n.run(); }\n",
+        ),
+    ]);
+    assert!(
+        !has_call_edge(&engine, "wrong/fake.cpp#run", "app/main.cpp"),
+        "size_t must not be treated as a receiver type"
+    );
+}
+
+#[test]
+fn java_csharp_typed_locals_csharp_using_alias_and_swift_annotations() {
+    type CaseItem = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    let cases: &[CaseItem] = &[
+        (
+            "java typed local",
+            &[
+                (
+                    "right/Svc.java",
+                    "public class Svc { public void run() {} }\n",
+                ),
+                (
+                    "wrong/Other.java",
+                    "public class Other { public void run() {} }\n",
+                ),
+                (
+                    "app/Main.java",
+                    "public class Main { void go() { Svc s = null; s.run(); } }\n",
+                ),
+            ],
+            "right/Svc.java#run",
+            "wrong/Other.java#run",
+            "app/Main.java",
+        ),
+        (
+            "csharp typed local",
+            &[
+                (
+                    "right/Svc.cs",
+                    "public class Svc { public void Run() {} }\n",
+                ),
+                (
+                    "wrong/Other.cs",
+                    "public class Other { public void Run() {} }\n",
+                ),
+                (
+                    "app/Main.cs",
+                    "public class Main { void Go() { Svc s = null; s.Run(); } }\n",
+                ),
+            ],
+            "right/Svc.cs#Run",
+            "wrong/Other.cs#Run",
+            "app/Main.cs",
+        ),
+        (
+            "csharp using alias",
+            &[
+                (
+                    "right/Svc.cs",
+                    "namespace Right { public class Svc { public static void Run() {} } }\n",
+                ),
+                (
+                    "wrong/Other.cs",
+                    "namespace Wrong { public class Other { public static void Run() {} } }\n",
+                ),
+                (
+                    "app/Main.cs",
+                    "using Alias = Right.Svc;\npublic class Main { void Go() { Alias.Run(); } }\n",
+                ),
+            ],
+            "right/Svc.cs#Run",
+            "wrong/Other.cs#Run",
+            "app/Main.cs",
+        ),
+        (
+            "swift annotated local",
+            &[
+                ("right/svc.swift", "class Svc { func run() {} }\n"),
+                ("wrong/other.swift", "class Other { func run() {} }\n"),
+                (
+                    "app/main.swift",
+                    "func go() {\n    let s: Svc = make()\n    s.run()\n}\n",
+                ),
+            ],
+            "right/svc.swift#run",
+            "wrong/other.swift#run",
+            "app/main.swift",
+        ),
+    ];
+
+    for &(label, files, right_target, wrong_target, caller) in cases {
+        let (_dir, engine) = build_fixture(files);
+        assert!(
+            has_call_edge(&engine, right_target, caller),
+            "{label}: expected {caller} to call {right_target}"
+        );
+        assert!(
+            !has_call_edge(&engine, wrong_target, caller),
+            "{label}: expected {caller} not to call {wrong_target}"
+        );
+    }
+}

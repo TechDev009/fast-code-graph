@@ -498,6 +498,9 @@ pub(crate) fn build_reexport_edges(
 ) -> ReexportMap {
     let mut reexport_edges: ReexportMap = HashMap::new();
     for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
+        if matches!(pf.lang, Lang::C | Lang::Cpp) {
+            continue;
+        }
         let file_id = FileId::from_index(fidx);
         for reexp in &pf.reexports {
             if reexp.specifier.is_empty() {

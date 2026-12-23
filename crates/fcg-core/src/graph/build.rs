@@ -11,6 +11,7 @@ use crate::ir::{
 use crate::resolve::WorkspaceResolver;
 
 use super::codec::{build_csr, encode_fcgcsr03};
+use super::cpp_headers::CppIncludes;
 use super::inherit::Inheritance;
 use super::overlay::apply_overlay_edges;
 use super::resolve::{
@@ -214,6 +215,7 @@ impl CodeGraph {
         let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
         let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases)
             .with_php_traits(&symbols, &files);
+        let mut cpp = CppIncludes::new(&resolver, parsed_files);
         for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
             let file_id = FileId::from_index(fidx);
             let file_sym = file_root_sym[fidx];
@@ -365,11 +367,13 @@ impl CodeGraph {
 
             // 2. Calls (Tier 0 Exact -> Tier 1 Resolved -> Tier 2 Heuristic capped at <= 8)
             for call in &pf.calls {
-                let call = &producers.settle(call);
+                let call = producers.settle(call);
                 let caller_sym = call
                     .caller_sym_idx
                     .and_then(|idx| local_to_global[fidx].get(idx as usize).copied())
                     .unwrap_or(file_sym);
+                let caller_class = symbols[caller_sym.index()].parent.as_deref();
+                let call = &cpp.settle_field(file_id, call, caller_class);
                 let is_test = (symbols[caller_sym.index()].flags & SYM_FLAG_IS_TEST) != 0;
                 let edge_flags = if is_test { EDGE_FLAG_IS_TEST } else { 0 };
                 let edge_kind = if is_test {
@@ -627,6 +631,27 @@ impl CodeGraph {
                     file_hashes,
                     &mut raw_edges,
                 ) {
+                    continue;
+                }
+
+                let header_targets = cpp.targets(
+                    file_id,
+                    call,
+                    symbols[caller_sym.index()].parent.as_deref(),
+                    &global_by_name,
+                    &by_parent_name,
+                    &symbols,
+                    &scope,
+                );
+                if !header_targets.is_empty() {
+                    push_resolved_edges(
+                        &mut raw_edges,
+                        caller_sym,
+                        &header_targets,
+                        call.line,
+                        edge_kind,
+                        edge_flags,
+                    );
                     continue;
                 }
 

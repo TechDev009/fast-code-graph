@@ -38,7 +38,7 @@ enum ProcessOutcome {
     Processed {
         rel_path: String,
         entry: ManifestEntry,
-        new_blob: Option<NewCasBlob>,
+        new_blob: Option<Box<NewCasBlob>>,
     },
 }
 
@@ -319,7 +319,13 @@ impl Engine {
                         flags: ast_flag,
                     };
                     let new_blob = (!self.cas.contains(&hash)).then(|| {
-                        Self::parse_blob(&file.rel_path, hash, ast_flag, file.size, &bytes)
+                        Box::new(Self::parse_blob(
+                            &file.rel_path,
+                            hash,
+                            ast_flag,
+                            file.size,
+                            &bytes,
+                        ))
                     });
 
                     ProcessOutcome::Processed {
@@ -356,7 +362,7 @@ impl Engine {
                     if let Some(blob) = new_blob {
                         cas_misses += 1;
                         if seen_new_hashes.insert(blob.hash) {
-                            new_blobs.push(blob);
+                            new_blobs.push(*blob);
                         }
                     } else {
                         cas_hits += 1;

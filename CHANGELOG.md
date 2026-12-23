@@ -13,6 +13,12 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   then exports (`import { a } from './a'; export { a as b }`).
 - TypeScript callers are found through `as` and `satisfies` casts (`const h = make() as Svc`) and through same-file export
   aliases (`export { run as go }`, `export { run as default }`).
+- JavaScript and TypeScript: a default import names the exported value itself, not a name declared inside it. An
+  anonymous exported function appears as `default`, and `export default name;` and default-exported objects resolve.
+- `f.call(..)`, `f.apply(..)` and `f.bind(..)` count as callers of `f` when the file imports or declares it.
+- C and C++: a free or `ns::` call declared in an included header links to the definition in the file that includes that
+  header, through nested includes, enclosing namespaces and `using namespace`. Member fields are typed even when the
+  class is declared below the method or in a header.
 - `fcg enrich` takes `--include-unresolved` (calls with no edge whose name the repository defines) and `--verify-resolved` (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (`--retry-misses` retries them).
 - `fcg_impact` takes `limit` (`fcg impact --limit N`): the most result lines to return (hits with `--json`). The footer counts what was left out.
 - Rust: calls into a library's own test-support modules (`src/test/`, `test_*.rs`) are linked, as are calls through a `mod name;` whose file is `name/mod.rs` or sits beside an `examples/`, `tests/`, `benches/` or `bin/` root.
