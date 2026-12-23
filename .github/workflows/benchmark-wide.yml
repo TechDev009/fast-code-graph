@@ -26,10 +26,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed 1e8d712d416eea8184bb0a8c02ddc9b4af2ca71e.
+        # Drawn by bench/ci/wide.py with seed 1e8d712d416eea8184bb0a8c02ddc9b4af2ca71e. express was drawn
+        # too, but it has only 8 functions the key can ask about, so the next of its reserve replaced it.
         include:
           - { name: typescript-drizzle-orm, repo: drizzle-team/drizzle-orm, sha: 3bcb6a27ec1f4f1602aeeb0af2f5aec61010d72d, dir: drizzle-orm/src, exts: "ts,tsx" }
-          - { name: javascript-express, repo: expressjs/express, sha: 43fca52d28a422c8be48fd489cbd4f2d6152bab6, dir: ., exts: "js" }
+          - { name: javascript-preact, repo: preactjs/preact, sha: de320a8d1ddda6a1b67713479366f9d66c236ff9, dir: src, exts: "js" }
           - { name: javascript-eslint, repo: eslint/eslint, sha: 8adec7d18156906e5e059cd322fbcd185dec298c, dir: lib, exts: "js" }
           - { name: rust-crossbeam, repo: crossbeam-rs/crossbeam, sha: 2a23da62714c3cc5a068941ca6cf7e5a73a1d03b, dir: ., exts: "rs" }
           - { name: python-starlette, repo: encode/starlette, sha: a82d6354056b4a4e6454d95868677077b7fbb60d, dir: ., exts: "py" }
@@ -60,12 +61,8 @@ jobs:
       - name: Fetch tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -qq -y universal-ctags >/dev/null
-          tools=$RUNNER_TEMP/bench/tools
-          mkdir -p "$tools/codegraph"
-          # The same version and resolution date as bench/ci/setup.sh.
-          npm install --ignore-scripts --no-audit --no-fund --before=2026-12-22 \
-            --prefix "$tools/codegraph" @colbymchenry/codegraph@1.6.7
-          cp target/release/fcg "$tools/fcg-bin"
+          bench/ci/setup.sh "$RUNNER_TEMP/bench"
+          cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"
       - name: Fetch the repository
         env:
           NAME: ${{ matrix.name }}
