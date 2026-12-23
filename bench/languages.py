@@ -2,7 +2,8 @@
 """The head-to-head in compare.py, on one repository per popular language.
 
 compare.py's answer key reads Rust, Python and TypeScript. Here universal-ctags, which none of
-the tools under test uses as its judge, says where functions are defined, in any of the ten.
+the tools under test uses as its judge, says where functions are defined, in any of the languages.
+Swift, Scala and Lua are read by pattern instead.
 
     languages.py <compare.py arguments>      run the comparison
     languages.py key <corpus> <extensions>   print what would be asked, and fail if too little
@@ -18,8 +19,15 @@ import sys
 import compare
 
 MIN_SYMBOLS = 10
-FUNCTION_KINDS = {"function", "method", "func", "subroutine", "generator"}
+FUNCTION_KINDS = {"function", "method", "func", "subroutine", "generator", "singletonMethod"}
 C_STYLE = r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
+TRIPLE_QUOTED = r'""".*?"""|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])\''
+# ctags has no dependable parser for these: Swift and Scala lack one, Lua's keeps `M.` in the name.
+BY_PATTERN = {
+    "swift": [r"\bfunc\s+([A-Za-z_]\w*)"],
+    "scala": [r"\bdef\s+([A-Za-z_]\w*)"],
+    "lua": [r"\bfunction\s+(?:[\w.]+[.:])?([A-Za-z_]\w*)\s*\(", r"([A-Za-z_]\w*)\s*=\s*function\b"],
+}
 # Comments and strings, blanked before looking for calls. Other files go to compare.code_only.
 NOT_CODE = {
     "c": C_STYLE, "h": C_STYLE, "cc": C_STYLE, "cpp": C_STYLE,
@@ -27,6 +35,10 @@ NOT_CODE = {
     "cs": r'@"(?:""|[^"])*"|' + C_STYLE,
     "go": r"`[^`]*`|" + C_STYLE,
     "php": r"#(?!\[)[^\n]*|" + C_STYLE,
+    "kt": TRIPLE_QUOTED, "scala": TRIPLE_QUOTED, "swift": TRIPLE_QUOTED,
+    # A string with `#{..}` runs what is inside, so it stays.
+    "rb": r"""^=begin.*?^=end|"(?:\\.|#(?!\{)|[^"\\\n#])*"|'(?:\\.|[^'\\\n])*'|#(?!\{)[^\n]*""",
+    "lua": r"""--\[(=*)\[.*?\]\1\]|--[^\n]*|\[(=*)\[.*?\]\2\]|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""",
     # A shell's double quotes can run `$(..)`, so they stay.
     "sh": r"(?:^|(?<=\s))#[^\n]*|'[^']*'",
 }
@@ -48,9 +60,18 @@ def call_pattern(rel, name):
 
 def tags(corpus, files):
     """(name, file, line, kind, language) for every definition and prototype ctags finds."""
+    matched = [rel for rel in files if rel.rsplit(".", 1)[-1] in BY_PATTERN]
+    for rel in matched:
+        patterns = BY_PATTERN[rel.rsplit(".", 1)[-1]]
+        for number, line in enumerate(code_lines(rel, (corpus / rel).read_text(errors="replace")), 1):
+            for name in {name for pattern in patterns for name in re.findall(pattern, line)}:
+                yield name, rel, number, "function", ""
+    parsed = [rel for rel in files if rel not in set(matched)]
+    if not parsed:
+        return
     command = ["ctags", "-f", "-", "--sort=no", "--excmd=number", "--fields=+nKl",
                "--kinds-C=+p", "--kinds-C++=+p", "-L", "-"]
-    listing = subprocess.run(command, cwd=corpus, input="\n".join(files), capture_output=True, text=True,
+    listing = subprocess.run(command, cwd=corpus, input="\n".join(parsed), capture_output=True, text=True,
                              errors="replace", check=True).stdout
     for row in listing.splitlines():
         parts = row.split("\t")
@@ -111,6 +132,8 @@ TOOLS = ["fcg", "fcg-explore", "codegraph", "codegraph-tools", "codebase-memory-
 MEASURES = [
     ("recall_score", "Callers found (%)"),
     ("precision_score", "Callers that are real (%)"),
+    ("recall_leads_score", "Callers found, counting leads (%)"),
+    ("precision_leads_score", "Real, counting leads (%)"),
     ("source_score", "Right source returned (%)"),
     ("cold_index_ms", "Time to index (s)"),
     ("callers_tokens", "Tokens per caller answer"),

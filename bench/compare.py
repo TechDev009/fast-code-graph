@@ -527,6 +527,16 @@ def mentioned(response, files):
     return found
 
 
+# A tool may also list calls of the name that it says it could not tie to the function. It does not
+# claim those as callers, so each answer is scored without them and again with them.
+LEADS = re.compile(r"(?m)^(?:# unresolved:.*(?:\n(?!#).*)*"
+                   r"|\*\*Other `[^`\n]*` references the index could not tie to a definition\*\*.*(?:\n- .*)*)")
+
+
+def without_leads(answer):
+    return LEADS.sub("", answer)
+
+
 def ask(server, calls):
     if callable(calls):
         return calls(server)
@@ -552,7 +562,8 @@ def settle(result, answers):
     # An empty reference list from Serena means its language server never loaded the workspace.
     if result["tool"] == "serena" and result.get("callers_tokens") == 0:
         result["no_references"] = "it returned no references, so its caller columns are not scored"
-        result.update(recall_score=None, precision_score=None, callers_ms=None, callers_tokens=None)
+        result.update(recall_score=None, precision_score=None, recall_leads_score=None,
+                      precision_leads_score=None, callers_ms=None, callers_tokens=None)
     return result
 
 
@@ -597,7 +608,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
             result.update(init_ms=round(server.init_ms, 1), tools=len(listed), schema_tokens=len(json.dumps(listed)) // 4)
             ask(server, tool.find(symbols[0]))
             samples, answers = {}, []
-            scores = {"find": [], "source": [], "recall": [], "precision": [], "text": []}
+            scores = {name: [] for name in ("find", "source", "recall", "precision", "recall_leads", "precision_leads", "text")}
             for symbol in symbols:
                 # A tool with one broad question is asked it once: repeated in a session, it may
                 # answer "already shown".
@@ -616,13 +627,15 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
                         flat = re.sub(r"[ \t]+", " ", re.sub(r"(?m)^\s*\d+\s*(\||→|:|\t)\s?", "", answer.replace("\\n", "\n")))
                         scores["source"].append(not failed and all(re.sub(r"[ \t]+", " ", p) in flat for p in symbol["probe"]))
                     else:
-                        named = set() if failed else mentioned(tool.readable(answer), files)
+                        readable = "" if failed else tool.readable(answer)
                         truth = set(symbol["callers"])
-                        # Naming the defining file is not a claim that it calls, unless it does.
-                        claimed = named - ({symbol["path"]} - truth)
-                        scores["recall"].append(len(named & truth) / len(truth))
-                        if claimed:
-                            scores["precision"].append(len(claimed & truth) / len(claimed))
+                        for suffix, text in (("", without_leads(readable)), ("_leads", readable)):
+                            named = mentioned(text, files)
+                            # Naming the defining file is not a claim that it calls, unless it does.
+                            claimed = named - ({symbol["path"]} - truth)
+                            scores["recall" + suffix].append(len(named & truth) / len(truth))
+                            if claimed:
+                                scores["precision" + suffix].append(len(claimed & truth) / len(claimed))
             for word, rel in words:
                 calls = tool.text(word)
                 if calls is None:
