@@ -1,10 +1,9 @@
 name: Benchmark wide
 
-# Every tool in bench/compare.py, fcg and CodeGraph each with a broad and a narrow query, on a fresh draw of
+# The tools in bench/compare.py but Serena, which took most of a run and often could not start, on a fresh draw of
 # repositories in the languages fcg and CodeGraph both read. It downloads and runs third-party code, so it starts only by hand:
 # from the Actions tab, or by putting the `benchmark-wide` label on a pull request. It holds no
-# secrets and a read-only token. Each repository is split across jobs; bench/ci/merge.py joins the
-# `RESULT` lines of their logs.
+# secrets and a read-only token.
 on:
   workflow_dispatch:
   pull_request:
@@ -20,7 +19,7 @@ concurrency:
 
 jobs:
   languages:
-    name: ${{ matrix.corpus.name }} ${{ matrix.part.name }}
+    name: ${{ matrix.name }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-wide'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -29,18 +28,11 @@ jobs:
       matrix:
         # Drawn by bench/ci/wide.py with seed f1214457607ea4d31c761d19ae85020f7ec54740 for the
         # languages the link fixes touched, from repositories no earlier draw ran.
-        corpus:
+        include:
           - { name: typescript-redux-toolkit, repo: reduxjs/redux-toolkit, sha: e688790c508d40c8c4699787034440dec5b9a149, dir: ., exts: "ts,tsx" }
           - { name: javascript-mocha, repo: mochajs/mocha, sha: 2276e75ae24b99718bf0ef639442d705f05cbbb2, dir: ., exts: "js" }
           - { name: ruby-httparty, repo: jnunemaker/httparty, sha: ba2d8088d976cd63b138ea41cdd702f38205d0c7, dir: ., exts: "rb" }
           - { name: php-slim, repo: slimphp/Slim, sha: ac00f5b242be32668e39e11c72cf301b97bec331, dir: ., exts: "php" }
-        # Serena takes most of a run, so its functions are asked in four parts, each indexing afresh.
-        part:
-          - { name: others, only: "fcg,fcg-explore,codegraph,codegraph-tools,codebase-memory-mcp,narsil-mcp,code-review-graph", runs: 3, shard: "" }
-          - { name: serena-1, only: serena, runs: 1, shard: "0/4" }
-          - { name: serena-2, only: serena, runs: 1, shard: "1/4" }
-          - { name: serena-3, only: serena, runs: 1, shard: "2/4" }
-          - { name: serena-4, only: serena, runs: 1, shard: "3/4" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,21 +42,20 @@ jobs:
           toolchain: stable
           components: rust-analyzer
       - name: Build fcg
-        if: matrix.part.only != 'serena'
         run: cargo build --release --locked -p fcg-cli
       - name: Fetch tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -qq -y universal-ctags >/dev/null
           sudo ln -sf "$(rustup which rust-analyzer)" /usr/local/bin/rust-analyzer
           bench/ci/setup.sh "$RUNNER_TEMP/bench"
-          if [ -f target/release/fcg ]; then cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"; fi
+          cp target/release/fcg "$RUNNER_TEMP/bench/tools/fcg-bin"
       - name: Fetch the repository
         env:
-          NAME: ${{ matrix.corpus.name }}
-          REPO: ${{ matrix.corpus.repo }}
-          SHA: ${{ matrix.corpus.sha }}
-          DIR: ${{ matrix.corpus.dir }}
-          EXTS: ${{ matrix.corpus.exts }}
+          NAME: ${{ matrix.name }}
+          REPO: ${{ matrix.repo }}
+          SHA: ${{ matrix.sha }}
+          DIR: ${{ matrix.dir }}
+          EXTS: ${{ matrix.exts }}
         run: |
           b=$RUNNER_TEMP/bench
           git init --quiet "$RUNNER_TEMP/src"
@@ -80,23 +71,10 @@ jobs:
           git -C "$corpus" add --all
           git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
           python3 bench/languages.py key "$corpus" "$EXTS"
-      - name: Fetch this language's server
-        if: matrix.part.only == 'serena'
-        env:
-          NAME: ${{ matrix.corpus.name }}
-        run: |
-          b=$RUNNER_TEMP/bench
-          export PATH=$b/uv/bin:$PATH UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python
-          cp -r "$b/languages/$NAME" "$RUNNER_TEMP/warm-language"
-          cd "$RUNNER_TEMP/warm-language"
-          timeout 900 "$b/tools/serena/v/bin/serena" project index . < <(yes) || echo "serena warm-up failed; its cells may be n/a"
       - name: Run with the network removed
         env:
-          NAME: ${{ matrix.corpus.name }}
-          EXTS: ${{ matrix.corpus.exts }}
-          ONLY: ${{ matrix.part.only }}
-          RUNS: ${{ matrix.part.runs }}
-          SHARD: ${{ matrix.part.shard }}
+          NAME: ${{ matrix.name }}
+          EXTS: ${{ matrix.exts }}
         run: |
           cat > "$RUNNER_TEMP/run.sh" <<'SCRIPT'
           set -euo pipefail
@@ -104,12 +82,13 @@ jobs:
           b=$RUNNER_TEMP/bench
           export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
           export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python UV_OFFLINE=1
-          python3 -u bench/languages.py --tools-dir "$b/tools" --work "$b/work" --only "$ONLY" --runs "$RUNS" ${SHARD:+--shard "$SHARD"} --out "$b/results.json" \
+          python3 -u bench/languages.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --only fcg,fcg-explore,codegraph,codegraph-tools,codebase-memory-mcp,narsil-mcp,code-review-graph \
+              --out "$b/results.json" \
               --corpus "$NAME=$b/languages/$NAME:$EXTS"
           SCRIPT
           # A new network namespace has no route out; only loopback is brought up.
-          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" "NAME=$4" "EXTS=$5" "ONLY=$6" "RUNS=$7" "SHARD=$8" bash "$3/run.sh"' \
-            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$NAME" "$EXTS" "$ONLY" "$RUNS" "$SHARD"
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" "NAME=$4" "EXTS=$5" bash "$3/run.sh"' \
+            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$NAME" "$EXTS"
       - name: Print results
         if: always()
         run: |
@@ -118,6 +97,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: benchmark-${{ matrix.corpus.name }}-${{ matrix.part.name }}
+          name: benchmark-${{ matrix.name }}
           path: ${{ runner.temp }}/bench/results.json
           if-no-files-found: ignore

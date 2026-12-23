@@ -652,7 +652,6 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
             # A fast server can answer everything between two samples; it is still resident here.
             memory.sample()
             server.close()
-    result["raw"] = {"scores": scores, "samples": samples}
     result["peak_memory_mb"] = round(memory.peak / 1024) or None
     result["index_disk_mb"] = size_mb(
         [home / d[2:] if d.startswith("~/") else repo / d for d in tool.index_dirs]
@@ -695,7 +694,6 @@ def main():
     parser.add_argument("--only", help="comma-separated tool names")
     parser.add_argument("--runs", type=int, default=1, help="repeat each tool and report median timings")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--shard", help="K/N: ask every Nth function from the Kth, for bench/ci/merge.py to join")
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args()
     examples = {}
@@ -709,10 +707,6 @@ def main():
         path, extensions = rest.rsplit(":", 1)
         path = pathlib.Path(path).resolve()
         key = answer_key(path, set(extensions.split(",")), args.seed)
-        if args.shard:
-            part, parts = map(int, args.shard.split("/"))
-            key = (key[0][part::parts], key[1] if part == 0 else [], key[2])
-            report["shard"] = args.shard
         report["corpora"][name] = {"files": len(key[2]), "symbols": len(key[0]), "text_queries": len(key[1])}
         for kind in TOOLS:
             if args.only and kind.name not in args.only.split(","):
@@ -728,8 +722,6 @@ def main():
             # Raw answers hold local paths, so they stay out of the publishable report.
             examples[f"{kind.name}/{name}"] = result.pop("examples", {})
             args.out.with_suffix(".examples.json").write_text(json.dumps(examples, indent=1))
-            if not args.shard:
-                result.pop("raw", None)
             report["runs"].append(result)
             args.out.write_text(json.dumps(report, indent=1))
             print(json.dumps(result), flush=True)
