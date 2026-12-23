@@ -1,5 +1,6 @@
 mod calls;
 mod declared;
+mod indirect;
 mod jsx_routes;
 mod nestjs_di;
 mod nextjs;
@@ -15,8 +16,8 @@ use tree_sitter::{Language, Node, Parser};
 
 use super::shared::{unquote, AstCtx, ClassScope};
 use crate::ir::{
-    compact_signature, Lang, ParsedFile, RawImport, RawTypeRef, SymbolKind,
-    SYM_FLAG_DEFAULT_EXPORT, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
+    compact_signature, Lang, ParsedFile, RawCall, RawImport, RawTypeRef, SymbolKind,
+    SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
 };
 
 pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
@@ -46,10 +47,12 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
         current_fn_params: Vec::new(),
         tauri_wrappers: HashMap::new(),
         deferred_wrapper_calls: Vec::new(),
+        indirect_calls: Vec::new(),
         file_middlewares: Vec::new(),
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
     ctx.resolve_deferred_tauri_wrappers();
+    ctx.settle_indirect_calls();
     parsed
 }
 
@@ -70,6 +73,7 @@ pub(super) struct ExtractCtx<'a> {
     pub(super) current_fn_params: Vec<String>,
     pub(super) tauri_wrappers: HashMap<String, usize>,
     pub(super) deferred_wrapper_calls: Vec<DeferredWrapperCall>,
+    indirect_calls: Vec<RawCall>,
     pub(super) file_middlewares: Vec<(String, String)>,
 }
 
@@ -224,6 +228,7 @@ impl<'a> ExtractCtx<'a> {
             }
             "call_expression" | "new_expression" => {
                 let route_enclosing = self.handle_call(node, enclosing_sym, parent_name);
+                self.record_indirect_call(node, enclosing_sym, parent_name);
                 // Detect test runner blocks like describe/it/test and propagate SYM_FLAG_IS_TEST.
                 let next_flags = if self.is_test_call(node) {
                     inherited_flags | SYM_FLAG_IS_TEST
@@ -259,31 +264,6 @@ impl<'a> ExtractCtx<'a> {
         flags: u8,
     ) -> u32 {
         self.push_symbol_with_sig(name, parent, kind, node, signature, flags)
-    }
-
-    fn handle_export(
-        &mut self,
-        node: Node<'_>,
-        enclosing_sym: Option<u32>,
-        parent_name: Option<&str>,
-        inherited_flags: u8,
-    ) {
-        let raw = self.text(node);
-        let is_default = raw.starts_with("export default");
-        let export_flags = inherited_flags
-            | SYM_FLAG_EXPORTED
-            | if is_default {
-                SYM_FLAG_DEFAULT_EXPORT
-            } else {
-                0
-            };
-
-        if let Some(source_node) = node.child_by_field_name("source") {
-            self.record_reexport(node, source_node);
-            return;
-        }
-        self.record_local_export_aliases(node);
-        self.walk_children(node, enclosing_sym, parent_name, export_flags);
     }
 
     fn handle_import(&mut self, node: Node<'_>) {
