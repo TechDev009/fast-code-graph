@@ -27,10 +27,11 @@ jobs:
       fail-fast: false
       matrix:
         # Drawn by bench/ci/wide.py with seed b5113c30e19741650181d1b3dc6a8dd5c6fca130, the commit
-        # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
+        # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran. caolan/async had
+        # only 6 askable functions, so the next javascript reserve, Leaflet, stands in for it.
         include:
           - { name: typescript-query, repo: TanStack/query, sha: 40991b1632e48d50b43c0016fdf4253bd78bc62e, dir: ., exts: "ts,tsx" }
-          - { name: javascript-async, repo: caolan/async, sha: 3921e54bd0704157dbea238fdfcc0c3619abde1a, dir: ., exts: "js" }
+          - { name: javascript-leaflet, repo: Leaflet/Leaflet, sha: ca31671f7cafa0edc1ec60619fc52ee15d65de2d, dir: ., exts: "js" }
           - { name: rust-ripgrep, repo: BurntSushi/ripgrep, sha: 496a9db8afade4e21334133af92fabff15f7cf4e, dir: ., exts: "rs" }
           - { name: rust-fd, repo: sharkdp/fd, sha: d5e53849ce96ee1dd8a9a8daa50942bc820d7811, dir: ., exts: "rs" }
           - { name: python-requests, repo: psf/requests, sha: 76dfda3dbbe33933fa68700320ad889a3b97aa6a, dir: ., exts: "py" }
