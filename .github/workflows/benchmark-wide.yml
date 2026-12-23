@@ -72,7 +72,6 @@ jobs:
           REPO: ${{ matrix.repo }}
           SHA: ${{ matrix.sha }}
           DIR: ${{ matrix.dir }}
-          DROP: ${{ matrix.drop }}
           EXTS: ${{ matrix.exts }}
         run: |
           b=$RUNNER_TEMP/bench
@@ -85,7 +84,6 @@ jobs:
           from=$RUNNER_TEMP/src
           if [ "$DIR" != . ]; then from=$from/$DIR; fi  # `mv src/.` is refused
           mv "$from" "$corpus"
-          if [ -n "$DROP" ]; then rm -rf "${corpus:?}/$DROP"; fi
           git -C "$corpus" init --quiet
           git -C "$corpus" add --all
           git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
