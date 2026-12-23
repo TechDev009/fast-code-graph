@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::budget::BudgetedWriter;
+use crate::budget::{estimate_tokens, BudgetedWriter};
 use crate::error::FcgError;
 use crate::fs_guard::is_safe_rel_path;
 use crate::git::git_changed_files;
@@ -331,11 +331,7 @@ impl Engine {
         let mut w = BudgetedWriter::new(&header, max_tokens);
         let rows = impact_rows(hits);
         let asked = rows.len().min(limit.unwrap_or(usize::MAX));
-        for row in &rows[..asked] {
-            if !w.push_line(row) {
-                break;
-            }
-        }
+        write_rows(&mut w, &rows[..asked], max_tokens);
         w.omit(rows.len() - asked);
         write_mentions(&mut w, mentions);
         let mut notes = Vec::new();
@@ -350,6 +346,81 @@ impl Engine {
         let footer = (!notes.is_empty()).then(|| notes.join("; "));
         w.finish(footer.as_deref())
     }
+}
+
+/// Writes the callers within the budget. When they do not all fit with their symbols, the
+/// top-ranked quarter keeps them and the rest are named by file, which still says where to look.
+fn write_rows(w: &mut BudgetedWriter, rows: &[String], max_tokens: usize) {
+    let wanted: usize = rows.iter().map(|row| estimate_tokens(row)).sum();
+    let detail = if wanted < max_tokens {
+        max_tokens
+    } else {
+        max_tokens / 4
+    };
+    let (mut spent, mut detailed) = (0, 0);
+    for row in rows {
+        spent += estimate_tokens(row);
+        if spent > detail || (detailed > 0 && spent >= max_tokens) || !w.push_line(row) {
+            break;
+        }
+        detailed += 1;
+    }
+    let mut seen: HashSet<&str> = rows[..detailed].iter().map(|row| row_file(row)).collect();
+    let rest: Vec<&str> = rows[detailed..]
+        .iter()
+        .map(|row| row_file(row))
+        .filter(|file| seen.insert(file))
+        .collect();
+    if rest.is_empty() {
+        return;
+    }
+    let before = w.omitted();
+    let mut listed = 0;
+    if w.push_line("# more caller files, names only:") {
+        for (line, files) in by_folder(&rest) {
+            if !w.push_line(&line) {
+                break;
+            }
+            listed += files;
+        }
+    }
+    // The writer counts the line that did not fit; what matters is the files left out.
+    w.omit((rest.len() - listed).saturating_sub(w.omitted() - before));
+}
+
+/// `dir/: a.ts, b.ts`, so a folder of callers states its path once; with how many files each
+/// line names.
+fn by_folder(files: &[&str]) -> Vec<(String, usize)> {
+    let mut slot: HashMap<&str, usize> = HashMap::new();
+    let mut folders: Vec<(&str, Vec<&str>)> = Vec::new();
+    for &file in files {
+        let (folder, name) = file.split_at(file.rfind('/').map_or(0, |at| at + 1));
+        let at = *slot.entry(folder).or_insert_with(|| {
+            folders.push((folder, Vec::new()));
+            folders.len() - 1
+        });
+        folders[at].1.push(name);
+    }
+    let mut lines = Vec::new();
+    for (folder, names) in folders {
+        for chunk in names.chunks(NAMES_PER_LINE) {
+            let line = match chunk {
+                [name] => format!("{folder}{name}"),
+                _ if folder.is_empty() => chunk.join(", "),
+                _ => format!("{folder}: {}", chunk.join(", ")),
+            };
+            lines.push((line, chunk.len()));
+        }
+    }
+    lines
+}
+
+/// A line over budget is dropped whole, so none holds a large share of a folder.
+const NAMES_PER_LINE: usize = 12;
+
+fn row_file(row: &str) -> &str {
+    let file = row.split_once(": ").map_or(row, |(file, _)| file);
+    file.split_once(" @").map_or(file, |(file, _)| file)
 }
 
 /// Short enough that one busy file cannot lose all its callers to the token budget at once.

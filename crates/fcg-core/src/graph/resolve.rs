@@ -382,13 +382,9 @@ pub(crate) fn calls_outside_repo(
 /// Whether a variable's `callee` is distinctive enough to mean the repository's only method of
 /// that name: long and of several words, unlike `get` or `unwrap`.
 pub(crate) fn names_one_thing(recv: &str, callee: &str) -> bool {
-    let words = callee.trim_matches('_');
-    let several = words.contains('_')
-        || words
-            .as_bytes()
-            .windows(2)
-            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
-    words.len() >= 12 && several && !matches!(recv, "this" | "self" | "super" | "cls")
+    callee.trim_matches('_').len() >= 12
+        && super::ambient::several_words(callee)
+        && !matches!(recv, "this" | "self" | "super" | "cls")
 }
 
 /// Whether `recv.callee()` may be a guess at `owner`'s method. A ubiquitous name needs more: the

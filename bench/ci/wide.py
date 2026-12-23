@@ -24,9 +24,13 @@ USED = {
     "coil-kt/coil", "onevcat/Kingfisher", "SnapKit/SnapKit", "apple/swift-argument-parser", "zio/zio",
     "folke/lazy.nvim",
     "reduxjs/redux-toolkit", "mochajs/mocha", "jnunemaker/httparty", "slimphp/Slim",
+    "typeorm/typeorm", "moment/moment", "mozilla/pdf.js", "socketio/socket.io", "sharkdp/bat", "fastapi/fastapi",
+    "aio-libs/aiohttp", "uber-go/zap", "square/retrofit", "google/gson", "curl/curl", "google/re2",
+    "AutoFixture/AutoFixture", "heartcombo/devise", "jekyll/jekyll", "thephpleague/flysystem", "ktorio/ktor",
+    "square/okio", "ReactiveX/RxSwift", "typelevel/fs2", "folke/snacks.nvim",
 }
 
-# Eight per language.
+# At least eight per language; more are added as draws use them up.
 POOL = {
     "typescript": ("ts,tsx", ["TanStack/query", "drizzle-team/drizzle-orm",
                               "trpc/trpc", "vuejs/core",
@@ -34,7 +38,9 @@ POOL = {
                               "typeorm/typeorm", "mobxjs/mobx"]),
     "javascript": ("js", ["expressjs/express", "chartjs/Chart.js", "moment/moment",
                           "preactjs/preact", "socketio/socket.io", "mochajs/mocha",
-                          "eslint/eslint", "mozilla/pdf.js"]),
+                          "eslint/eslint", "mozilla/pdf.js", "fastify/fastify", "koajs/koa",
+                          "highlightjs/highlight.js", "caolan/async", "winstonjs/winston", "jquery/jquery",
+                          "hapijs/joi", "Leaflet/Leaflet"]),
     "rust": ("rs", ["BurntSushi/ripgrep", "clap-rs/clap", "crossbeam-rs/crossbeam",
                     "hyperium/tonic", "rustls/rustls", "sharkdp/bat", "sharkdp/fd",
                     "tokio-rs/tracing"]),
@@ -60,13 +66,14 @@ POOL = {
                       "dotnet/BenchmarkDotNet"]),
     "ruby": ("rb", ["sinatra/sinatra", "jekyll/jekyll", "heartcombo/devise",
                     "sidekiq/sidekiq", "puma/puma", "faker-ruby/faker",
-                    "rubocop/rubocop", "jnunemaker/httparty"]),
+                    "rubocop/rubocop", "jnunemaker/httparty", "lostisland/faraday", "rack/rack",
+                    "carrierwaveuploader/carrierwave", "thoughtbot/factory_bot"]),
     "php": ("php", ["guzzle/guzzle", "symfony/console", "composer/composer",
                     "Seldaek/monolog", "slimphp/Slim", "sebastianbergmann/phpunit",
                     "thephpleague/flysystem", "briannesbitt/Carbon"]),
     "kotlin": ("kt", ["square/okio", "square/moshi", "coil-kt/coil", "arrow-kt/arrow",
                       "Kotlin/kotlinx.coroutines", "ktorio/ktor", "Kotlin/kotlinx.serialization",
-                      "cashapp/sqldelight"]),
+                      "cashapp/sqldelight", "square/okhttp", "detekt/detekt"]),
     "swift": ("swift", ["Alamofire/Alamofire", "onevcat/Kingfisher",
                         "vapor/vapor", "apple/swift-argument-parser",
                         "ReactiveX/RxSwift", "SnapKit/SnapKit",

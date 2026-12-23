@@ -20,6 +20,7 @@ impl<'a> PolyCtx<'a> {
             "method" | "singleton_method" => {
                 if let Some(n) = node.child_by_field_name("name") {
                     let name = self.text(n).to_owned();
+                    self.record_ruby_builder(node, &name, parent_name);
                     self.push_fn_and_walk(
                         name,
                         parent_name,
@@ -122,10 +123,15 @@ impl<'a> PolyCtx<'a> {
                         let raw = self.text(r).trim();
                         self.normalize_generic_receiver(raw)
                     });
+                    // `a.name = x` calls the setter `name=`, not `name`.
+                    let written_to = node.parent().is_some_and(|p| {
+                        p.kind() == "assignment" && p.child_by_field_name("left") == Some(node)
+                    });
+                    let setter = if written_to { "=" } else { "" };
                     self.parsed.calls.push(RawCall {
                         caller_sym_idx: enclosing_sym,
                         receiver: recv,
-                        callee: mname.to_owned(),
+                        callee: format!("{mname}{setter}"),
                         line: Self::line_start(node),
                     });
                 }
@@ -133,6 +139,40 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    /// A method ending in `X.new`, memoised or not, makes `name.f` a call of `X#f`.
+    fn record_ruby_builder(&mut self, method: Node<'_>, name: &str, owner: Option<&str>) {
+        let Some(mut last) = method.child_by_field_name("body").and_then(|body| {
+            let last = body.named_child_count().checked_sub(1)?;
+            body.named_child(u32::try_from(last).ok()?)
+        }) else {
+            return;
+        };
+        if matches!(last.kind(), "assignment" | "operator_assignment") {
+            let Some(value) = last.child_by_field_name("right") else {
+                return;
+            };
+            last = value;
+        }
+        if last.kind() != "call"
+            || last.child_by_field_name("method").map(|m| self.text(m)) != Some("new")
+        {
+            return;
+        }
+        let built = last
+            .child_by_field_name("receiver")
+            .filter(|r| matches!(r.kind(), "constant" | "scope_resolution"));
+        let Some(built) = built else {
+            return;
+        };
+        let leaf = self.text(built).rsplit("::").next().unwrap_or_default();
+        let fact = (
+            owner.unwrap_or_default().to_owned(),
+            name.to_owned(),
+            leaf.to_owned(),
+        );
+        self.parsed.field_types.push(fact);
     }
 
     /// `include M` in a class or module, or `config.include M` for RSpec's examples.

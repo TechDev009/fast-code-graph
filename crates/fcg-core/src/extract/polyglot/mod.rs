@@ -445,7 +445,15 @@ impl<'a> PolyCtx<'a> {
 
     pub(super) fn push_php_supertype(&mut self, sym_idx: u32, ty: Node<'_>, is_impl: bool) {
         let raw = self.text(ty).trim().trim_start_matches('\\');
-        let leaf = raw.rsplit('\\').next().unwrap_or(raw).trim();
+        let written = raw.rsplit('\\').next().unwrap_or(raw).trim();
+        // `use A\Base as TestCase` makes `TestCase` mean `Base`, whatever else is named `TestCase`.
+        let leaf = self
+            .parsed
+            .imports
+            .iter()
+            .find(|i| i.names.iter().any(|(local, _)| local == written))
+            .and_then(|i| i.specifier.rsplit('/').next())
+            .unwrap_or(written);
         if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             self.parsed.type_refs.push(RawTypeRef {
                 source_sym_idx: Some(sym_idx),

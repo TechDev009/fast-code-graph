@@ -2,6 +2,7 @@
 
 use super::normalize_joined_path;
 use super::WorkspaceResolver;
+use crate::ids::FileId;
 use std::fs;
 use std::path::Path;
 
@@ -142,6 +143,37 @@ impl WorkspaceResolver {
                 .get("extends")
                 .and_then(serde_json::Value::as_str)
                 .map(|ext| base_dir.join(ext));
+        }
+    }
+
+    /// `go.mod` names the package in its own folder, which no directory suffix of an import
+    /// path can reach when that folder is the repository root.
+    pub(super) fn load_go_modules(&mut self, repo_root: &Path, files: &[String]) {
+        for rel in files {
+            let folder = match rel.strip_suffix("go.mod") {
+                Some(folder) if folder.is_empty() || folder.ends_with('/') => folder,
+                _ => continue,
+            };
+            let Ok(text) = fs::read_to_string(repo_root.join(rel)) else {
+                continue;
+            };
+            let Some(module) = text.lines().find_map(|l| l.strip_prefix("module ")) else {
+                continue;
+            };
+            let package: Vec<FileId> = files
+                .iter()
+                .enumerate()
+                .filter(|(_, path)| {
+                    path.strip_prefix(folder).is_some_and(|name| {
+                        !name.contains('/') && name.ends_with(".go") && !name.ends_with("_test.go")
+                    })
+                })
+                .map(|(idx, _)| FileId::from_index(idx))
+                .collect();
+            if !package.is_empty() {
+                let module = module.trim().trim_matches('"').to_owned();
+                self.go_dirs.insert(module, package);
+            }
         }
     }
 

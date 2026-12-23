@@ -262,7 +262,7 @@ impl<'a> PolyCtx<'a> {
                         parent_name.map(str::to_owned),
                         kind,
                         node,
-                        inherited_flags | SYM_FLAG_EXPORTED,
+                        inherited_flags | SYM_FLAG_EXPORTED | php_global_flag(node, parent_name),
                     );
                     let saved = std::mem::take(&mut self.var_types);
                     self.collect_php_param_types(node);
@@ -405,6 +405,25 @@ impl<'a> PolyCtx<'a> {
     // ------------------------------------------------------------------
     // Bash
     // ------------------------------------------------------------------
+}
+
+fn php_global_flag(node: Node<'_>, parent_name: Option<&str>) -> u8 {
+    if node.kind() != "function_definition" || parent_name.is_some() {
+        return 0;
+    }
+    let mut root = node;
+    while let Some(parent) = root.parent() {
+        root = parent;
+    }
+    let mut cursor = root.walk();
+    let namespaced = root
+        .named_children(&mut cursor)
+        .any(|child| child.kind() == "namespace_definition");
+    if namespaced {
+        0
+    } else {
+        crate::ir::SYM_FLAG_PHP_GLOBAL
+    }
 }
 
 fn python_in_class_body(fn_node: Node<'_>) -> bool {

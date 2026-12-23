@@ -55,7 +55,12 @@ def call_pattern(rel, name):
     if rel.endswith(".sh"):
         # A shell calls by naming a command: `name arg`, with no parentheses.
         return re.compile(rf"(?:^|[;&|({{`]|\$\(|\b(?:if|then|else|elif|do|while|until)\s|!\s)\s*{name}(?=\s|$|[;)&|<>`])")
-    return re.compile(rf"(?<![\w$]){name}\s*(?:::)?(?:<[^()\n]*>)?\(")
+    called = rf"(?<![\w$]){name}\s*(?:::)?(?:<[^()\n]*>)?\("
+    if rel.endswith(".rb"):
+        # Ruby leaves parentheses out: `x.name`, `name :a`, `name do`, `name { .. }`.
+        called += (rf"|(?<=\.){name}(?![\w?!:(])(?![ \t]*=(?!=))"
+                   rf"|(?<![\w:@$.])(?<!def ){name}(?=[ \t]+(?:[:'\"@\[&*\w]|do\b)|[ \t]*\{{)")
+    return re.compile(called)
 
 
 def tags(corpus, files):

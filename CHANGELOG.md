@@ -4,6 +4,23 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+### Changed
+
+- A caller list too long for the token budget keeps symbols for the top-ranked quarter and names the other files,
+  grouped by folder. The `omitted` count now covers everything left out.
+- A method call on an untyped value in Lua, Ruby or C++ is listed as a weak `?` match when the repository has
+  only one function of that long, multi-word name.
+
+### Fixed
+
+- Callers are found for: Go imports of the module's root package; Rust test crates that reach through `mod dir;`; PHP
+  global functions and traits inherited through an aliased parent; Lua `Kit.util.f()` module paths; Swift top-level
+  and Scala `package object` functions with multi-word names used without an import.
+- Ruby: `a.name = x` is a call of `name=`, not `name`; `name.f` reaches `X#f` when `name` is a method ending in
+  `X.new`.
+- Indexing on many-core machines: at most 8 threads write cache blobs at once.
+- JavaScript and TypeScript: `kit.name = function` and `Box.prototype.open = ...` are symbols.
+
 ## [0.11.0] - 2026-12-23
 
 ### Changed
