@@ -462,11 +462,14 @@ class PeakMemory:
         self.thread.start()
         return self
 
+    def sample(self):
+        listing = subprocess.run(["ps", "axwwo", "rss=,command="], capture_output=True, text=True).stdout
+        total = sum(int(l.split()[0]) for l in listing.splitlines() if self.marker in l and "compare.py" not in l)
+        self.peak = max(self.peak, total)
+
     def _watch(self):
-        while not self.done.wait(0.1):
-            listing = subprocess.run(["ps", "axwwo", "rss=,command="], capture_output=True, text=True).stdout
-            total = sum(int(l.split()[0]) for l in listing.splitlines() if self.marker in l and "compare.py" not in l)
-            self.peak = max(self.peak, total)
+        while not self.done.wait(0.02):
+            self.sample()
 
     def __exit__(self, *_):
         self.done.set()
@@ -543,7 +546,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
            "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1",
            # A language server that drives cargo needs the toolchain, which the new HOME hides.
-           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME", "CARGO_NET_OFFLINE", "UV_CACHE_DIR", "UV_OFFLINE") if k in os.environ}}
+           **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME", "CARGO_NET_OFFLINE", "UV_CACHE_DIR", "UV_OFFLINE", "UV_PYTHON_INSTALL_DIR") if k in os.environ}}
     tool = kind(tools_dir, repo, home)
     result = {"tool": tool.name, "corpus": corpus_name}
 
@@ -600,8 +603,10 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
             for name, values in scores.items():
                 result[f"{name}_score"] = round(100 * sum(values) / len(values), 1) if values else None
         finally:
+            # A fast server can answer everything between two samples; it is still resident here.
+            memory.sample()
             server.close()
-    result["peak_memory_mb"] = round(memory.peak / 1024)
+    result["peak_memory_mb"] = round(memory.peak / 1024) or None
     result["index_disk_mb"] = size_mb(
         [home / d[2:] if d.startswith("~/") else repo / d for d in tool.index_dirs]
     )

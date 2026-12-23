@@ -64,8 +64,9 @@ for name in hyper actix-web; do
   cargo fetch --quiet --manifest-path "$corpora/$name/Cargo.toml" || echo "cargo fetch failed for $name"
 done
 
-# Its Python server is run through uvx, from a cache the offline run can read.
-export PATH=$out/uv/bin:$PATH UV_CACHE_DIR=$out/uv-cache
+# Its Python server is run through uvx, which fetches its own interpreter too. Both must live
+# outside HOME, which the offline run replaces.
+export PATH=$out/uv/bin:$PATH UV_CACHE_DIR=$out/uv-cache UV_PYTHON_INSTALL_DIR=$out/uv-python
 
 # Serena downloads its language servers on first use. The benchmark has no network, so fetch
 # them now; compare.py copies them into each run.
