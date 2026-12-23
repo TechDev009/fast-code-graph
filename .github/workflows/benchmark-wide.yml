@@ -1,7 +1,7 @@
 name: Benchmark wide
 
-# Every tool in bench/compare.py, fcg and CodeGraph each with a broad and a narrow query, on twenty
-# repositories over the fifteen languages fcg and CodeGraph both read. It downloads and runs third-party code, so it starts only by hand:
+# Every tool in bench/compare.py, fcg and CodeGraph each with a broad and a narrow query, on a fresh draw of
+# repositories in the languages fcg and CodeGraph both read. It downloads and runs third-party code, so it starts only by hand:
 # from the Actions tab, or by putting the `benchmark-wide` label on a pull request. It holds no
 # secrets and a read-only token.
 on:
@@ -26,30 +26,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed 8e5bebe70c4f41e113b621593e479eac6e369034, from
-        # repositories no earlier draw ran. SnapKit was drawn too, but has only 7 functions the key can
-        # ask about, so the next of its reserve replaced it.
+        # Drawn by bench/ci/wide.py with seed f1214457607ea4d31c761d19ae85020f7ec54740 for the
+        # languages the link fixes touched, from repositories no earlier draw ran.
         include:
-          - { name: typescript-core, repo: vuejs/core, sha: 82ff518935300ae62411c7c9e89ebb648ee3b61f, dir: ., exts: "ts,tsx" }
-          - { name: javascript-chart.js, repo: chartjs/Chart.js, sha: d96eb34e1fcb60e0fc959fa0d3f7d23e372a5cc1, dir: ., exts: "js" }
-          - { name: rust-rustls, repo: rustls/rustls, sha: e3b09eeb8ad93913901d20fca08884685a5b364f, dir: ., exts: "rs" }
-          - { name: python-celery, repo: celery/celery, sha: e24fb61da5c4f12feb76c4480422cbde993db64d, dir: ., exts: "py" }
-          - { name: python-scrapy, repo: scrapy/scrapy, sha: 5a327c210739f002b1ab422f1d1a4b332df826a3, dir: ., exts: "py" }
-          - { name: go-cobra, repo: spf13/cobra, sha: 7e347144575b042e329f09a3d14110197f6d293a, dir: ., exts: "go" }
-          - { name: java-junit-framework, repo: junit-team/junit-framework, sha: 01f63284ed8040bfb22e746a00c25a5a34c59039, dir: ., exts: "java" }
-          - { name: c-libgit2, repo: libgit2/libgit2, sha: 7d179f79d6aeb2bbde6177151aec5dbf4636a130, dir: ., exts: "c,h" }
-          - { name: cpp-gflags, repo: gflags/gflags, sha: bdda022e7c34ab865c96fc933604b4b3e617d74d, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: cpp-json, repo: nlohmann/json, sha: 9361e014d6e1ea49ff440c72437fe0b5da16e20a, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: csharp-restsharp, repo: restsharp/RestSharp, sha: 6da3160c6a201af4ae4189ef865ca063cb66aa68, dir: ., exts: "cs" }
-          - { name: csharp-mediatr, repo: jbogard/MediatR, sha: 1fad4c7a35c8dd4e733a0f8d43e28eddc1aa5f5b, dir: ., exts: "cs" }
-          - { name: ruby-faker, repo: faker-ruby/faker, sha: 702f22db58735e5607084b25fa3a45661014f6c7, dir: ., exts: "rb" }
-          - { name: php-phpunit, repo: sebastianbergmann/phpunit, sha: 231d30d20cceb738863435e68f49db044262b356, dir: ., exts: "php" }
-          - { name: kotlin-kotlinx.serialization, repo: Kotlin/kotlinx.serialization, sha: 99172ab9ff063e16466226bbeb9a5d00703bbf41, dir: ., exts: "kt" }
-          - { name: kotlin-coil, repo: coil-kt/coil, sha: e29760107ebede2ce3a3141a777f86f36e35c2c7, dir: ., exts: "kt" }
-          - { name: swift-kingfisher, repo: onevcat/Kingfisher, sha: cc82a37d97fb340b72253fffa74d2c92de6e3b79, dir: ., exts: "swift" }
-          - { name: swift-swift-argument-parser, repo: apple/swift-argument-parser, sha: 56a2bc5f22e05cce8d3dfddda6112bd7aca01141, dir: ., exts: "swift" }
-          - { name: scala-zio, repo: zio/zio, sha: 26ddef1418b339b345eb62aaddc9d7108d52e56c, dir: ., exts: "scala" }
-          - { name: lua-lazy.nvim, repo: folke/lazy.nvim, sha: 306a05526ada86a7b30af95c5cc81ffba93fef97, dir: ., exts: "lua" }
+          - { name: typescript-redux-toolkit, repo: reduxjs/redux-toolkit, sha: e688790c508d40c8c4699787034440dec5b9a149, dir: ., exts: "ts,tsx" }
+          - { name: javascript-mocha, repo: mochajs/mocha, sha: 2276e75ae24b99718bf0ef639442d705f05cbbb2, dir: ., exts: "js" }
+          - { name: ruby-httparty, repo: jnunemaker/httparty, sha: ba2d8088d976cd63b138ea41cdd702f38205d0c7, dir: ., exts: "rb" }
+          - { name: php-slim, repo: slimphp/Slim, sha: ac00f5b242be32668e39e11c72cf301b97bec331, dir: ., exts: "php" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
