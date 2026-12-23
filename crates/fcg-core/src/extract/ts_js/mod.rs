@@ -454,6 +454,17 @@ impl<'a> ExtractCtx<'a> {
                     let is_implements = clause.kind() == "implements_clause";
                     let is_extends =
                         matches!(clause.kind(), "extends_clause" | "extends_type_clause");
+                    // JavaScript has no `extends` clause: the parent sits right under the heritage.
+                    if child.kind() == "class_heritage"
+                        && matches!(clause.kind(), "identifier" | "member_expression")
+                    {
+                        self.parsed.type_refs.push(RawTypeRef {
+                            source_sym_idx: Some(sym_idx),
+                            target_name: self.text(clause).to_owned(),
+                            is_implements: false,
+                            line: Self::line_start(clause),
+                        });
+                    }
                     if !is_implements && !is_extends {
                         continue;
                     }

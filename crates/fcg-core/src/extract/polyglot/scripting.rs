@@ -276,13 +276,16 @@ impl<'a> PolyCtx<'a> {
                     if node.kind() == "class" {
                         if let Some(sup) = node.child_by_field_name("superclass") {
                             let raw = self.text(sup).trim().trim_start_matches('<').trim();
-                            let leaf = raw.rsplit("::").next().unwrap_or(raw).trim();
-                            if !leaf.is_empty()
-                                && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                            // `A::B` keeps `A`, joined by `.`: `::` means a Rust impl and its trait.
+                            let written = raw.trim_start_matches("::").replace("::", ".");
+                            if !written.is_empty()
+                                && written
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
                             {
                                 self.parsed.type_refs.push(RawTypeRef {
                                     source_sym_idx: Some(idx),
-                                    target_name: leaf.to_owned(),
+                                    target_name: written,
                                     is_implements: false,
                                     line: Self::line_start(sup),
                                 });

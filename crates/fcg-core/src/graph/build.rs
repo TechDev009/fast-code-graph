@@ -13,7 +13,7 @@ use crate::resolve::WorkspaceResolver;
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::cpp_headers::CppIncludes;
 use super::csharp::{constructs, may_extend, CSharp};
-use super::inherit::Inheritance;
+use super::inherit::{base_names, Inheritance};
 use super::kotlin::KotlinPackages;
 use super::lookup::{drop_uncallable, exported_namespace, glob_hits, hidden_local, ScopedLookup};
 use super::overlay::apply_overlay_edges;
@@ -24,6 +24,7 @@ use super::resolve::{
     resolve_canonical_route_targets, resolve_exported_symbol, resolve_import_for_lang,
     tauri_targets, CallerScope,
 };
+use super::ruby;
 use super::trait_scope::TraitScope;
 use super::types::{
     BuildSymbol, EdgeKind, PackedEdge, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
@@ -167,50 +168,8 @@ impl CodeGraph {
 
         let canonical_routes = build_canonical_route_map(&symbols);
 
-        // Index trait/interface -> concrete implementor type names for static polymorphic dispatch.
-        let mut implementors_by_base: HashMap<String, Vec<String>> = HashMap::new();
-        let mut file_bases: HashMap<(FileId, String), Vec<String>> = HashMap::new();
-        for (fidx, (_, pf)) in parsed_files.iter().enumerate() {
-            let file_id = FileId::from_index(fidx);
-            for tref in &pf.type_refs {
-                if let Some((impl_ty, trait_ty)) = tref.target_name.split_once("::") {
-                    if !impl_ty.is_empty() && !trait_ty.is_empty() {
-                        implementors_by_base
-                            .entry(trait_ty.to_owned())
-                            .or_default()
-                            .push(impl_ty.to_owned());
-                        file_bases
-                            .entry((file_id, impl_ty.to_owned()))
-                            .or_default()
-                            .push(trait_ty.to_owned());
-                    }
-                } else if let Some(src_idx) = tref.source_sym_idx {
-                    if let Some(&global_id) = local_to_global[fidx].get(src_idx as usize) {
-                        let impl_name = symbols[global_id.index()].name.clone();
-                        let base = tref.target_name.rsplit('.').next().unwrap_or_default();
-                        implementors_by_base
-                            .entry(base.to_owned())
-                            .or_default()
-                            .push(impl_name.clone());
-                        if !base.is_empty() {
-                            file_bases
-                                .entry((file_id, impl_name))
-                                .or_default()
-                                .push(base.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-
-        for list in implementors_by_base.values_mut() {
-            list.sort_unstable();
-            list.dedup();
-        }
-        for list in file_bases.values_mut() {
-            list.sort_unstable();
-            list.dedup();
-        }
+        let (implementors_by_base, file_bases) =
+            base_names(parsed_files, &symbols, &global_by_name, &local_to_global);
 
         let reexport_edges = build_reexport_edges(&resolver, parsed_files);
 
@@ -526,6 +485,17 @@ impl CodeGraph {
                         edge_flags,
                     );
                     continue;
+                }
+
+                if pf.lang == Lang::Ruby {
+                    let class = symbols[caller_sym.index()].parent.as_deref();
+                    let by = (&global_by_name, &by_parent_name);
+                    let found = ruby::targets(call, class, &inheritance, by, &scope, &symbols);
+                    if !found.is_empty() {
+                        let to = (call.line, edge_kind, edge_flags);
+                        push_dispatch_edges(&mut raw_edges, caller_sym, &found, to.0, to.1, to.2);
+                        continue;
+                    }
                 }
 
                 if let Some(recv) = &call.receiver {
@@ -874,9 +844,10 @@ impl CodeGraph {
                     .source_sym_idx
                     .and_then(|idx| local_to_global[fidx].get(idx as usize).copied())
                     .unwrap_or(file_sym);
+                let separator = if pf.lang == Lang::Ruby { "." } else { "::" };
                 let target_lookup = tref
                     .target_name
-                    .rsplit("::")
+                    .rsplit(separator)
                     .next()
                     .unwrap_or(&tref.target_name);
                 let edge_kind = if tref.is_implements {

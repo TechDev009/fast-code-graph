@@ -51,7 +51,12 @@ impl WorkspaceResolver {
                     } else {
                         continue;
                     };
-                    self.ts_package_exports.insert(full_spec, mapped);
+                    // An unbuilt `dist/` target must not replace the source entry found above.
+                    if self.probe_ts_candidates(&mapped).is_some()
+                        || !self.ts_package_exports.contains_key(&full_spec)
+                    {
+                        self.ts_package_exports.insert(full_spec, mapped);
+                    }
                 }
             }
         }
@@ -104,17 +109,9 @@ impl WorkspaceResolver {
                         else {
                             continue;
                         };
-                        let alias_prefix = alias.trim_end_matches('*');
-                        let target_prefix = first.trim_end_matches('*');
-                        let mut joined =
-                            normalize_joined_path(&rel_base.join(base_url), target_prefix);
-                        // Normalizing drops the separator that `@/*` -> `./src/*` depends on.
-                        let takes_path = first.ends_with('*')
-                            && (target_prefix.is_empty() || target_prefix.ends_with('/'));
-                        if takes_path && !joined.is_empty() {
-                            joined.push('/');
-                        }
-                        self.ts_path_aliases.push((alias_prefix.to_owned(), joined));
+                        // Normalizing keeps `*`, which may stand anywhere in the target.
+                        let target = normalize_joined_path(&rel_base.join(base_url), first);
+                        self.ts_path_aliases.push((alias.clone(), target));
                     }
                 }
             }

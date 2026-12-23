@@ -3,11 +3,15 @@
 use std::collections::{HashMap, HashSet};
 
 use super::resolve::{names_one_thing, CallerScope};
+use super::ruby::declared_in;
 use super::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, SymbolKind};
+use crate::ir::{Lang, ParsedFile, SymbolKind};
 
 const MAX_DEPTH: usize = 8;
+
+type BaseImplementors = HashMap<String, Vec<String>>;
+type FileBases = HashMap<(FileId, String), Vec<String>>;
 
 pub(crate) struct Inheritance<'a> {
     methods: &'a HashMap<(String, String), Vec<SymbolId>>,
@@ -247,6 +251,70 @@ impl<'a> Inheritance<'a> {
         }
         Vec::new()
     }
+}
+
+/// Each base's implementors, and each file's types' bases.
+pub(super) fn base_names(
+    parsed_files: &[(String, ParsedFile)],
+    symbols: &[BuildSymbol],
+    named: &HashMap<String, Vec<SymbolId>>,
+    local_to_global: &[Vec<SymbolId>],
+) -> (BaseImplementors, FileBases) {
+    // Index trait/interface -> concrete implementor type names for static polymorphic dispatch.
+    let mut implementors_by_base: HashMap<String, Vec<String>> = HashMap::new();
+    let mut file_bases: HashMap<(FileId, String), Vec<String>> = HashMap::new();
+    for (fidx, (_, pf)) in parsed_files.iter().enumerate() {
+        let file_id = FileId::from_index(fidx);
+        for tref in &pf.type_refs {
+            if let Some((impl_ty, trait_ty)) = tref.target_name.split_once("::") {
+                if !impl_ty.is_empty() && !trait_ty.is_empty() {
+                    implementors_by_base
+                        .entry(trait_ty.to_owned())
+                        .or_default()
+                        .push(impl_ty.to_owned());
+                    file_bases
+                        .entry((file_id, impl_ty.to_owned()))
+                        .or_default()
+                        .push(trait_ty.to_owned());
+                }
+            } else if let Some(src_idx) = tref.source_sym_idx {
+                if let Some(&global_id) = local_to_global[fidx].get(src_idx as usize) {
+                    let impl_name = symbols[global_id.index()].name.clone();
+                    let base = tref.target_name.rsplit('.').next().unwrap_or_default();
+                    // `< Gem::Base` is not whichever `Base` the repository happens to have.
+                    let elsewhere = tref.target_name.rsplit_once('.').is_some_and(|(outer, _)| {
+                        let outer = outer.rsplit('.').next().unwrap_or(outer);
+                        pf.lang == Lang::Ruby
+                            && declared_in(base, outer, named, symbols).next().is_none()
+                    });
+                    if elsewhere {
+                        continue;
+                    }
+                    implementors_by_base
+                        .entry(base.to_owned())
+                        .or_default()
+                        .push(impl_name.clone());
+                    if !base.is_empty() {
+                        file_bases
+                            .entry((file_id, impl_name))
+                            .or_default()
+                            .push(base.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    for list in implementors_by_base.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+    for list in file_bases.values_mut() {
+        list.sort_unstable();
+        list.dedup();
+    }
+
+    (implementors_by_base, file_bases)
 }
 
 /// Past the cap the name says too little about which one is meant.

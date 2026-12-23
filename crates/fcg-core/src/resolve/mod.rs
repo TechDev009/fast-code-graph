@@ -20,7 +20,7 @@ pub struct WorkspaceResolver {
     go_dirs: HashMap<String, Vec<FileId>>,
     /// Package name (e.g. `@nifrajs/core` or `@nifrajs/core/server`) -> repo-relative target path.
     ts_package_exports: HashMap<String, String>,
-    /// `tsconfig.json` path alias prefixes: `(prefix, replacement_dir)`.
+    /// `tsconfig.json` path aliases: `(alias, target)`, each with at most one `*`.
     ts_path_aliases: Vec<(String, String)>,
     /// Normalized Rust crate name (e.g. `nifra_http`) -> repo-relative root (`.../src/lib.rs`).
     rust_crate_roots: HashMap<String, String>,
@@ -42,9 +42,13 @@ impl WorkspaceResolver {
         resolver.load_ts_packages(repo_root, files);
         resolver.load_tsconfig_paths(repo_root);
         // Most specific alias first, as TypeScript does.
-        resolver
-            .ts_path_aliases
-            .sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+        resolver.ts_path_aliases.sort_by_key(|(alias, _)| {
+            let wildcard = alias.ends_with('*');
+            (
+                std::cmp::Reverse(alias.trim_end_matches('*').len()),
+                wildcard,
+            )
+        });
         resolver.load_rust_crates(repo_root, files);
         resolver
     }
@@ -101,9 +105,13 @@ impl WorkspaceResolver {
         }
 
         // tsconfig path aliases (e.g. `@/*` -> `src/*`).
-        for (prefix, repl) in &self.ts_path_aliases {
-            if let Some(rest) = specifier.strip_prefix(prefix) {
-                let candidate = format!("{repl}{rest}");
+        for (alias, target) in &self.ts_path_aliases {
+            let matched = match alias.strip_suffix('*') {
+                Some(prefix) => specifier.strip_prefix(prefix),
+                None => (specifier == alias).then_some(""),
+            };
+            if let Some(rest) = matched {
+                let candidate = target.replacen('*', rest, 1);
                 if let Some(id) = self.probe_ts_candidates(&candidate) {
                     return Some(id);
                 }

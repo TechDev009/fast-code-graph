@@ -14,6 +14,7 @@ mod python_stdlib;
 pub(crate) mod resolve;
 #[cfg(test)]
 mod resolve_tests;
+mod ruby;
 mod trace;
 mod trait_scope;
 mod types;
