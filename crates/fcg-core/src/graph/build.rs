@@ -11,16 +11,17 @@ use crate::resolve::WorkspaceResolver;
 
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::inherit::Inheritance;
+use super::overlay::apply_overlay_edges;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, calls_outside_repo, camel_to_snake,
     file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
     names_one_thing, push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
-    resolve_exported_symbol, resolve_import_for_lang, resolve_overlay_target, CallerScope,
+    resolve_exported_symbol, resolve_import_for_lang, CallerScope,
 };
 use super::trait_scope::TraitScope;
 use super::types::{
     BuildSymbol, EdgeKind, PackedEdge, ReexportMap, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
-    EDGE_FLAG_IS_TEST, EDGE_FLAG_LSP_VERIFIED, MAX_HEURISTIC_CANDIDATES, MAX_HEURISTIC_TARGETS,
+    EDGE_FLAG_IS_TEST, MAX_HEURISTIC_CANDIDATES, MAX_HEURISTIC_TARGETS,
 };
 use super::CodeGraph;
 use crate::sem_cas::EdgeOverlayMap;
@@ -34,6 +35,22 @@ impl CodeGraph {
         repo_root: &Path,
         parsed_files: &[(String, ParsedFile)],
         edge_overlays: &EdgeOverlayMap,
+    ) -> Self {
+        Self::build_with_overlays(
+            repo_root,
+            parsed_files,
+            edge_overlays,
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+    }
+
+    pub fn build_with_overlays(
+        repo_root: &Path,
+        parsed_files: &[(String, ParsedFile)],
+        edge_overlays: &EdgeOverlayMap,
+        override_overlays: &EdgeOverlayMap,
+        file_hashes: &HashMap<&str, [u8; 32]>,
     ) -> Self {
         let files: Vec<String> = parsed_files.iter().map(|(p, _)| p.clone()).collect();
         let file_id_by_rel: HashMap<&str, FileId> = files
@@ -416,40 +433,61 @@ impl CodeGraph {
                         }
                         continue;
                     }
-                    if pf.lang != Lang::Rust && !glob_fids.is_empty() {
-                        let glob_hits: Vec<SymbolId> = glob_fids
-                            .iter()
-                            .flat_map(|&gfid| {
-                                let key = (gfid, call.callee.clone());
-                                file_export_collisions.get(&key).map_or_else(
-                                    || {
-                                        resolve_exported_symbol(
-                                            gfid,
-                                            &call.callee,
-                                            &file_exports,
-                                            &reexport_edges,
-                                            0,
-                                        )
-                                        .into_iter()
-                                        .collect()
-                                    },
-                                    |dups| dups.clone(),
-                                )
-                            })
-                            .collect::<BTreeSet<SymbolId>>()
-                            .into_iter()
-                            .collect();
-                        if !glob_hits.is_empty() && glob_hits.len() <= MAX_HEURISTIC_TARGETS {
-                            push_resolved_edges(
-                                &mut raw_edges,
-                                caller_sym,
-                                &glob_hits,
-                                call.line,
-                                edge_kind,
-                                edge_flags,
-                            );
-                            continue;
-                        }
+                }
+
+                // Opt-in LSP overrides written by `fcg enrich --verify-resolved` (empty by default).
+                if !override_overlays.is_empty()
+                    && apply_overlay_edges(
+                        override_overlays,
+                        rel_path,
+                        caller_sym,
+                        call.line,
+                        &call.callee,
+                        edge_kind,
+                        edge_flags,
+                        &file_id_by_rel,
+                        &local_to_global,
+                        &symbols,
+                        file_hashes,
+                        &mut raw_edges,
+                    )
+                {
+                    continue;
+                }
+
+                if call.receiver.is_none() && pf.lang != Lang::Rust && !glob_fids.is_empty() {
+                    let glob_hits: Vec<SymbolId> = glob_fids
+                        .iter()
+                        .flat_map(|&gfid| {
+                            let key = (gfid, call.callee.clone());
+                            file_export_collisions.get(&key).map_or_else(
+                                || {
+                                    resolve_exported_symbol(
+                                        gfid,
+                                        &call.callee,
+                                        &file_exports,
+                                        &reexport_edges,
+                                        0,
+                                    )
+                                    .into_iter()
+                                    .collect()
+                                },
+                                |dups| dups.clone(),
+                            )
+                        })
+                        .collect::<BTreeSet<SymbolId>>()
+                        .into_iter()
+                        .collect();
+                    if !glob_hits.is_empty() && glob_hits.len() <= MAX_HEURISTIC_TARGETS {
+                        push_resolved_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            &glob_hits,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
+                        continue;
                     }
                 }
 
@@ -578,29 +616,21 @@ impl CodeGraph {
                 }
 
                 // Tier 1d: LSP-verified semantic edge overlay (from `cas-sem` via `fcg enrich`).
-                if let Some(records) = edge_overlays.get(rel_path) {
-                    if let Some(target_sym) = resolve_overlay_target(
-                        records,
-                        call.line,
-                        &call.callee,
-                        &file_id_by_rel,
-                        &local_to_global,
-                        &symbols,
-                    ) {
-                        if target_sym != caller_sym {
-                            raw_edges.push((
-                                caller_sym,
-                                PackedEdge {
-                                    target: target_sym,
-                                    line: call.line,
-                                    kind: edge_kind,
-                                    confidence: CONF_RESOLVED,
-                                    flags: edge_flags | EDGE_FLAG_LSP_VERIFIED,
-                                },
-                            ));
-                        }
-                        continue;
-                    }
+                if apply_overlay_edges(
+                    edge_overlays,
+                    rel_path,
+                    caller_sym,
+                    call.line,
+                    &call.callee,
+                    edge_kind,
+                    edge_flags,
+                    &file_id_by_rel,
+                    &local_to_global,
+                    &symbols,
+                    file_hashes,
+                    &mut raw_edges,
+                ) {
+                    continue;
                 }
 
                 // Tier 1e: Canonical parameterized HTTP route matching (`/api/users/${id}` <-> `/api/users/{id}`).

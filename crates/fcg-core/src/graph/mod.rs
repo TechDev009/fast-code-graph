@@ -4,6 +4,7 @@ mod dispatch;
 mod export;
 mod impact;
 mod inherit;
+mod overlay;
 mod producers;
 mod python_stdlib;
 pub(crate) mod resolve;
@@ -26,10 +27,10 @@ use self::codec::parse_and_validate_header;
 
 pub(crate) use self::resolve::importers_of_missing;
 pub use self::types::{
-    AffectedTest, AffectedTestsResult, EdgeKind, GraphExport, GraphExportEdge, GraphExportNode,
-    HeuristicCallSite, ImpactDirection, ImpactHit, PackedEdge, SymbolView, TracePath, TraceResult,
-    TraceStep, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED, EDGE_FLAG_IS_TEST,
-    EDGE_FLAG_LSP_VERIFIED,
+    AffectedTest, AffectedTestsResult, EdgeKind, EnrichSiteKind, EnrichSiteOptions, GraphExport,
+    GraphExportEdge, GraphExportNode, HeuristicCallSite, ImpactDirection, ImpactHit, PackedEdge,
+    SymbolView, TracePath, TraceResult, TraceStep, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
+    EDGE_FLAG_IS_TEST, EDGE_FLAG_LSP_VERIFIED,
 };
 use self::types::{SectionLayout, EDGE_REC_LEN, FILE_REC_LEN, NAME_IDX_LEN, SYM_REC_LEN};
 

@@ -69,7 +69,22 @@ pub const CONF_HEURISTIC: u8 = 2;
 pub const EDGE_FLAG_IS_TEST: u16 = 1 << 0;
 pub const EDGE_FLAG_LSP_VERIFIED: u16 = 1 << 1;
 
-/// Heuristic call site candidate eligible for lazy LSP edge verification (`fcg enrich`).
+/// Why a call site was queued for `fcg enrich`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnrichSiteKind {
+    Heuristic,
+    Unresolved,
+    Resolved,
+}
+
+/// Options controlling which call sites `Engine::enrich_call_sites` collects.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnrichSiteOptions {
+    pub include_unresolved: bool,
+    pub verify_resolved: bool,
+}
+
+/// Call site candidate eligible for lazy LSP edge verification (`fcg enrich`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeuristicCallSite {
     pub file_path: String,
@@ -78,6 +93,7 @@ pub struct HeuristicCallSite {
     pub callee_name: String,
     pub line: u32,
     pub candidate_count: usize,
+    pub kind: EnrichSiteKind,
 }
 
 /// Compact 12-byte packed graph edge stored in CSR arrays.

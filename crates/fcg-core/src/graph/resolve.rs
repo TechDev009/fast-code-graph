@@ -5,7 +5,6 @@ use crate::graph::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
 use crate::ir::{Lang, ParsedFile};
 use crate::resolve::WorkspaceResolver;
-use crate::sem_cas::SemanticEdgeRecord;
 
 pub(crate) fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
     if a == b {
@@ -239,37 +238,6 @@ pub(crate) fn camel_to_snake(s: &str) -> String {
         }
     }
     out
-}
-
-pub(crate) fn resolve_overlay_target(
-    records: &[SemanticEdgeRecord],
-    call_line: u32,
-    callee: &str,
-    file_id_by_rel: &HashMap<&str, FileId>,
-    local_to_global: &[Vec<SymbolId>],
-    symbols: &[BuildSymbol],
-) -> Option<SymbolId> {
-    let rec = records
-        .iter()
-        .find(|r| r.line == call_line && r.callee == callee)?;
-    let target_fid = *file_id_by_rel.get(rec.target_rel_path.as_str())?;
-    let syms = local_to_global.get(target_fid.index())?;
-    let mut best_line_match: Option<(u32, SymbolId)> = None;
-    for &sid in syms {
-        let s = &symbols[sid.index()];
-        if s.line_start <= rec.target_line && rec.target_line <= s.line_end {
-            let span = s.line_end.saturating_sub(s.line_start);
-            if best_line_match.is_none_or(|(best, _)| span < best) {
-                best_line_match = Some((span, sid));
-            }
-        }
-    }
-    if let Some((_, sid)) = best_line_match {
-        return Some(sid);
-    }
-    syms.iter()
-        .copied()
-        .find(|&sid| symbols[sid.index()].name == rec.callee)
 }
 
 /// Maps normalized HTTP route paths (e.g. `/api/users/:*`) to their `SymbolKind::Route` IDs

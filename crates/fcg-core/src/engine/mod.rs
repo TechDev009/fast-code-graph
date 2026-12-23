@@ -1,3 +1,4 @@
+mod enrich;
 mod explore;
 mod graph_ops;
 mod health;
@@ -265,87 +266,6 @@ impl Engine {
             .filter(|(_, e)| (e.flags & FLAG_BINARY) == 0)
             .map(|(p, e)| (p.clone(), e.hash))
             .collect())
-    }
-
-    /// Lists top heuristic call sites (`CONF_HEURISTIC`) ranked by candidate fan-out for `fcg enrich`.
-    pub fn heuristic_call_sites(
-        &self,
-        target_filter: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<crate::graph::HeuristicCallSite>, FcgError> {
-        use std::collections::HashMap;
-        let graph = self.load_graph()?;
-        let manifest = self.manifest.load()?;
-        let hash_by_path: HashMap<&str, [u8; 32]> = manifest
-            .entries
-            .iter()
-            .filter(|(_, e)| (e.flags & FLAG_BINARY) == 0)
-            .map(|(p, e)| (p.as_str(), e.hash))
-            .collect();
-
-        struct CallSiteAgg {
-            caller_symbol: String,
-            file_hash: [u8; 32],
-            candidate_count: usize,
-        }
-        let mut grouped: HashMap<(String, u32, String), CallSiteAgg> = HashMap::new();
-        for sym in graph.symbols_iter() {
-            let Some(file_path) = graph.file_path(sym.file_id) else {
-                continue;
-            };
-            if let Some(filter) = target_filter {
-                if !file_path.contains(filter) && !sym.name.eq_ignore_ascii_case(filter) {
-                    continue;
-                }
-            }
-            let Some(&file_hash) = hash_by_path.get(file_path) else {
-                continue;
-            };
-            for edge in graph.outgoing_edges(sym.id) {
-                if edge.confidence != crate::graph::CONF_HEURISTIC
-                    || !matches!(
-                        edge.kind,
-                        crate::graph::EdgeKind::Calls | crate::graph::EdgeKind::TestedBy
-                    )
-                {
-                    continue;
-                }
-                let Some(callee_sym) = graph.symbol(edge.target) else {
-                    continue;
-                };
-                let key = (file_path.to_owned(), edge.line, callee_sym.name.to_owned());
-                grouped
-                    .entry(key)
-                    .and_modify(|entry| entry.candidate_count += 1)
-                    .or_insert_with(|| CallSiteAgg {
-                        caller_symbol: sym.name.to_owned(),
-                        file_hash,
-                        candidate_count: 1,
-                    });
-            }
-        }
-
-        let mut sites: Vec<crate::graph::HeuristicCallSite> = grouped
-            .into_iter()
-            .map(
-                |((file_path, line, callee_name), agg)| crate::graph::HeuristicCallSite {
-                    file_path,
-                    file_hash: agg.file_hash,
-                    caller_symbol: agg.caller_symbol,
-                    callee_name,
-                    line,
-                    candidate_count: agg.candidate_count,
-                },
-            )
-            .collect();
-        sites.sort_by(|a, b| {
-            b.candidate_count
-                .cmp(&a.candidate_count)
-                .then_with(|| a.file_path.cmp(&b.file_path))
-                .then_with(|| a.line.cmp(&b.line))
-        });
-        sites.truncate(limit.clamp(1, 256));
-        Ok(sites)
     }
 
     /// Removes cached index artifacts for this worktree (and optionally the shared CAS store).
