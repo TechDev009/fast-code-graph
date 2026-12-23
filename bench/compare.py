@@ -365,17 +365,13 @@ class Narsil(Tool):
         return [self.binary(), "--repos", str(self.repo), "--call-graph", "--persist", "--index-path", str(self.home / "narsil-index")]
 
     def prepare(self, server):
-        # It indexes in the background after start-up: wait until it stops reporting progress.
+        # It indexes in the background after start-up and says when it is done. The short poll keeps
+        # this script's waiting out of the index time.
         deadline = time.monotonic() + 600
-        previous = None
-        while time.monotonic() < deadline:
-            status = server.tool("get_index_status", {})[0]
-            listed = server.tool("list_repos", {})[0]
-            state = re.sub(r"\d+(\.\d+)?\s*(ms|s|seconds)\b", "", status + listed)
-            if state == previous and re.search(r"[1-9]\d*", listed) and "ndexing" not in status:
-                return
-            previous = state
-            time.sleep(2)
+        while "✓ Complete" not in server.tool("get_index_status", {})[0]:
+            if time.monotonic() > deadline:
+                raise TimeoutError("narsil-mcp did not report its index as complete")
+            time.sleep(0.01)
 
     def find(self, s):
         return [("find_symbols", {"repo": self.repo.name, "pattern": s["name"]})]
@@ -526,9 +522,6 @@ def settle(result, answers):
     if result["tool"] == "serena" and result.get("callers_tokens") == 0:
         result["no_references"] = "it returned no references, so its caller columns are not scored"
         result.update(recall_score=None, precision_score=None, callers_ms=None, callers_tokens=None)
-    # Narsil indexes behind the server; the wait for it is this script's polling, not its speed.
-    if result["tool"] == "narsil-mcp":
-        result["cold_index_ms"] = None
     return result
 
 
