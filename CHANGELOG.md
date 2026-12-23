@@ -19,6 +19,9 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - C and C++: a free or `ns::` call declared in an included header links to the definition in the file that includes that
   header, through nested includes, enclosing namespaces and `using namespace`. Member fields are typed even when the
   class is declared below the method or in a header.
+- C++: `.h` files with C++ syntax are read as C++, export macros such as `class API_EXPORT Foo` no longer hide the
+  class, bare calls inside a method reach sibling and inherited methods, and `_test.cc` / `_test.cxx` count as tests.
+  A `.h` or `.c` file that parses cleanly as C is still read as C.
 - `var s = new Svc();` types `s` in Java, C#, C++ and Scala, so `s.run()` reaches `Svc`. A chain such as
   `new Builder().build()` is not typed as `Builder`.
 - Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command

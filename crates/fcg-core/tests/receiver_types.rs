@@ -647,3 +647,133 @@ fn a_new_expression_types_a_local_only_by_what_it_yields() {
     assert!(resolved("Inner.cs#Ping", "Host.cs"));
     assert!(!resolved("Outer.cs#Ping", "Host.cs"));
 }
+
+#[test]
+fn cpp_dot_h_headers_and_bare_member_calls_resolve_without_decoy_edges() {
+    let (_dir, engine) = build_fixture(&[
+        (
+            "include/svc.h",
+            "namespace demo {\nclass API_EXPORT Svc {\n public:\n  void run() {}\n};\nvoid free_helper();\nAPI_EXPORT void exported_free_helper();\n}\n",
+        ),
+        (
+            "src/svc.cc",
+            "#include \"../include/svc.h\"\nnamespace demo {\nvoid free_helper() {}\nvoid exported_free_helper() {}\n}\n",
+        ),
+        (
+            "include/base.h",
+            "namespace demo {\nclass Base {\n public:\n  void base_helper() {}\n};\n}\n",
+        ),
+        (
+            "include/worker.h",
+            "#include \"base.h\"\n#include \"svc.h\"\nnamespace demo {\nclass Worker : public Base {\n public:\n  void inline_helper() {}\n  void work();\n private:\n  Svc* svc_;\n};\n}\n",
+        ),
+        (
+            "src/worker.cc",
+            "#include \"../include/worker.h\"\nnamespace demo {\nvoid Worker::work() {\n  inline_helper();\n  base_helper();\n  svc_->run();\n  free_helper();\n  exported_free_helper();\n}\n}\n",
+        ),
+        (
+            "wrong/decoy.h",
+            "namespace other {\nclass Decoy {\n public:\n  void run() {}\n  void inline_helper() {}\n  void base_helper() {}\n};\nvoid free_helper();\nAPI_EXPORT void exported_free_helper();\n}\n",
+        ),
+        (
+            "wrong/decoy.cc",
+            "#include \"decoy.h\"\nnamespace other {\nvoid free_helper() {}\nvoid exported_free_helper() {}\n}\n",
+        ),
+    ]);
+
+    for (label, right, wrong) in [
+        (
+            "inline sibling in .h",
+            "include/worker.h#inline_helper",
+            "wrong/decoy.h#inline_helper",
+        ),
+        (
+            "inherited base in .h",
+            "include/base.h#base_helper",
+            "wrong/decoy.h#base_helper",
+        ),
+        (
+            "member field in .h",
+            "include/svc.h#run",
+            "wrong/decoy.h#run",
+        ),
+        (
+            "namespace free fn in .h",
+            "src/svc.cc#free_helper",
+            "wrong/decoy.cc#free_helper",
+        ),
+        (
+            "exported free fn in .h",
+            "src/svc.cc#exported_free_helper",
+            "wrong/decoy.cc#exported_free_helper",
+        ),
+    ] {
+        assert!(
+            has_call_edge(&engine, right, "src/worker.cc"),
+            "{label}: expected src/worker.cc to call {right}"
+        );
+        assert!(
+            !has_call_edge(&engine, wrong, "src/worker.cc"),
+            "{label}: expected src/worker.cc not to call decoy {wrong}"
+        );
+    }
+}
+
+#[test]
+fn pure_c_header_with_extern_c_guard_links_to_c_definition() {
+    let (_dir, engine) = build_fixture(&[
+        (
+            "include/right.h",
+            "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint c_helper(int x);\n#ifdef __cplusplus\n}\n#endif\n",
+        ),
+        (
+            "src/right.c",
+            "#include \"../include/right.h\"\nint c_helper(int x) { return x + 1; }\n",
+        ),
+        ("wrong/decoy.h", "int c_helper(int x);\n"),
+        (
+            "wrong/decoy.c",
+            "#include \"decoy.h\"\nint c_helper(int x) { return x - 1; }\n",
+        ),
+        (
+            "app/main.c",
+            "#include \"../include/right.h\"\nint main(void) { return c_helper(1); }\n",
+        ),
+    ]);
+
+    assert!(
+        has_call_edge(&engine, "src/right.c#c_helper", "app/main.c"),
+        "expected app/main.c to call src/right.c#c_helper"
+    );
+    assert!(
+        !has_call_edge(&engine, "wrong/decoy.c#c_helper", "app/main.c"),
+        "expected app/main.c not to call wrong/decoy.c#c_helper"
+    );
+}
+
+#[test]
+fn cpp_test_cc_is_classified_as_test_path() {
+    let (_dir, engine) = build_fixture(&[
+        (
+            "include/calc.h",
+            "namespace calc {\nint add(int a, int b);\n}\n",
+        ),
+        (
+            "src/calc.cc",
+            "#include \"../include/calc.h\"\nnamespace calc {\nint add(int a, int b) { return a + b; }\n}\n",
+        ),
+        (
+            "src/calc_test.cc",
+            "#include \"../include/calc.h\"\nvoid test_add() { calc::add(1, 2); }\n",
+        ),
+    ]);
+
+    let (hits, _) = engine
+        .impact("src/calc.cc#add", ImpactDirection::Callers, 1, true)
+        .unwrap();
+    assert!(
+        hits.iter()
+            .any(|h| h.file_path == "src/calc_test.cc" && h.edge_kind == "TESTED_BY"),
+        "expected src/calc_test.cc to reach src/calc.cc#add via TESTED_BY, got {hits:?}"
+    );
+}

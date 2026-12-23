@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use crate::graph::inherit::Inheritance;
 use crate::graph::resolve::{langs_compatible_for_heuristic, resolve_import_for_lang, CallerScope};
 use crate::graph::types::{BuildSymbol, MAX_HEURISTIC_TARGETS};
 use crate::ids::{FileId, SymbolId};
@@ -129,8 +130,9 @@ impl<'a> CppIncludes<'a> {
         Cow::Owned(settled)
     }
 
-    /// Definitions of a free or `ns::` call declared in an included header: only those whose own
-    /// file includes that header, so a same-named function elsewhere is not reached.
+    /// Definitions of a C/C++ bare member/inherited call or a free/`ns::` call declared in an
+    /// included header (only those whose own file includes that header, so a same-named function
+    /// elsewhere is not reached).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn targets(
         &mut self,
@@ -139,6 +141,7 @@ impl<'a> CppIncludes<'a> {
         caller_parent: Option<&str>,
         global_by_name: &HashMap<String, Vec<SymbolId>>,
         by_parent_name: &HashMap<(String, String), Vec<SymbolId>>,
+        inheritance: &Inheritance<'_>,
         symbols: &[BuildSymbol],
         scope: &CallerScope<'_>,
     ) -> Vec<SymbolId> {
@@ -147,14 +150,43 @@ impl<'a> CppIncludes<'a> {
         if !is_c_family(lang) {
             return Vec::new();
         }
-        // A member of the caller's own class hides a free function of the same name.
-        if call.receiver.is_none()
-            && caller_parent.is_some_and(|class| {
-                !self.decls.contains_key(&(class, callee))
-                    && by_parent_name.contains_key(&(class.to_owned(), callee.to_owned()))
-            })
-        {
-            return Vec::new();
+        // A bare call inside a C++ method (`void Foo::bar() { baz(); }`) resolves to a sibling
+        // method of `Foo` or an inherited method of a base class before free functions.
+        if call.receiver.is_none() {
+            if let Some(class) = caller_parent {
+                if !self.decls.contains_key(&(class, callee)) {
+                    if let Some(cands) = by_parent_name.get(&(class.to_owned(), callee.to_owned()))
+                    {
+                        let mut own: Vec<SymbolId> = cands
+                            .iter()
+                            .copied()
+                            .filter(|&sid| {
+                                self.is_callable_target(lang, &symbols[sid.index()], scope)
+                            })
+                            .collect();
+                        let included = Self::closure(&self.direct, &mut self.closures, file);
+                        if own.iter().any(|&sid| {
+                            let fid = symbols[sid.index()].file_id;
+                            included.contains(&fid) || scope.is_near(fid)
+                        }) {
+                            own.retain(|&sid| {
+                                let fid = symbols[sid.index()].file_id;
+                                included.contains(&fid) || scope.is_near(fid)
+                            });
+                        }
+                        return if own.len() <= MAX_HEURISTIC_TARGETS {
+                            own
+                        } else {
+                            Vec::new()
+                        };
+                    }
+                    let inherited =
+                        inheritance.targets("this", callee, Some(class), scope, symbols);
+                    if !inherited.is_empty() {
+                        return inherited;
+                    }
+                }
+            }
         }
         let Some((namespace, headers)) = self.visible(file, call, caller_parent) else {
             return Vec::new();
@@ -165,11 +197,8 @@ impl<'a> CppIncludes<'a> {
             .copied()
             .filter(|&sid| {
                 let symbol = &symbols[sid.index()];
-                let defined_in = self.parsed_files[symbol.file_id.index()].1.lang;
-                matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
+                self.is_callable_target(lang, symbol, scope)
                     && symbol.parent.as_deref().map_or("", leaf) == namespace
-                    && langs_compatible_for_heuristic(lang, defined_in)
-                    && scope.may_call(symbol.file_id)
                     && headers
                         .iter()
                         .any(|&header| self.sees(symbol.file_id, header))
@@ -180,6 +209,18 @@ impl<'a> CppIncludes<'a> {
         } else {
             Vec::new()
         }
+    }
+
+    fn is_callable_target(
+        &self,
+        lang: Lang,
+        symbol: &BuildSymbol,
+        scope: &CallerScope<'_>,
+    ) -> bool {
+        let defined_in = self.parsed_files[symbol.file_id.index()].1.lang;
+        matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
+            && langs_compatible_for_heuristic(lang, defined_in)
+            && scope.may_call(symbol.file_id)
     }
 
     /// The namespace the call's name is found in, innermost first, and the files declaring it

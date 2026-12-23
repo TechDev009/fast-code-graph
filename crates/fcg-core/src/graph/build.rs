@@ -641,6 +641,7 @@ impl CodeGraph {
                     symbols[caller_sym.index()].parent.as_deref(),
                     &global_by_name,
                     &by_parent_name,
+                    &inheritance,
                     &symbols,
                     &scope,
                 );

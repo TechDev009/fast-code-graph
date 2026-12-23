@@ -29,16 +29,25 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
         fallback.lang = lang;
         return fallback;
     }
-    let Some(tree) = parser.parse(bytes, None) else {
+    let mut effective_bytes = match lang {
+        Lang::Cpp => cpp_types::strip_cpp_export_macros(bytes),
+        _ => std::borrow::Cow::Borrowed(bytes),
+    };
+    let Some(mut tree) = parser.parse(effective_bytes.as_ref(), None) else {
         return parsed;
     };
+    if lang == Lang::C {
+        if let Some((cpp_tree, stripped)) = cpp_types::reparse_as_cpp(bytes, &tree) {
+            (tree, effective_bytes) = (cpp_tree, stripped);
+        }
+    }
     if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), lang, bytes) {
         return flat;
     }
 
     let mut ctx = PolyCtx {
         lang,
-        src: bytes,
+        src: effective_bytes.as_ref(),
         parsed: &mut parsed,
         class_scope: ClassScope::default(),
         var_types: HashMap::new(),

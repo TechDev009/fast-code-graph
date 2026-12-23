@@ -1,11 +1,208 @@
 //! C/C++ declarations: prototypes, `using namespace`, and the types of variables and fields.
 
-use tree_sitter::Node;
+use std::borrow::Cow;
+
+use tree_sitter::{Node, Parser, Tree};
 
 use super::super::shared::AstCtx;
 use super::systems::extract_c_declarator_name;
 use super::PolyCtx;
 use crate::ir::RawReexport;
+
+/// The C++ reading of a file labelled C, when it is the better one. `.h` is shared by both
+/// languages and valid C may name things `class` or `typename`, so a clean C parse always wins.
+pub(super) fn reparse_as_cpp<'a>(bytes: &'a [u8], as_c: &Tree) -> Option<(Tree, Cow<'a, [u8]>)> {
+    if !as_c.root_node().has_error() {
+        return None;
+    }
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_cpp::LANGUAGE.into())
+        .ok()?;
+    let stripped = strip_cpp_export_macros(bytes);
+    let as_cpp = parser.parse(stripped.as_ref(), None)?;
+    let better = !as_cpp.root_node().has_error()
+        || looks_like_cpp(bytes)
+            && unparsed_bytes(as_cpp.root_node()) < unparsed_bytes(as_c.root_node());
+    better.then_some((as_cpp, stripped))
+}
+
+/// How much of the source a parse could not read.
+fn unparsed_bytes(root: Node<'_>) -> usize {
+    let mut total = 0;
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.is_error() {
+            total += node.byte_range().len();
+        } else if node.is_missing() {
+            total += 1;
+        } else if node.has_error() {
+            let mut cursor = node.walk();
+            pending.extend(node.children(&mut cursor));
+        }
+    }
+    total
+}
+
+/// Whether the text holds C++-only syntax. Plain C headers, including ones wrapped in
+/// `extern "C"`, do not.
+fn looks_like_cpp(bytes: &[u8]) -> bool {
+    let Ok(src) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut in_block_comment = false;
+    for raw_line in src.lines() {
+        let line = raw_line.trim();
+        if in_block_comment {
+            if let Some((_, rest)) = line.split_once("*/") {
+                in_block_comment = false;
+                if line_has_cpp_token(rest.trim()) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if line.starts_with("//") || line.starts_with('#') {
+            continue;
+        }
+        let code = if let Some((before, after)) = line.split_once("/*") {
+            if !after.contains("*/") {
+                in_block_comment = true;
+            }
+            before.trim()
+        } else {
+            line.split("//").next().unwrap_or(line).trim()
+        };
+        if line_has_cpp_token(code) {
+            return true;
+        }
+    }
+    false
+}
+
+fn line_has_cpp_token(code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    if code.starts_with("public:")
+        || code.starts_with("private:")
+        || code.starts_with("protected:")
+        || code.starts_with("namespace ")
+        || code == "namespace {"
+        || code.starts_with("namespace{")
+        || code.starts_with("inline namespace ")
+        || code.starts_with("using namespace ")
+        || code.starts_with("template<")
+        || code.starts_with("template <")
+        // `class = x;` is C.
+        || code.strip_prefix("class ").is_some_and(|rest| {
+            rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        })
+        || code.starts_with("virtual ")
+        || code.starts_with("explicit ")
+        || code.starts_with("constexpr ")
+        || code.starts_with("typename ")
+    {
+        return true;
+    }
+    if code
+        .split('"')
+        .next()
+        .is_some_and(|before_str| before_str.contains("::"))
+    {
+        return true;
+    }
+    code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|tok| matches!(tok, "nullptr" | "constexpr" | "noexcept"))
+}
+
+fn is_export_macro_ident(tok: &str) -> bool {
+    tok.len() >= 3
+        && tok
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && tok.bytes().any(|b| b.is_ascii_uppercase())
+        && (tok.contains("EXPORT")
+            || tok.contains("_API")
+            || tok.starts_with("API_")
+            || tok.contains("DLL"))
+}
+
+/// Replaces visibility/export macros (e.g. `class API_EXPORT Foo`, `API_EXPORT void fn()`) with
+/// equal-length ASCII spaces so `tree-sitter-cpp` parses the declaration cleanly while keeping
+/// every byte offset and line number identical.
+pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let Ok(src) = std::str::from_utf8(bytes) else {
+        return Cow::Borrowed(bytes);
+    };
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for raw_line in src.split_inclusive('\n') {
+        let trimmed_start = raw_line.len() - raw_line.trim_start().len();
+        let trimmed = &raw_line[trimmed_start..];
+        if !trimmed.starts_with('#') && !trimmed.starts_with("//") && !trimmed.starts_with('*') {
+            if let Some((first_len, rest)) = leading_ident(trimmed) {
+                let tok = &trimmed[..first_len];
+                let after = rest.trim_start();
+                if is_export_macro_ident(tok)
+                    && after
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                {
+                    let start = offset + trimmed_start;
+                    ranges.push((start, start + first_len));
+                }
+            }
+            for kw in ["class ", "struct "] {
+                if let Some(after_kw) = trimmed.strip_prefix(kw) {
+                    let ws_after_kw = after_kw.len() - after_kw.trim_start().len();
+                    let macro_slice = &after_kw[ws_after_kw..];
+                    if let Some((mlen, rest)) = leading_ident(macro_slice) {
+                        let mtok = &macro_slice[..mlen];
+                        let after_macro = rest.trim_start();
+                        if is_export_macro_ident(mtok)
+                            && leading_ident(after_macro).is_some_and(|(_, tail)| {
+                                let t = tail.trim_start();
+                                t.starts_with('{')
+                                    || t.starts_with(':')
+                                    || t.starts_with(';')
+                                    || t.starts_with("final")
+                            })
+                        {
+                            let start = offset + trimmed_start + kw.len() + ws_after_kw;
+                            ranges.push((start, start + mlen));
+                        }
+                    }
+                }
+            }
+        }
+        offset += raw_line.len();
+    }
+    if ranges.is_empty() {
+        return Cow::Borrowed(bytes);
+    }
+    let mut out = bytes.to_vec();
+    for (start, end) in ranges {
+        out[start..end].fill(b' ');
+    }
+    Cow::Owned(out)
+}
+
+fn leading_ident(s: &str) -> Option<(usize, &str)> {
+    let bytes = s.as_bytes();
+    if bytes
+        .first()
+        .is_none_or(|b| !b.is_ascii_alphabetic() && *b != b'_')
+    {
+        return None;
+    }
+    let len = bytes
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+        .count();
+    Some((len, &s[len..]))
+}
 
 pub(super) fn find_function_declarator(mut node: Node<'_>) -> Option<Node<'_>> {
     loop {

@@ -186,3 +186,35 @@ fn optional_and_multi_line_this_chains_stay_typed() {
     assert_eq!(found[0], ["app.ts:maybe", "app.ts:split"]);
     assert_eq!(found[1], Vec::<String>::new());
 }
+
+#[test]
+fn a_c_file_that_uses_cpp_words_as_names_is_still_read_as_c() {
+    let found = callers(
+        &[
+            (
+                "kw.c",
+                "static void helper_fn(void) {}\nvoid run_dev(struct dev *d) {\n    class = d->kind;\n    helper_fn();\n}\n",
+            ),
+            // The macro leaves errors in both grammars, so only their size tells them apart.
+            (
+                "macro.c",
+                "static void other_fn(void) {}\nvoid run_macro(void) {\n    FOREACH(int typename, list) int new = 2;\n    class = new;\n    other_fn();\n}\n",
+            ),
+        ],
+        &["kw.c#helper_fn", "macro.c#other_fn"],
+    );
+    assert_eq!(found[0], ["kw.c:run_dev"]);
+    assert_eq!(found[1], ["macro.c:run_macro"]);
+}
+
+#[test]
+fn a_header_with_classes_is_read_as_cpp_despite_an_unknown_macro() {
+    let found = callers(
+        &[(
+            "db/table.h",
+            "class Table {\n public:\n  void Open() { Shut(); }\n  void Shut() {}\n  int count_ GUARDED_BY(mu_);\n};\n",
+        )],
+        &["db/table.h#Shut"],
+    );
+    assert_eq!(found[0], ["db/table.h:Open"]);
+}
