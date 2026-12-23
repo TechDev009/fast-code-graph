@@ -5,6 +5,7 @@ mod jsx_routes;
 mod nestjs_di;
 mod nextjs;
 mod reexports;
+mod require;
 mod rpc;
 
 pub(crate) use declared::{extract_ts_awaited_type_name, extract_ts_type_name};

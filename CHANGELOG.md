@@ -22,6 +22,14 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - C++: `.h` files with C++ syntax are read as C++, export macros such as `class API_EXPORT Foo` no longer hide the
   class, bare calls inside a method reach sibling and inherited methods, and `_test.cc` / `_test.cxx` count as tests.
   A `.h` or `.c` file that parses cleanly as C is still read as C.
+- C#: method parameters, fields, properties and primary-constructor parameters type the calls made on them, and a
+  bare or `this.` call reaches a method inherited from a base class or written in another `partial` part.
+- JavaScript: `const x = require(..)`, `const { a, b: c } = require(..)` and `const a = require(..).a` bind their
+  names the way the matching `import` does.
+- Kotlin: calls reach top-level and extension functions by package and name (imported, renamed, wildcard or same
+  package), and a class is no longer lost when annotations with arguments precede a `protected constructor()`.
+- Kotlin: a bare call inside a trailing lambda reaches a method of the lambda's receiver, when the function taking
+  it is declared in the repository and visible by import or package, and all its declarations name one receiver.
 - `var s = new Svc();` types `s` in Java, C#, C++ and Scala, so `s.run()` reaches `Svc`. A chain such as
   `new Builder().build()` is not typed as `Builder`.
 - Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command

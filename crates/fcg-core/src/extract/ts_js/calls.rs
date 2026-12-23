@@ -136,15 +136,7 @@ impl<'a> ExtractCtx<'a> {
             "identifier" => {
                 let callee = self.text(func).to_owned();
                 if callee == "require" {
-                    if let Some(spec) = self.first_string_arg(node) {
-                        self.parsed.imports.push(RawImport {
-                            specifier: spec,
-                            names: Vec::new(),
-                            namespace: None,
-                            line,
-                            is_type_only: false,
-                        });
-                    }
+                    self.record_require(node, line);
                     return None;
                 }
                 if matches!(callee.as_str(), "invoke" | "invokeWithTimeout") {

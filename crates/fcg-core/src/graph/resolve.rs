@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::graph::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, ParsedFile};
+use crate::ir::{Lang, ParsedFile, RawCall};
 use crate::resolve::WorkspaceResolver;
 
 pub(crate) fn langs_compatible_for_heuristic(a: Lang, b: Lang) -> bool {
@@ -223,6 +223,18 @@ fn search_exports<'a>(
         }
     }
     None
+}
+
+/// The `#[tauri::command]` functions an `invoke` or a tauri-specta `commands.x()` call names.
+pub(crate) fn tauri_targets<'a>(
+    call: &RawCall,
+    commands: &'a HashMap<String, Vec<SymbolId>>,
+) -> Option<&'a Vec<SymbolId>> {
+    match call.receiver.as_deref() {
+        Some("__tauri__") => commands.get(&call.callee),
+        Some("commands") => commands.get(&camel_to_snake(&call.callee)),
+        _ => None,
+    }
 }
 
 pub(crate) fn camel_to_snake(s: &str) -> String {

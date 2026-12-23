@@ -73,6 +73,27 @@ impl<'a> Inheritance<'a> {
         self.bases.get(ty).cloned().unwrap_or_default()
     }
 
+    /// The methods a bare call inside `class` names: its own, those `near` the caller first, else
+    /// an ancestor's. `None` when neither has one.
+    pub(crate) fn members(
+        &self,
+        (class, callee): (&str, &str),
+        scope: &CallerScope<'_>,
+        symbols: &[BuildSymbol],
+        callable: impl Fn(SymbolId) -> bool,
+        near: impl Fn(FileId) -> bool,
+    ) -> Option<Vec<SymbolId>> {
+        if let Some(own) = self.methods.get(&(class.to_owned(), callee.to_owned())) {
+            let mut own: Vec<SymbolId> = own.iter().copied().filter(|&t| callable(t)).collect();
+            if own.iter().any(|t| near(symbols[t.index()].file_id)) {
+                own.retain(|t| near(symbols[t.index()].file_id));
+            }
+            return Some(capped(own));
+        }
+        let inherited = self.targets("this", callee, Some(class), scope, symbols);
+        (!inherited.is_empty()).then_some(inherited)
+    }
+
     /// The nearest ancestors' `callee`, when the receiver's own type does not define it.
     pub(crate) fn targets(
         &self,

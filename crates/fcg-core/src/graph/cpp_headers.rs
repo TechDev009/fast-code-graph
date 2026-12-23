@@ -140,7 +140,6 @@ impl<'a> CppIncludes<'a> {
         call: &RawCall,
         caller_parent: Option<&str>,
         global_by_name: &HashMap<String, Vec<SymbolId>>,
-        by_parent_name: &HashMap<(String, String), Vec<SymbolId>>,
         inheritance: &Inheritance<'_>,
         symbols: &[BuildSymbol],
         scope: &CallerScope<'_>,
@@ -155,35 +154,14 @@ impl<'a> CppIncludes<'a> {
         if call.receiver.is_none() {
             if let Some(class) = caller_parent {
                 if !self.decls.contains_key(&(class, callee)) {
-                    if let Some(cands) = by_parent_name.get(&(class.to_owned(), callee.to_owned()))
-                    {
-                        let mut own: Vec<SymbolId> = cands
-                            .iter()
-                            .copied()
-                            .filter(|&sid| {
-                                self.is_callable_target(lang, &symbols[sid.index()], scope)
-                            })
-                            .collect();
-                        let included = Self::closure(&self.direct, &mut self.closures, file);
-                        if own.iter().any(|&sid| {
-                            let fid = symbols[sid.index()].file_id;
-                            included.contains(&fid) || scope.is_near(fid)
-                        }) {
-                            own.retain(|&sid| {
-                                let fid = symbols[sid.index()].file_id;
-                                included.contains(&fid) || scope.is_near(fid)
-                            });
-                        }
-                        return if own.len() <= MAX_HEURISTIC_TARGETS {
-                            own
-                        } else {
-                            Vec::new()
-                        };
-                    }
-                    let inherited =
-                        inheritance.targets("this", callee, Some(class), scope, symbols);
-                    if !inherited.is_empty() {
-                        return inherited;
+                    let included = Self::closure(&self.direct, &mut self.closures, file).clone();
+                    let callable =
+                        |t: SymbolId| self.is_callable_target(lang, &symbols[t.index()], scope);
+                    let near = |f: FileId| included.contains(&f) || scope.is_near(f);
+                    let members =
+                        inheritance.members((class, callee), scope, symbols, callable, near);
+                    if let Some(members) = members {
+                        return members;
                     }
                 }
             }

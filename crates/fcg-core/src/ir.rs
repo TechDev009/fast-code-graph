@@ -358,6 +358,20 @@ pub struct ParsedFile {
     pub type_refs: Vec<RawTypeRef>,
     /// `(class, field, type)`, for C/C++ where a method body may sit in another file.
     pub field_types: Vec<(String, String, String)>,
+    pub kotlin: KotlinFacts,
+}
+
+/// What linking Kotlin across files needs besides symbols and calls.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KotlinFacts {
+    pub package: String,
+    /// `(symbol, type, spelled)`: a function's last parameter. `spelled` marks a function type,
+    /// where `type` is its receiver; otherwise it is a type name that may be an alias.
+    pub last_params: Vec<(u32, String, bool)>,
+    /// `(alias, receiver)` of each `typealias` of a function type.
+    pub aliases: Vec<(String, String)>,
+    /// `(line, callee, functions)`: who takes the lambdas around a bare call, innermost first.
+    pub lambda_calls: Vec<(u32, String, Vec<String>)>,
 }
 
 impl ParsedFile {
@@ -373,6 +387,7 @@ impl ParsedFile {
             calls: Vec::new(),
             type_refs: Vec::new(),
             field_types: Vec::new(),
+            kotlin: KotlinFacts::default(),
         }
     }
 }

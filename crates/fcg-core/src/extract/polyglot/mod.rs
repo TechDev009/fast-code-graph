@@ -1,6 +1,9 @@
 mod cpp_types;
+mod csharp_types;
 mod fp_scripting;
 mod jvm_mobile;
+mod kotlin_fix;
+mod kotlin_lambdas;
 mod routes;
 mod scripting;
 mod systems;
@@ -39,6 +42,12 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
     if lang == Lang::C {
         if let Some((cpp_tree, stripped)) = cpp_types::reparse_as_cpp(bytes, &tree) {
             (tree, effective_bytes) = (cpp_tree, stripped);
+        }
+    }
+    if lang == Lang::Kotlin {
+        let fixed = kotlin_fix::without_misread_annotations(bytes, &tree, &mut parser);
+        if let Some((fixed_tree, blanked)) = fixed {
+            (tree, effective_bytes) = (fixed_tree, blanked);
         }
     }
     if let Some(flat) = crate::extract::flat_fallback(tree.root_node(), lang, bytes) {
@@ -469,8 +478,11 @@ impl<'a> PolyCtx<'a> {
                 return ty.clone();
             }
         }
+        // C# reads a field or property by its bare name.
+        let field = || (self.lang == Lang::CSharp).then(|| self.class_scope.field_types.get(recv));
         self.var_types
             .get(recv)
+            .or_else(|| field().flatten())
             .cloned()
             .unwrap_or_else(|| recv.to_owned())
     }

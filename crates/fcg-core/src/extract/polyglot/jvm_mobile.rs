@@ -41,6 +41,7 @@ impl<'a> PolyCtx<'a> {
                     let prev_scope = std::mem::take(&mut self.class_scope);
                     self.class_scope.route_prefix = self.extract_spring_class_prefix(node);
                     self.record_java_di_fields(node, idx);
+                    self.record_csharp_members(node);
                     self.collect_java_csharp_inheritance(node, idx);
                     self.walk_children(node, Some(idx), Some(&name), flags);
                     self.class_scope = prev_scope;
@@ -71,6 +72,7 @@ impl<'a> PolyCtx<'a> {
                     self.maybe_record_spring_routes(node, &name);
                     let saved = (!self.var_types.is_empty()).then(|| self.var_types.clone());
                     self.record_java_param_types(node);
+                    self.record_csharp_param_types(node);
                     self.walk_children(node, Some(idx), parent_name, flags);
                     if let Some(prev) = saved {
                         self.var_types = prev;
@@ -264,6 +266,7 @@ impl<'a> PolyCtx<'a> {
                 return;
             }
             "function_declaration" => {
+                self.record_kotlin_last_param(node, self.parsed.symbols.len());
                 if self.walk_named_fn_with_params(
                     node,
                     parent_name,
@@ -279,6 +282,7 @@ impl<'a> PolyCtx<'a> {
                 self.record_bound_call(node);
             }
             "type_alias" => {
+                self.record_kotlin_alias(node);
                 if let Some(name) = first_identifier_text(node, self.src) {
                     let flags =
                         inherited_flags | visibility_export_flag(&self.sig_head(node), false);
@@ -291,6 +295,14 @@ impl<'a> PolyCtx<'a> {
                     );
                     return;
                 }
+            }
+            "package_header" => {
+                let header = self.text(node).trim().trim_end_matches(';');
+                header
+                    .strip_prefix("package")
+                    .unwrap_or(header)
+                    .trim()
+                    .clone_into(&mut self.parsed.kotlin.package);
             }
             "import" => {
                 let raw = self.text(node).trim();
@@ -314,7 +326,10 @@ impl<'a> PolyCtx<'a> {
                 }
                 return;
             }
-            "call_expression" => self.record_first_child_call(node, enclosing_sym),
+            "call_expression" => {
+                self.record_kotlin_lambda_call(node);
+                self.record_first_child_call(node, enclosing_sym);
+            }
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);

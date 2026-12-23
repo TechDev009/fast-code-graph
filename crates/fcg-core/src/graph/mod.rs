@@ -5,6 +5,8 @@ mod dispatch;
 mod export;
 mod impact;
 mod inherit;
+mod kotlin;
+mod lookup;
 mod overlay;
 mod producers;
 mod python_stdlib;

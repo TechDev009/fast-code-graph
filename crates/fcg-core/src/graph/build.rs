@@ -13,17 +13,19 @@ use crate::resolve::WorkspaceResolver;
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::cpp_headers::CppIncludes;
 use super::inherit::Inheritance;
+use super::kotlin::KotlinPackages;
+use super::lookup::{exported_namespace, ScopedLookup};
 use super::overlay::apply_overlay_edges;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, build_reexport_edges, calls_outside_repo,
-    camel_to_snake, file_stem, is_package_specifier, langs_compatible_for_heuristic,
-    may_guess_member, names_one_shell_function, names_one_thing, push_dispatch_edges,
-    push_resolved_edges, resolve_canonical_route_targets, resolve_exported_symbol,
-    resolve_import_for_lang, CallerScope,
+    file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
+    names_one_shell_function, names_one_thing, push_dispatch_edges, push_resolved_edges,
+    resolve_canonical_route_targets, resolve_exported_symbol, resolve_import_for_lang,
+    tauri_targets, CallerScope,
 };
 use super::trait_scope::TraitScope;
 use super::types::{
-    BuildSymbol, EdgeKind, PackedEdge, ReexportMap, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
+    BuildSymbol, EdgeKind, PackedEdge, CONF_EXACT, CONF_HEURISTIC, CONF_RESOLVED,
     EDGE_FLAG_IS_TEST, MAX_HEURISTIC_CANDIDATES, MAX_HEURISTIC_TARGETS,
 };
 use super::CodeGraph;
@@ -214,6 +216,7 @@ impl CodeGraph {
         let mut raw_edges: Vec<(SymbolId, PackedEdge)> = Vec::new();
 
         let mut dispatch = TraitDispatch::new(&implementors_by_base, &by_parent_name);
+        let kotlin = KotlinPackages::new(parsed_files, &symbols, &by_parent_name, &local_to_global);
         let inheritance = Inheritance::new(&implementors_by_base, &by_parent_name, &file_bases)
             .with_php_traits(&symbols, &files);
         let mut cpp = CppIncludes::new(&resolver, parsed_files);
@@ -249,6 +252,9 @@ impl CodeGraph {
                             namespace_bindings.insert(ns.clone(), package.to_vec());
                         }
                     }
+                }
+                if pf.lang == Lang::Kotlin {
+                    imported_fids.extend(kotlin.imported_files(&imp.specifier, &symbols));
                 }
                 let Some(target_fid) =
                     resolve_import_for_lang(&resolver, pf.lang, rel_path, &imp.specifier)
@@ -383,6 +389,27 @@ impl CodeGraph {
                     EdgeKind::Calls
                 };
 
+                // A Kotlin lambda's receiver is nearer than anything the file or its class declares.
+                let received = kotlin.lambda_member(
+                    file_id,
+                    call,
+                    caller_class,
+                    &inheritance,
+                    &symbols,
+                    &scope,
+                );
+                if !received.is_empty() {
+                    push_resolved_edges(
+                        &mut raw_edges,
+                        caller_sym,
+                        &received,
+                        call.line,
+                        edge_kind,
+                        edge_flags,
+                    );
+                    continue;
+                }
+
                 let bare_skips_methods =
                     call.receiver.is_none() && bare_call_skips_methods(pf.lang);
                 if call.receiver.is_none() {
@@ -493,34 +520,16 @@ impl CodeGraph {
                     }
                 }
 
-                if call.receiver.as_deref() == Some("__tauri__") {
-                    if let Some(targets) = tauri_commands.get(&call.callee) {
-                        push_dispatch_edges(
-                            &mut raw_edges,
-                            caller_sym,
-                            targets,
-                            call.line,
-                            edge_kind,
-                            edge_flags,
-                        );
-                        continue;
-                    }
-                }
-
-                // tauri-specta typed commands: `commands.getSystemMetrics()` -> `#[tauri::command] fn get_system_metrics`
-                if call.receiver.as_deref() == Some("commands") {
-                    let snake = camel_to_snake(&call.callee);
-                    if let Some(targets) = tauri_commands.get(&snake) {
-                        push_dispatch_edges(
-                            &mut raw_edges,
-                            caller_sym,
-                            targets,
-                            call.line,
-                            edge_kind,
-                            edge_flags,
-                        );
-                        continue;
-                    }
+                if let Some(targets) = tauri_targets(call, &tauri_commands) {
+                    push_dispatch_edges(
+                        &mut raw_edges,
+                        caller_sym,
+                        targets,
+                        call.line,
+                        edge_kind,
+                        edge_flags,
+                    );
+                    continue;
                 }
 
                 if let Some(recv) = &call.receiver {
@@ -635,12 +644,65 @@ impl CodeGraph {
                     continue;
                 }
 
+                // A member of the caller's class comes before a Kotlin top-level function.
+                let caller_class = symbols[caller_sym.index()].parent.as_deref();
+                let has_member = call.receiver.is_none()
+                    && caller_class.is_some_and(|class| {
+                        by_parent_name.contains_key(&(class.to_owned(), call.callee.clone()))
+                    });
+                let declared = kotlin.targets(file_id, call, &symbols, &scope);
+                if !has_member && !declared.is_empty() {
+                    push_resolved_edges(
+                        &mut raw_edges,
+                        caller_sym,
+                        &declared,
+                        call.line,
+                        edge_kind,
+                        edge_flags,
+                    );
+                    continue;
+                }
+
+                // C# reaches an inherited method, or one in another `partial` part, by its bare name.
+                if pf.lang == Lang::CSharp
+                    && matches!(call.receiver.as_deref(), None | Some("this"))
+                {
+                    let members = symbols[caller_sym.index()]
+                        .parent
+                        .as_deref()
+                        .and_then(|class| {
+                            let in_csharp = |t: SymbolId| {
+                                let file = symbols[t.index()].file_id;
+                                parsed_files[file.index()].1.lang == Lang::CSharp
+                                    && scope.may_call(file)
+                            };
+                            let near = |file| scope.is_near(file);
+                            inheritance.members(
+                                (class, &call.callee),
+                                &scope,
+                                &symbols,
+                                in_csharp,
+                                near,
+                            )
+                        });
+                    if let Some(targets) = members.filter(|targets| !targets.is_empty()) {
+                        push_resolved_edges(
+                            &mut raw_edges,
+                            caller_sym,
+                            &targets,
+                            call.line,
+                            edge_kind,
+                            edge_flags,
+                        );
+                        continue;
+                    }
+                }
+
                 let header_targets = cpp.targets(
                     file_id,
                     call,
                     symbols[caller_sym.index()].parent.as_deref(),
                     &global_by_name,
-                    &by_parent_name,
                     &inheritance,
                     &symbols,
                     &scope,
@@ -928,72 +990,5 @@ impl CodeGraph {
             &rev_offsets,
             &rev_edges,
         )
-    }
-}
-
-/// The module behind a name that a barrel passes on as `export * as name from "./m"`.
-///
-/// `seen` holds the shallowest depth each `(file, name)` was searched from: without it, barrels
-/// that star-export one another are walked exponentially.
-fn exported_namespace<'a>(
-    file: FileId,
-    name: &'a str,
-    barrels: &'a ReexportMap,
-    depth: u8,
-    seen: &mut HashMap<(FileId, &'a str), u8>,
-) -> Option<FileId> {
-    if depth > 8 || seen.get(&(file, name)).is_some_and(|&at| at <= depth) {
-        return None;
-    }
-    seen.insert((file, name), depth);
-    for (from, names, wildcard) in barrels.get(&file)? {
-        let found = match names.iter().find(|(exported, _)| exported == name) {
-            Some((_, original)) if original == "*" => Some(*from),
-            Some((_, original)) => exported_namespace(*from, original, barrels, depth + 1, seen),
-            None if *wildcard => exported_namespace(*from, name, barrels, depth + 1, seen),
-            None => None,
-        };
-        if found.is_some() {
-            return found;
-        }
-    }
-    None
-}
-
-struct ScopedLookup<'a> {
-    dir_files: &'a HashMap<&'a str, Vec<FileId>>,
-    file_exports: &'a HashMap<(FileId, String), SymbolId>,
-    file_export_collisions: &'a HashMap<(FileId, String), Vec<SymbolId>>,
-}
-
-impl ScopedLookup<'_> {
-    fn candidates(
-        &self,
-        file_id: FileId,
-        rel_path: &str,
-        name: &str,
-        imported_fids: &HashSet<FileId>,
-    ) -> Vec<SymbolId> {
-        let parent_dir = rel_path.rsplit_once('/').map_or("", |(d, _)| d);
-        let siblings = self
-            .dir_files
-            .get(parent_dir)
-            .map_or(&[][..], Vec::as_slice);
-        let mut out = Vec::new();
-        let mut key = (file_id, name.to_owned());
-        for fid in std::iter::once(file_id)
-            .chain(imported_fids.iter().copied())
-            .chain(siblings.iter().copied().take(MAX_HEURISTIC_CANDIDATES))
-        {
-            key.0 = fid;
-            if let Some(dups) = self.file_export_collisions.get(&key) {
-                out.extend(dups.iter().copied());
-            } else if let Some(&sid) = self.file_exports.get(&key) {
-                out.push(sid);
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
     }
 }
