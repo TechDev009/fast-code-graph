@@ -291,6 +291,14 @@ pub(crate) fn names_one_shell_function(
             == 1
 }
 
+/// Languages whose references are keys and words rather than calls.
+pub(crate) fn is_schema_or_text(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::GenericCode | Lang::Text | Lang::Css | Lang::Yaml | Lang::Json | Lang::Toml
+    )
+}
+
 /// Whether `name(..)` with no receiver can reach a method: not in these languages, which all
 /// need `this.`, `self.` or a qualifier. Java, C++, Ruby and others resolve it implicitly.
 pub(crate) fn bare_call_skips_methods(lang: Lang) -> bool {

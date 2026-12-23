@@ -339,7 +339,7 @@ impl<'a> PolyCtx<'a> {
                         } else if leaf == "parent" {
                             "super".to_owned()
                         } else {
-                            leaf.to_owned()
+                            self.php_real_name(leaf).to_owned()
                         }
                     }),
                     _ => None,

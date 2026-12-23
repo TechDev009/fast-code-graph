@@ -10,6 +10,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   grouped by folder. The `omitted` count now covers everything left out.
 - A method call on an untyped value in Lua, Ruby or C++ is listed as a weak `?` match when the repository has
   only one function of that long, multi-word name.
+- In JavaScript, TypeScript, Python, Ruby and PHP, a receiver named after a class (`map.translate()` for `Map`)
+  is a weak `?` match for that class's methods.
 
 ### Fixed
 
@@ -19,6 +21,11 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - Ruby: `a.name = x` is a call of `name=`, not `name`; `name.f` reaches `X#f` when `name` is a method ending in
   `X.new`.
 - Indexing on many-core machines: at most 8 threads write cache blobs at once.
+- C++ `.h` files: one large parse error no longer makes the whole header be read as C, which lost its templates.
+- Kotlin: `[a, b]` destructuring no longer loses the declarations after it.
+- Callers are also found for: Swift and Scala `self.f()` and Scala and Java bare `f()` declared elsewhere on the
+  caller's type; `Outer.Inner.f()`; Scala member imports; PHP static calls through a `use .. as` alias; Rust
+  `crate::` paths in integration tests, and crates renamed with `pub extern crate x as y`.
 - JavaScript and TypeScript: `kit.name = function` and `Box.prototype.open = ...` are symbols.
 
 ## [0.11.0] - 2026-12-23

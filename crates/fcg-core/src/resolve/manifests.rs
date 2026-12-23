@@ -210,9 +210,37 @@ impl WorkspaceResolver {
             self.rust_crate_roots.insert(norm_name, root_file.clone());
             self.rust_crate_dirs.push((dir_str, root_file));
         }
+        self.load_rust_renames(repo_root);
         // Sort longest crate dir first so nested crates match before parent dirs.
         self.rust_crate_dirs
             .sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    }
+}
+
+impl WorkspaceResolver {
+    /// `pub extern crate grep_cli as cli;` and `pub use grep_cli as cli;` in a crate root make
+    /// `grep::cli` that other crate.
+    fn load_rust_renames(&mut self, repo_root: &Path) {
+        for (_, root) in &self.rust_crate_dirs {
+            let Ok(text) = fs::read_to_string(repo_root.join(root)) else {
+                continue;
+            };
+            for line in text.lines().map(str::trim) {
+                let renamed = line
+                    .strip_prefix("pub extern crate ")
+                    .or_else(|| line.strip_prefix("pub use "))
+                    .and_then(|rest| rest.strip_suffix(';'))
+                    .and_then(|rest| rest.split_once(" as "));
+                let Some((written, alias)) = renamed else {
+                    continue;
+                };
+                let written = written.trim_start_matches("::");
+                if let Some(target) = self.rust_crate_roots.get(written) {
+                    let key = (root.clone(), alias.trim().to_owned());
+                    self.rust_renames.insert(key, target.clone());
+                }
+            }
+        }
     }
 }
 

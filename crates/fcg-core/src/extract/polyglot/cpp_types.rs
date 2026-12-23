@@ -21,27 +21,8 @@ pub(super) fn reparse_as_cpp<'a>(bytes: &'a [u8], as_c: &Tree) -> Option<(Tree, 
         .ok()?;
     let stripped = strip_cpp_export_macros(bytes);
     let as_cpp = parser.parse(stripped.as_ref(), None)?;
-    let better = !as_cpp.root_node().has_error()
-        || looks_like_cpp(bytes)
-            && unparsed_bytes(as_cpp.root_node()) < unparsed_bytes(as_c.root_node());
+    let better = !as_cpp.root_node().has_error() || looks_like_cpp(bytes);
     better.then_some((as_cpp, stripped))
-}
-
-/// How much of the source a parse could not read.
-fn unparsed_bytes(root: Node<'_>) -> usize {
-    let mut total = 0;
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if node.is_error() {
-            total += node.byte_range().len();
-        } else if node.is_missing() {
-            total += 1;
-        } else if node.has_error() {
-            let mut cursor = node.walk();
-            pending.extend(node.children(&mut cursor));
-        }
-    }
-    total
 }
 
 /// Whether the text holds C++-only syntax. Plain C headers, including ones wrapped in

@@ -1,0 +1,18 @@
+use fcg_core::Engine;
+use tempfile::TempDir;
+
+/// Braces split across `#ifdef` make the C++ grammar wrap a whole header in one error node. The
+/// C reading then had fewer unread bytes and won, losing every template.
+#[test]
+fn a_cpp_header_with_one_large_error_is_still_read_as_cpp() {
+    let dir = TempDir::new().expect("tempdir");
+    let header = "#ifndef KIT_H_\n#define KIT_H_\nKIT_BEGIN_NAMESPACE\nnamespace detail {\ntemplate <typename T> constexpr auto widest() -> T {\n  return 0;\n}\n#ifdef KIT_A\ninline void a() {\n#else\ninline void b() {\n#endif\n}\n}\nKIT_END_NAMESPACE\n#endif\n";
+    std::fs::write(dir.path().join("kit.h"), header).expect("write");
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    let entries = engine.outline(&["kit.h".to_owned()], 3).expect("outline");
+
+    let outline = format!("{entries:?}");
+    assert!(outline.contains("widest"), "{outline}");
+}

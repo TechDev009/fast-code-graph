@@ -5,6 +5,7 @@ mod jvm_mobile;
 mod kotlin_fix;
 mod kotlin_lambdas;
 mod lua;
+mod php;
 mod routes;
 pub(crate) mod ruby;
 mod scripting;
@@ -36,6 +37,7 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
     }
     let mut effective_bytes = match lang {
         Lang::Cpp => cpp_types::strip_cpp_export_macros(bytes),
+        Lang::Kotlin => kotlin_fix::round_destructuring(bytes),
         _ => std::borrow::Cow::Borrowed(bytes),
     };
     let Some(mut tree) = parser.parse(effective_bytes.as_ref(), None) else {
@@ -47,7 +49,8 @@ pub fn extract_polyglot(lang: Lang, bytes: &[u8]) -> ParsedFile {
         }
     }
     if lang == Lang::Kotlin {
-        let fixed = kotlin_fix::without_misread_annotations(bytes, &tree, &mut parser);
+        let readable = effective_bytes.as_ref();
+        let fixed = kotlin_fix::without_misread_annotations(readable, &tree, &mut parser);
         if let Some((fixed_tree, blanked)) = fixed {
             (tree, effective_bytes) = (fixed_tree, blanked);
         }
@@ -440,27 +443,6 @@ impl<'a> PolyCtx<'a> {
                     self.push_php_supertype(sym_idx, name, false);
                 }
             }
-        }
-    }
-
-    pub(super) fn push_php_supertype(&mut self, sym_idx: u32, ty: Node<'_>, is_impl: bool) {
-        let raw = self.text(ty).trim().trim_start_matches('\\');
-        let written = raw.rsplit('\\').next().unwrap_or(raw).trim();
-        // `use A\Base as TestCase` makes `TestCase` mean `Base`, whatever else is named `TestCase`.
-        let leaf = self
-            .parsed
-            .imports
-            .iter()
-            .find(|i| i.names.iter().any(|(local, _)| local == written))
-            .and_then(|i| i.specifier.rsplit('/').next())
-            .unwrap_or(written);
-        if !leaf.is_empty() && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            self.parsed.type_refs.push(RawTypeRef {
-                source_sym_idx: Some(sym_idx),
-                target_name: leaf.to_owned(),
-                is_implements: is_impl,
-                line: Self::line_start(ty),
-            });
         }
     }
 

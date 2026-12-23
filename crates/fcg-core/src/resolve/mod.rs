@@ -27,6 +27,8 @@ pub struct WorkspaceResolver {
     rust_crate_roots: HashMap<String, String>,
     /// Repo-relative crate dir prefix -> crate root file path.
     rust_crate_dirs: Vec<(String, String)>,
+    /// `(crate root, name it gives another crate)` -> that crate's root.
+    rust_renames: HashMap<(String, String), String>,
 }
 
 impl WorkspaceResolver {
@@ -138,6 +140,10 @@ impl WorkspaceResolver {
 
         match segments[0] {
             "crate" => {
+                let module = segments.get(1);
+                if let Some(path) = module.and_then(|m| self.test_target_mod(from_file, m)) {
+                    return self.walk_rust_segments(&path, &segments[2..]);
+                }
                 let root = self.owning_rust_crate_root(from_file)?;
                 self.walk_rust_segments(root, &segments[1..])
             }
@@ -458,6 +464,23 @@ impl WorkspaceResolver {
         }
     }
 
+    /// `crate::name` from an integration test, bench or example: the module sits in that folder,
+    /// the target there being a crate of its own.
+    fn test_target_mod(&self, from_file: &str, name: &str) -> Option<String> {
+        let folder = Path::new(from_file).ancestors().skip(1).find(|dir| {
+            let last = dir.file_name().and_then(|n| n.to_str());
+            matches!(last, Some("tests" | "benches" | "examples"))
+        })?;
+        // `src/tests/` is an ordinary module of the library.
+        if folder.components().any(|c| c.as_os_str() == "src") {
+            return None;
+        }
+        [format!("{name}.rs"), format!("{name}/mod.rs")]
+            .into_iter()
+            .map(|file| normalize_joined_path(folder, &file))
+            .find(|path| self.file_id(path).is_some())
+    }
+
     fn resolve_rust_child_mod(&self, from_file: &str, mod_name: &str) -> Option<(String, FileId)> {
         let at = |path: String| self.file_id(&path).map(|id| (path, id));
         let in_dir = |dir: &Path| {
@@ -500,7 +523,14 @@ impl WorkspaceResolver {
         let mut cur_file = start_file.to_owned();
         let mut last_id = self.file_id(&cur_file);
         for seg in segments {
-            let Some((path, next_id)) = self.resolve_rust_child_mod(&cur_file, seg) else {
+            let renamed = || {
+                let root = self
+                    .rust_renames
+                    .get(&(cur_file.clone(), (*seg).to_owned()))?;
+                Some((root.clone(), self.file_id(root)?))
+            };
+            let child = self.resolve_rust_child_mod(&cur_file, seg);
+            let Some((path, next_id)) = child.or_else(renamed) else {
                 break;
             };
             // The child may sit beside a crate root rather than under it, so take its own path.

@@ -1,14 +1,19 @@
 //! Calls that reach a definition with no import naming it.
 
-use super::resolve::resolve_import_for_lang;
-use super::types::BuildSymbol;
+use std::collections::HashMap;
+
+use super::inherit::Inheritance;
+use super::resolve::{
+    names_one_shell_function, resolve_exported_symbol, resolve_import_for_lang, CallerScope,
+};
+use super::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, ParsedFile};
+use crate::ir::{Lang, ParsedFile, RawCall, SymbolKind};
 use crate::resolve::WorkspaceResolver;
 
 /// A Lua plugin often exposes its modules through one global table, so `Kit.util.f()` is `f` of
 /// `kit/util`. The capital keeps a local such as `opts.util` out.
-pub(crate) fn lua_global_module(
+fn lua_global_module(
     resolver: &WorkspaceResolver,
     from_file: &str,
     receiver: &str,
@@ -21,9 +26,9 @@ pub(crate) fn lua_global_module(
     resolve_import_for_lang(resolver, Lang::Lua, from_file, &module)
 }
 
-/// Whether a bare call reaches `target` with no import naming it: a PHP global, which the
-/// language falls back to, or the one Swift top-level or Scala package-object function of a
-/// name. One word there could as well be a parameter or a library's function.
+/// Whether a bare call reaches `target` with no import naming it: a shell function, a PHP global,
+/// which the language falls back to, or the one Swift top-level or Scala package-object function
+/// of a name. One word there could as well be a parameter or a library's function.
 pub(crate) fn is_the_one_ambient(
     lang: Lang,
     target: &BuildSymbol,
@@ -32,6 +37,7 @@ pub(crate) fn is_the_one_ambient(
     parsed_files: &[(String, ParsedFile)],
 ) -> bool {
     let ambient = match lang {
+        Lang::Bash => return names_one_shell_function(&target.name, cands, symbols, parsed_files),
         Lang::Php => target.flags & crate::ir::SYM_FLAG_PHP_GLOBAL != 0,
         Lang::Swift | Lang::Scala => {
             target.parent.is_none()
@@ -44,7 +50,7 @@ pub(crate) fn is_the_one_ambient(
         && cands
             .iter()
             .map(|id| &symbols[id.index()])
-            .filter(|s| s.kind == crate::ir::SymbolKind::Function)
+            .filter(|s| s.kind == SymbolKind::Function)
             .filter(|s| parsed_files[s.file_id.index()].1.lang == lang)
             .count()
             == 1
@@ -84,16 +90,165 @@ pub(crate) fn is_a_lone_name(
         && cands
             .iter()
             .map(|id| &symbols[id.index()])
-            .filter(|s| {
-                matches!(
-                    s.kind,
-                    crate::ir::SymbolKind::Function | crate::ir::SymbolKind::Method
-                )
-            })
+            .filter(|s| matches!(s.kind, SymbolKind::Function | SymbolKind::Method))
             .filter(|s| {
                 let other = parsed_files[s.file_id.index()].1.lang;
                 super::resolve::langs_compatible_for_heuristic(lang, other)
             })
             .count()
             == 1
+}
+
+/// What the repository declares, as seen from one calling file.
+pub(crate) struct Declarations<'d, 'i> {
+    pub(crate) named: &'d HashMap<String, Vec<SymbolId>>,
+    pub(crate) members: &'d HashMap<(String, String), Vec<SymbolId>>,
+    pub(crate) inheritance: &'d Inheritance<'i>,
+    pub(crate) symbols: &'d [BuildSymbol],
+    pub(crate) scope: &'d CallerScope<'d>,
+}
+
+impl Declarations<'_, '_> {
+    /// The methods reached through a receiver named after its class, as `control._map.translate()`
+    /// or `popup.setContent()` in a language that leaves the variable untyped: the class's own,
+    /// else its nearest ancestor's.
+    pub(crate) fn named_after_its_class(&self, lang: Lang, call: &RawCall) -> Vec<SymbolId> {
+        let Some(receiver) = call.receiver.as_deref() else {
+            return Vec::new();
+        };
+        let callee = call.callee.as_str();
+        let untyped = matches!(
+            lang,
+            Lang::JavaScript
+                | Lang::TypeScript
+                | Lang::Tsx
+                | Lang::Vue
+                | Lang::Svelte
+                | Lang::Python
+                | Lang::Ruby
+                | Lang::Php
+        );
+        let variable = receiver
+            .rsplit(['.', '>'])
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches(['_', '$', '@']);
+        let mut letters = variable.chars();
+        let Some(first) = letters.next().filter(|c| c.is_ascii_lowercase()) else {
+            return Vec::new();
+        };
+        if !untyped || variable.len() < 3 || matches!(variable, "this" | "self" | "super" | "cls") {
+            return Vec::new();
+        }
+        let class = format!("{}{}", first.to_ascii_uppercase(), letters.as_str());
+        let declarations = self.named.get(&class).into_iter().flatten();
+        let one_class = declarations
+            .filter(|id| self.symbols[id.index()].kind == SymbolKind::Class)
+            .count()
+            == 1;
+        if !one_class {
+            return Vec::new();
+        }
+        let lineage = self.inheritance.lineage(&class, self.scope);
+        lineage
+            .into_iter()
+            .find_map(|owner| self.members.get(&(owner.to_owned(), callee.to_owned())))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Members a declaration settles on its own: in Swift, Scala and Java, `self.f()` or a bare
+    /// `f()` for a member of the caller's type, split across extensions or inherited;
+    /// `Outer.Inner.f()` for an object nested in one the repository declares; and a Scala import.
+    pub(crate) fn settled(
+        &self,
+        file: &ParsedFile,
+        caller: &BuildSymbol,
+        call: &RawCall,
+    ) -> Vec<SymbolId> {
+        let found = self.of_callers_type(file.lang, caller, call);
+        if found.is_empty() {
+            self.imported_by_scala(file, call)
+        } else {
+            found
+        }
+    }
+
+    fn of_callers_type(&self, lang: Lang, caller: &BuildSymbol, call: &RawCall) -> Vec<SymbolId> {
+        let (receiver, callee) = (call.receiver.as_deref(), call.callee.as_str());
+        let callable = |id: &SymbolId| self.scope.may_call(self.symbols[id.index()].file_id);
+        if let Some((outer, inner)) = receiver.and_then(|r| r.rsplit_once('.')) {
+            let jvm = matches!(lang, Lang::Java | Lang::Kotlin | Lang::Scala | Lang::Swift);
+            let types = |name: &str| name.starts_with(|c: char| c.is_ascii_uppercase());
+            if !jvm || !outer.split('.').chain([inner]).all(types) {
+                return Vec::new();
+            }
+            let holder = outer.rsplit('.').next().unwrap_or(outer);
+            let nested = self.named.get(inner).is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| self.symbols[id.index()].parent.as_deref() == Some(holder))
+            });
+            let found = self.members.get(&(inner.to_owned(), callee.to_owned()));
+            return match found.filter(|_| nested) {
+                Some(ids) => ids.iter().copied().filter(callable).collect(),
+                None => Vec::new(),
+            };
+        }
+        let own = matches!(receiver, None | Some("self" | "this" | "Self"));
+        let is_type = matches!(
+            caller.kind,
+            SymbolKind::Class | SymbolKind::Struct | SymbolKind::Trait | SymbolKind::Module
+        );
+        // A call in a type's own body belongs to that type, not to the one around it.
+        let class = if is_type {
+            Some(caller.name.as_str())
+        } else {
+            caller.parent.as_deref()
+        };
+        match class.filter(|_| own && matches!(lang, Lang::Swift | Lang::Scala | Lang::Java)) {
+            Some(class) => self
+                .inheritance
+                .members(
+                    (class, callee),
+                    self.scope,
+                    self.symbols,
+                    |id| callable(&id),
+                    |file| self.scope.is_near(file),
+                )
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// `import a.b.Hex.toHexString` or `.{toHexString, ..}`: a bare call of that name is `Hex`'s.
+    fn imported_by_scala(&self, file: &ParsedFile, call: &RawCall) -> Vec<SymbolId> {
+        if file.lang != Lang::Scala || call.receiver.is_some() {
+            return Vec::new();
+        }
+        let callee = call.callee.as_str();
+        let owner = file.imports.iter().find_map(|import| {
+            let (owner, names) = match import.specifier.split_once(".{") {
+                Some((owner, names)) => (owner, names.trim_end_matches('}')),
+                None => import.specifier.rsplit_once('.')?,
+            };
+            let named = names.split(',').any(|name| name.trim() == callee);
+            named.then(|| owner.rsplit('.').next().unwrap_or(owner))
+        });
+        owner
+            .and_then(|owner| self.members.get(&(owner.to_owned(), callee.to_owned())))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// The export a `Root.a.b` receiver's module gives `callee`.
+pub(crate) fn lua_module_export(
+    resolver: &WorkspaceResolver,
+    from_file: &str,
+    receiver: &str,
+    callee: &str,
+    (exports, reexports): (&HashMap<(FileId, String), SymbolId>, &ReexportMap),
+) -> Option<SymbolId> {
+    let file = lua_global_module(resolver, from_file, receiver)?;
+    resolve_exported_symbol(file, callee, exports, reexports, 0)
 }
