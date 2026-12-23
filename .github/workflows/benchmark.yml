@@ -44,7 +44,7 @@ jobs:
           export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
           export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python UV_OFFLINE=1
           python3 -u bench/compare.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --out "$b/results.json" \
-              --corpus "hyper=$b/corpora/hyper:rs" --corpus "actix-web=$b/corpora/actix-web:rs" \
+              --corpus "hyper=$b/corpora/hyper:rs" --corpus "syn=$b/corpora/syn:rs" \
               --corpus "marshmallow=$b/corpora/marshmallow:py" --corpus "httpx=$b/corpora/httpx:py" \
               --corpus "zod=$b/corpora/zod:ts,tsx"
           SCRIPT

@@ -35,9 +35,9 @@ crate() {
   tar -xzf "$downloads/$2-$3.crate" -C "$corpora"
   mv "$corpora/$2-$3" "$corpora/$1"
 }
-# The five drawn by pick.py from commit 6553791.
+# The five pick.py prints.
 crate hyper hyper 1.13.1
-crate actix-web actix-web 4.24.2
+crate syn syn 3.0.10
 for package in marshmallow httpx; do
   unzip -q "$downloads"/"$package"-*.whl "$package/*" -d "$corpora"
 done
@@ -60,7 +60,7 @@ for corpus in "$corpora"/*; do
 done
 
 # Fetched now so that a language server can read the Rust workspaces offline.
-for name in hyper actix-web; do
+for name in hyper syn; do
   cargo fetch --quiet --manifest-path "$corpora/$name/Cargo.toml" || echo "cargo fetch failed for $name"
 done
 
