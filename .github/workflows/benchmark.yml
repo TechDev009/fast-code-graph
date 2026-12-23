@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 
+# The label is part of the group, so labelling a pull request for something else cancels nothing.
 concurrency:
-  group: benchmark-${{ github.ref }}
+  group: benchmark-${{ github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 jobs:
