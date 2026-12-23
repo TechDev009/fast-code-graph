@@ -19,6 +19,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - C and C++: a free or `ns::` call declared in an included header links to the definition in the file that includes that
   header, through nested includes, enclosing namespaces and `using namespace`. Member fields are typed even when the
   class is declared below the method or in a header.
+- `var s = new Svc();` types `s` in Java, C#, C++ and Scala, so `s.run()` reaches `Svc`. A chain such as
+  `new Builder().build()` is not typed as `Builder`.
 - Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command
   names excepted), shown as a weak match. `source` paths built at run time (`"$(dirname "$0")/lib.sh"`,
   `"$DIR/lib.sh"`) are followed by their literal end.

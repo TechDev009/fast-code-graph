@@ -554,3 +554,96 @@ fn java_csharp_typed_locals_csharp_using_alias_and_swift_annotations() {
         );
     }
 }
+
+#[test]
+fn java_and_csharp_var_new_locals_reach_their_own_class() {
+    type CaseItem = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    let cases: &[CaseItem] = &[
+        (
+            "java var new",
+            &[
+                (
+                    "right/Svc.java",
+                    "public class Svc { public void run() {} }\n",
+                ),
+                (
+                    "wrong/Other.java",
+                    "public class Other { public void run() {} }\n",
+                ),
+                (
+                    "app/Main.java",
+                    "public class Main { void go() { var s = new Svc(); s.run(); } }\n",
+                ),
+            ],
+            "right/Svc.java#run",
+            "wrong/Other.java#run",
+            "app/Main.java",
+        ),
+        (
+            "csharp var new",
+            &[
+                (
+                    "right/Svc.cs",
+                    "public class Svc { public void Run() {} }\n",
+                ),
+                (
+                    "wrong/Other.cs",
+                    "public class Other { public void Run() {} }\n",
+                ),
+                (
+                    "app/Main.cs",
+                    "public class Main { void Go() { var s = new Svc(); s.Run(); } }\n",
+                ),
+            ],
+            "right/Svc.cs#Run",
+            "wrong/Other.cs#Run",
+            "app/Main.cs",
+        ),
+    ];
+
+    for &(label, files, right_target, wrong_target, caller) in cases {
+        let (_dir, engine) = build_fixture(files);
+        let (hits, _) = engine
+            .impact(right_target, ImpactDirection::Callers, 1, true)
+            .unwrap();
+        let hit = hits
+            .iter()
+            .find(|h| h.file_path == caller && h.edge_kind == "CALLS");
+        assert!(
+            hit.is_some_and(|h| h.score >= 0.5),
+            "{label}: expected resolved edge from {caller} to {right_target}, got {hits:?}"
+        );
+        assert!(
+            !has_call_edge(&engine, wrong_target, caller),
+            "{label}: expected {caller} not to call {wrong_target}"
+        );
+    }
+}
+
+#[test]
+fn a_new_expression_types_a_local_only_by_what_it_yields() {
+    let (_dir, engine) = build_fixture(&[
+        ("Builder.java", "public class Builder { public Product build() { return null; } public void run() {} }\n"),
+        ("Product.java", "public class Product { public void run() {} }\n"),
+        ("Main.java", "public class Main { void go() { var b = new Builder().build(); b.run(); } }\n"),
+        ("Outer.cs", "public class Outer<T> { public void Ping() {} }\n"),
+        ("Inner.cs", "public class Inner { public void Ping() {} }\n"),
+        ("Host.cs", "public class Host { void Go() { var n = new Outer<int>.Inner(f(1)) { X = 2 }; n.Ping(); } }\n"),
+    ]);
+    let resolved = |target: &str, caller: &str| {
+        let (hits, _) = engine
+            .impact(target, ImpactDirection::Callers, 1, true)
+            .unwrap();
+        hits.iter()
+            .any(|h| h.file_path == caller && h.edge_kind == "CALLS" && h.score >= 0.5)
+    };
+    assert!(!resolved("Builder.java#run", "Main.java"));
+    assert!(resolved("Inner.cs#Ping", "Host.cs"));
+    assert!(!resolved("Outer.cs#Ping", "Host.cs"));
+}

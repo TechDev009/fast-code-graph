@@ -264,13 +264,24 @@ impl<'a> PolyCtx<'a> {
         let Some((bound, value)) = self.text(node).split_once('=') else {
             return;
         };
-        let (Some(var), Some((callee, _))) =
+        let (Some(var), Some((callee, args))) =
             (bound.split_whitespace().last(), value.split_once('('))
         else {
             return;
         };
         let var = var.trim_start_matches(['*', '&']);
         let callee = callee.trim();
+        if let Some(ctor) = callee.strip_prefix("new ") {
+            let name = without_type_arguments(ctor);
+            let ty = name.rsplit('.').next().unwrap_or("").trim();
+            let named =
+                !ty.is_empty() && ty.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            // `new T().build()` holds what `build` returns, not a `T`.
+            if named && ends_at_call(args) {
+                self.record_var_type(var, ty);
+            }
+            return;
+        }
         if !bound.contains(':') {
             if callee
                 .bytes()
@@ -528,4 +539,28 @@ fn strip_type_arguments(raw: &str) -> &str {
         }
     }
     raw
+}
+
+/// `Outer<A>.Inner<B>` as `Outer.Inner`.
+fn without_type_arguments(name: &str) -> String {
+    let mut depth = 0_i32;
+    name.chars()
+        .filter(|&c| {
+            depth += i32::from(c == '<') - i32::from(c == '>');
+            depth == 0 && c != '>'
+        })
+        .collect()
+}
+
+/// Whether the value stops at the parenthesis that closes `args`, or at an initializer block.
+fn ends_at_call(args: &str) -> bool {
+    let mut depth = 1_i32;
+    for (at, c) in args.char_indices() {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        if depth == 0 {
+            let rest = args[at + 1..].trim_start();
+            return rest.is_empty() || rest.starts_with([';', '{']);
+        }
+    }
+    false
 }
