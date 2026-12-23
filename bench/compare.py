@@ -271,6 +271,20 @@ class Fcg(Tool):
         return [("fcg_find", {"query": word, "kind": "text"})]
 
 
+class FcgExplore(Fcg):
+    """fcg asked with its one broad tool, as CodeGraph is by default."""
+
+    name = "fcg-explore"
+
+    def find(self, s):
+        return [("fcg_explore", {"query": s["name"], "includeTests": True})]
+
+    callers = source = find
+
+    def text(self, word):
+        return [("fcg_explore", {"query": word})]
+
+
 class CodeGraph(Tool):
     name, index_dirs = "codegraph", (".codegraph",)
 
@@ -293,6 +307,23 @@ class CodeGraph(Tool):
 
     def text(self, word):
         return [("codegraph_explore", {"query": word})]
+
+
+class CodeGraphTools(CodeGraph):
+    """CodeGraph asked with its narrow tools, as fcg is. It hides them unless they are named."""
+
+    name = "codegraph-tools"
+    env = {"CODEGRAPH_MCP_TOOLS": "explore,search,callers,node"}
+
+    def find(self, s):
+        return [("codegraph_search", {"query": s["name"]})]
+
+    # The default limit of 20 would cut off its callers.
+    def callers(self, s):
+        return [("codegraph_callers", {"symbol": s["name"], "limit": 1000})]
+
+    def source(self, s):
+        return [("codegraph_node", {"symbol": s["name"], "includeCode": True})]
 
 
 class CodebaseMemory(Tool):
@@ -441,7 +472,7 @@ class CodeReviewGraph(Tool):
         return None
 
 
-TOOLS = [Fcg, CodeGraph, CodebaseMemory, Narsil, Serena, CodeReviewGraph]
+TOOLS = [Fcg, FcgExplore, CodeGraph, CodeGraphTools, CodebaseMemory, Narsil, Serena, CodeReviewGraph]
 
 
 # ---------------------------------------------------------------- measuring
@@ -542,6 +573,7 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
            "CODEGRAPH_TELEMETRY": "0", "DO_NOT_TRACK": "1",
            # A language server that drives cargo needs the toolchain, which the new HOME hides.
            **{k: os.environ[k] for k in ("RUSTUP_HOME", "CARGO_HOME", "CARGO_NET_OFFLINE", "UV_CACHE_DIR", "UV_OFFLINE", "UV_PYTHON_INSTALL_DIR") if k in os.environ}}
+    env.update(getattr(kind, "env", {}))
     tool = kind(tools_dir, repo, home)
     result = {"tool": tool.name, "corpus": corpus_name}
 
@@ -567,8 +599,14 @@ def run_tool(kind, tools_dir, work, sandbox, corpus_name, corpus, key):
             samples, answers = {}, []
             scores = {"find": [], "source": [], "recall": [], "precision": [], "text": []}
             for symbol in symbols:
+                # A tool with one broad question is asked it once: repeated in a session, it may
+                # answer "already shown".
+                asked = {}
                 for question in ("find", "callers", "source"):
-                    answer, elapsed, failed = ask(server, getattr(tool, question)(symbol))
+                    calls = getattr(tool, question)(symbol)
+                    if repr(calls) not in asked:
+                        asked[repr(calls)] = ask(server, calls)
+                    answer, elapsed, failed = asked[repr(calls)]
                     answers.append(answer)
                     samples.setdefault(question, []).append((elapsed, len(answer.encode()) / 4))
                     result.setdefault("examples", {}).setdefault(question, answer[:1500])

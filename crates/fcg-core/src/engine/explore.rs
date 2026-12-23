@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::graph_ops::impact_rows;
 use super::search::{is_test_path, query_targets_config};
 use crate::budget::{enforce_token_budget, estimate_tokens, BudgetedWriter};
 use crate::error::FcgError;
@@ -33,6 +34,7 @@ impl Engine {
                 entries: Vec::new(),
                 slices: Vec::new(),
                 related: Vec::new(),
+                callees: Vec::new(),
                 hidden_tests: 0,
             });
         }
@@ -236,16 +238,16 @@ impl Engine {
         }
 
         // 5. Graph-aware expansion (callers + callees + cross-boundary bridges).
-        let (related, hidden_tests) = if seed_ids.is_empty() {
-            (Vec::new(), 0)
-        } else {
-            graph.impact(
-                &seed_ids,
-                ImpactDirection::Both,
-                hops.clamp(1, 3),
-                include_tests,
-            )
+        let expand = |direction| {
+            if seed_ids.is_empty() {
+                (Vec::new(), 0)
+            } else {
+                graph.impact(&seed_ids, direction, hops.clamp(1, 3), include_tests)
+            }
         };
+        let (related, hidden_callers) = expand(ImpactDirection::Callers);
+        let (callees, hidden_callees) = expand(ImpactDirection::Callees);
+        let hidden_tests = hidden_callers + hidden_callees;
 
         // 6. Exact confined source slices for entry points.
         let slices = if slice_spans.is_empty() {
@@ -259,6 +261,7 @@ impl Engine {
             entries,
             slices,
             related,
+            callees,
             hidden_tests,
         })
     }
@@ -276,10 +279,11 @@ impl Engine {
     {
         let entry_budget = (max_tokens * 24 / 100).max(48).min(max_tokens);
         let header = format!(
-            "# fcg_explore query={} entries={} related={}\n# entries: score | kind | path:lines | sig",
+            "# fcg_explore query={} entries={} callers={} callees={}\n# entries: score | kind | path:lines | sig",
             result.query,
             result.entries.len(),
-            result.related.len()
+            result.related.len(),
+            result.callees.len()
         );
         let mut w_entries = BudgetedWriter::new(&header, entry_budget);
         for e in &result.entries {
@@ -301,7 +305,8 @@ impl Engine {
 
         let used = estimate_tokens(&out);
         let remaining = max_tokens.saturating_sub(used);
-        let has_related = !result.related.is_empty() || result.hidden_tests > 0;
+        let has_related =
+            !result.related.is_empty() || !result.callees.is_empty() || result.hidden_tests > 0;
         let reserved_rel = if has_related {
             (max_tokens * 22 / 100).clamp(80, remaining.saturating_sub(96).max(80))
         } else {
@@ -327,18 +332,15 @@ impl Engine {
         let used_after_slices = estimate_tokens(&out);
         let rel_budget = max_tokens.saturating_sub(used_after_slices);
         if has_related && rel_budget > 48 {
-            let rel_header = "# related: hop | edge | path:lines | sig";
-            let mut w_rel = BudgetedWriter::new(rel_header, rel_budget);
-            for h in &result.related {
-                let sig = if h.signature.contains(&h.symbol) {
-                    h.signature.as_str()
-                } else {
-                    h.symbol.as_str()
-                };
-                let row = format!(
-                    "{} | {} | {}:{}-{} | {}",
-                    h.hop, h.edge_kind, h.file_path, h.line_start, h.line_end, sig
-                );
+            let mut w_rel = BudgetedWriter::new("# @N = hops away, ? = weak match", rel_budget);
+            let rows = [
+                ("# callers:", &result.related),
+                ("# callees:", &result.callees),
+            ]
+            .into_iter()
+            .filter(|(_, hits)| !hits.is_empty())
+            .flat_map(|(title, hits)| std::iter::once(title.to_owned()).chain(impact_rows(hits)));
+            for row in rows {
                 if !w_rel.push_line(&row) {
                     break;
                 }

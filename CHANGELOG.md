@@ -7,6 +7,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 ### Changed
 
 - `fcg_impact` / `fcg impact` text answers group callers by file as `path: symbol:line, ...`, without signatures, scores or end lines; `[EDGE]`, `@hop` and `?` mark non-calls, indirect and weak hits. Use `fcg_slice` for a signature. JSON fields are unchanged.
+- `fcg_explore` / `fcg explore` lists callers and callees under separate headings, one line per file, and follows 1 hop
+  by default instead of 2 (`hops` still goes to 3). In JSON, `related` now holds callers only and `callees` is new.
 - Callers are found for PHP trait methods (`$this->`, `self::`, `static::`), Java `import static` methods and C# generic
   calls (`Checks.NotNull<T>(x)`).
 - TypeScript no longer treats `Box[]` or an un-awaited `Promise<Box>` as `Box`, and follows names a barrel imports and

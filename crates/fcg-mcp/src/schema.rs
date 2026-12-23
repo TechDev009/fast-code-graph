@@ -124,7 +124,7 @@ pub(crate) fn tool_definitions(engine: &Engine, opts: McpServeOptions) -> Value 
                 "query": { "type": "string", "description": "Natural-language question, concept, or symbol name to explore." },
                 "pathPrefix": { "type": "string", "description": "Optional repo-relative directory prefix filter." },
                 "maxEntries": { "type": "integer", "default": 4, "minimum": 1, "maximum": 8 },
-                "hops": { "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
+                "hops": { "type": "integer", "default": 1, "minimum": 1, "maximum": 3 },
                 "includeTests": { "type": "boolean", "default": mcp.include_tests_by_default },
                 "maxTokens": { "type": "integer", "default": mcp.default_explore_tokens, "minimum": 64, "maximum": 32000, "description": "Upper token ceiling (only used as needed; raise up to 32000 for larger function bodies or more spans)." },
                 "json": { "type": "boolean", "default": false }

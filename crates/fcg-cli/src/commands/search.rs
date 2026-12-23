@@ -29,11 +29,13 @@ pub(crate) fn run_explore(
     };
     let baseline = baseline_tokens_for_paths(
         &engine,
-        result
-            .entries
-            .iter()
-            .map(|e| e.path.as_str())
-            .chain(result.related.iter().map(|r| r.file_path.as_str())),
+        result.entries.iter().map(|e| e.path.as_str()).chain(
+            result
+                .related
+                .iter()
+                .chain(&result.callees)
+                .map(|r| r.file_path.as_str()),
+        ),
     );
     engine.record_stat("explore", estimate_tokens(&rendered), baseline);
     if as_json {

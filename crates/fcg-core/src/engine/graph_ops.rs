@@ -341,7 +341,7 @@ const HITS_PER_ROW: usize = 8;
 const WEAK_SCORE: f32 = 0.35;
 
 /// One row per file and hop, in the order `hits` ranks them, so no path or signature repeats.
-fn impact_rows(hits: &[ImpactHit]) -> Vec<String> {
+pub(super) fn impact_rows(hits: &[ImpactHit]) -> Vec<String> {
     let mut slot: HashMap<(u8, &str), usize> = HashMap::new();
     let mut groups: Vec<(u8, &str, Vec<String>)> = Vec::new();
     for hit in hits {

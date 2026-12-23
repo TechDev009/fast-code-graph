@@ -92,7 +92,7 @@ pub(crate) fn handle_tool_call(
                 usize::try_from(args.get("maxEntries").and_then(Value::as_u64).unwrap_or(4))
                     .unwrap_or(4);
             let hops =
-                u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(2)).unwrap_or(2);
+                u8::try_from(args.get("hops").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1);
             let include_tests = args
                 .get("includeTests")
                 .and_then(Value::as_bool)

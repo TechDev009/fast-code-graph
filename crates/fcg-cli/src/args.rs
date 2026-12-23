@@ -86,7 +86,7 @@ pub(crate) enum Command {
         path_prefix: Option<String>,
         #[arg(long, default_value_t = 4)]
         max_entries: usize,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 1)]
         hops: u8,
         #[arg(long)]
         include_tests: bool,
