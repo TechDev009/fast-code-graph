@@ -6,6 +6,7 @@ mod nextjs;
 mod reexports;
 mod rpc;
 
+pub(crate) use declared::{extract_ts_awaited_type_name, extract_ts_type_name};
 pub use nextjs::{attach_nextjs_app_route, attach_nextjs_middleware_routes};
 
 use std::collections::HashMap;
@@ -496,34 +497,6 @@ impl<'a> ExtractCtx<'a> {
                 }
             }
         }
-    }
-}
-
-pub(crate) fn extract_ts_type_name(raw: &str) -> String {
-    let s = raw.trim().trim_start_matches(':').trim();
-    let s = if let Some((outer, rest)) = s.split_once('<') {
-        let outer = outer.trim();
-        if matches!(outer, "Promise" | "Readonly" | "Partial" | "Required") {
-            rest.trim_end_matches('>').trim()
-        } else {
-            outer
-        }
-    } else {
-        s
-    };
-    let first = s
-        .split(['|', '&', '['])
-        .next()
-        .unwrap_or(s)
-        .trim()
-        .rsplit('.')
-        .next()
-        .unwrap_or(s)
-        .trim();
-    if first.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && is_ident_name(first) {
-        first.to_owned()
-    } else {
-        String::new()
     }
 }
 

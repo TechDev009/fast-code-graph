@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::ids::{FileId, SymbolId};
 use crate::ir::{
-    Lang, ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST, SYM_FLAG_TAURI_CMD,
+    Lang, ParsedFile, SymbolKind, SYM_FLAG_DEFAULT_EXPORT, SYM_FLAG_EXPORTED, SYM_FLAG_IS_TEST,
+    SYM_FLAG_TAURI_CMD,
 };
 use crate::resolve::WorkspaceResolver;
 
@@ -13,10 +14,10 @@ use super::codec::{build_csr, encode_fcgcsr03};
 use super::inherit::Inheritance;
 use super::overlay::apply_overlay_edges;
 use super::resolve::{
-    bare_call_skips_methods, build_canonical_route_map, calls_outside_repo, camel_to_snake,
-    file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
-    names_one_thing, push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
-    resolve_exported_symbol, resolve_import_for_lang, CallerScope,
+    bare_call_skips_methods, build_canonical_route_map, build_reexport_edges, calls_outside_repo,
+    camel_to_snake, file_stem, is_package_specifier, langs_compatible_for_heuristic,
+    may_guess_member, names_one_thing, push_dispatch_edges, push_resolved_edges,
+    resolve_canonical_route_targets, resolve_exported_symbol, resolve_import_for_lang, CallerScope,
 };
 use super::trait_scope::TraitScope;
 use super::types::{
@@ -121,6 +122,11 @@ impl CodeGraph {
                         .any(|r| r.names.iter().any(|(local, _)| *local == raw.name));
                 if !shadowed {
                     let key = (file_id, raw.name.clone());
+                    if (flags & SYM_FLAG_DEFAULT_EXPORT) != 0 {
+                        file_exports
+                            .entry((file_id, "default".to_owned()))
+                            .or_insert(sym_id);
+                    }
                     if let Some(&prev) = file_exports.get(&key) {
                         let list = file_export_collisions.entry(key.clone()).or_default();
                         if list.is_empty() {
@@ -201,25 +207,7 @@ impl CodeGraph {
             list.dedup();
         }
 
-        // Resolve barrel re-exports (depth <= 8) so callers land directly on defining symbols.
-        let mut reexport_edges: ReexportMap = HashMap::new();
-        for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
-            let file_id = FileId::from_index(fidx);
-            for reexp in &pf.reexports {
-                let target_fid = if reexp.specifier.is_empty() {
-                    Some(file_id)
-                } else {
-                    resolve_import_for_lang(&resolver, pf.lang, rel_path, &reexp.specifier)
-                };
-                if let Some(tfid) = target_fid {
-                    reexport_edges.entry(file_id).or_default().push((
-                        tfid,
-                        reexp.names.clone(),
-                        reexp.is_wildcard,
-                    ));
-                }
-            }
-        }
+        let reexport_edges = build_reexport_edges(&resolver, parsed_files);
 
         let mut raw_edges: Vec<(SymbolId, PackedEdge)> = Vec::new();
 

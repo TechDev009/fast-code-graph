@@ -489,3 +489,58 @@ pub(crate) fn push_resolved_edges(
         }
     }
 }
+
+/// Resolves barrel re-exports (and same-file/imported `export { ... }` clauses) so callers land
+/// directly on defining symbols.
+pub(crate) fn build_reexport_edges(
+    resolver: &WorkspaceResolver,
+    parsed_files: &[(String, ParsedFile)],
+) -> ReexportMap {
+    let mut reexport_edges: ReexportMap = HashMap::new();
+    for (fidx, (rel_path, pf)) in parsed_files.iter().enumerate() {
+        let file_id = FileId::from_index(fidx);
+        for reexp in &pf.reexports {
+            if reexp.specifier.is_empty() {
+                for (exported, orig) in &reexp.names {
+                    let imported = pf.imports.iter().find_map(|imp| {
+                        let target_fid =
+                            resolve_import_for_lang(resolver, pf.lang, rel_path, &imp.specifier)?;
+                        if let Some((_, src_name)) =
+                            imp.names.iter().find(|(local, _)| local == orig)
+                        {
+                            return Some((target_fid, src_name.clone()));
+                        }
+                        if imp.namespace.as_deref() == Some(orig.as_str()) {
+                            return Some((target_fid, "*".to_owned()));
+                        }
+                        None
+                    });
+                    if let Some((tfid, src_name)) = imported {
+                        reexport_edges.entry(file_id).or_default().push((
+                            tfid,
+                            vec![(exported.clone(), src_name)],
+                            false,
+                        ));
+                    } else if exported != orig {
+                        reexport_edges.entry(file_id).or_default().push((
+                            file_id,
+                            vec![(exported.clone(), orig.clone())],
+                            false,
+                        ));
+                    }
+                }
+                continue;
+            }
+            if let Some(tfid) =
+                resolve_import_for_lang(resolver, pf.lang, rel_path, &reexp.specifier)
+            {
+                reexport_edges.entry(file_id).or_default().push((
+                    tfid,
+                    reexp.names.clone(),
+                    reexp.is_wildcard,
+                ));
+            }
+        }
+    }
+    reexport_edges
+}

@@ -7,6 +7,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 ### Changed
 
 - `fcg_impact` / `fcg impact` text answers group callers by file as `path: symbol:line, ...`, without signatures, scores or end lines; `[EDGE]`, `@hop` and `?` mark non-calls, indirect and weak hits. Use `fcg_slice` for a signature. JSON fields are unchanged.
+- TypeScript no longer treats `Box[]` or an un-awaited `Promise<Box>` as `Box`, and follows names a barrel imports and
+  then exports (`import { a } from './a'; export { a as b }`).
 - TypeScript callers are found through `as` and `satisfies` casts (`const h = make() as Svc`) and through same-file export
   aliases (`export { run as go }`, `export { run as default }`).
 - `fcg enrich` takes `--include-unresolved` (calls with no edge whose name the repository defines) and `--verify-resolved` (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (`--retry-misses` retries them).

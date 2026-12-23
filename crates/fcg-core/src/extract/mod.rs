@@ -8,7 +8,7 @@ mod rust_macros;
 pub mod schemas_infra;
 mod shared;
 pub(crate) use rust::unwrap_rust_type_name;
-pub(crate) use ts_js::extract_ts_type_name;
+pub(crate) use ts_js::{extract_ts_awaited_type_name, extract_ts_type_name};
 pub mod structured;
 pub mod ts_js;
 pub mod web_sfc;

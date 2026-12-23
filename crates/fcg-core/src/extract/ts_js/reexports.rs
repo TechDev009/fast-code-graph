@@ -8,12 +8,7 @@ use crate::extract::ts_js::unquote;
 use crate::ir::RawReexport;
 
 impl ExtractCtx<'_> {
-    fn collect_export_clause_names(
-        &self,
-        clause: Node<'_>,
-        only_renamed: bool,
-        names: &mut Vec<(String, String)>,
-    ) {
+    fn collect_export_clause_names(&self, clause: Node<'_>, names: &mut Vec<(String, String)>) {
         let mut cursor = clause.walk();
         for spec_node in clause.children(&mut cursor) {
             if spec_node.kind() != "export_specifier" {
@@ -27,7 +22,7 @@ impl ExtractCtx<'_> {
                 .child_by_field_name("alias")
                 .map(|n| self.text(n).to_owned())
                 .unwrap_or_else(|| orig.clone());
-            if !orig.is_empty() && (!only_renamed || alias != orig) {
+            if !orig.is_empty() {
                 names.push((alias, orig));
             }
         }
@@ -49,7 +44,7 @@ impl ExtractCtx<'_> {
                         names.push((self.text(ns).to_owned(), "*".to_owned()));
                     }
                 }
-                "export_clause" => self.collect_export_clause_names(child, false, &mut names),
+                "export_clause" => self.collect_export_clause_names(child, &mut names),
                 _ => {}
             }
         }
@@ -63,15 +58,15 @@ impl ExtractCtx<'_> {
         }
     }
 
-    /// Records renamed local exports (`export { local as alias }`) as same-file re-exports
-    /// (`specifier: ""`) so importers of `alias` resolve directly to `local` without adding
-    /// duplicate symbols to the file outline.
+    /// Records `export { local }` and `export { local as alias }` without `from` as same-file
+    /// re-exports (`specifier: ""`). The graph builder resolves each `local` through `pf.imports`
+    /// when imported (named, default, or namespace) or within the same file when renamed locally.
     pub(super) fn record_local_export_aliases(&mut self, node: Node<'_>) {
         let mut names = Vec::new();
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() == "export_clause" {
-                self.collect_export_clause_names(child, true, &mut names);
+                self.collect_export_clause_names(child, &mut names);
             }
         }
         if !names.is_empty() {

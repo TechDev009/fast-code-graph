@@ -126,3 +126,136 @@ fn a_local_export_alias_reaches_its_own_symbol() {
         "expected app/main.ts not to call wrong/other.ts#aliasFn, got {wrong_hits:?}"
     );
 }
+
+fn build_fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, Engine) {
+    let dir = tempdir().unwrap();
+    for &(rel, content) in files {
+        let full = dir.path().join(rel);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, content).unwrap();
+    }
+    let engine = Engine::open(dir.path()).unwrap();
+    engine.sync().unwrap();
+    (dir, engine)
+}
+
+fn has_call_edge(engine: &Engine, target: &str, caller_file: &str) -> bool {
+    let (hits, _) = engine
+        .impact(target, ImpactDirection::Callers, 1, true)
+        .unwrap();
+    hits.iter()
+        .any(|hit| hit.file_path == caller_file && hit.edge_kind == "CALLS")
+}
+
+#[test]
+fn ts_container_types_do_not_produce_false_callers_unless_awaited() {
+    let no_edge_cases = [
+        (
+            "return Box[]",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nfunction makeAll(): Box[] { return [] }\nexport function go() { const xs = makeAll(); xs.push(1) }\n",
+            "push",
+        ),
+        (
+            "annotation Box[]",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nexport function go() { const xs: Box[] = []; xs.push(1) }\n",
+            "push",
+        ),
+        (
+            "as Box[]",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nfunction load(): unknown { return null }\nexport function go() { const xs = load() as Box[]; xs.push(1) }\n",
+            "push",
+        ),
+        (
+            "unawaited return Promise<Box>",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nfunction makeAsync(): Promise<Box> { return Promise.resolve(new Box()) }\nexport function go() { const p = makeAsync(); p.then() }\n",
+            "then",
+        ),
+        (
+            "unawaited as Promise<Box>",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nfunction load(): unknown { return null }\nexport function go() { const p = load() as Promise<Box>; p.run() }\n",
+            "run",
+        ),
+    ];
+    for (label, caller_src, method) in no_edge_cases {
+        let (_dir, engine) = build_fixture(&[
+            (
+                "right/box.ts",
+                "export class Box { push(x: number) {} then() {} run() {} }\n",
+            ),
+            (
+                "wrong/other.ts",
+                "export class Other { push(x: number) {} then() {} run() {} }\n",
+            ),
+            ("app/main.ts", caller_src),
+        ]);
+        assert!(
+            !has_call_edge(&engine, &format!("right/box.ts#{method}"), "app/main.ts"),
+            "{label}: unexpected edge to right/box.ts#{method}"
+        );
+        assert!(
+            !has_call_edge(&engine, &format!("wrong/other.ts#{method}"), "app/main.ts"),
+            "{label}: unexpected edge to wrong/other.ts#{method}"
+        );
+    }
+
+    let awaited_cases = [
+        (
+            "await return Promise<Box>",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nfunction makeAsync(): Promise<Box> { return Promise.resolve(new Box()) }\nexport async function go() { const b = await makeAsync(); b.run() }\n",
+        ),
+        (
+            "await parenthesized as Promise<Box>",
+            "import { Box } from '../right/box'\nimport { Other } from '../wrong/other'\nfunction load(): unknown { return null }\nexport async function go() { const b = await (load() as Promise<Box>); b.run() }\n",
+        ),
+    ];
+    for (label, caller_src) in awaited_cases {
+        let (_dir, engine) = build_fixture(&[
+            ("right/box.ts", "export class Box { run() {} }\n"),
+            ("wrong/other.ts", "export class Other { run() {} }\n"),
+            ("app/main.ts", caller_src),
+        ]);
+        assert!(
+            has_call_edge(&engine, "right/box.ts#run", "app/main.ts"),
+            "{label}: expected edge to right/box.ts#run"
+        );
+        assert!(
+            !has_call_edge(&engine, "wrong/other.ts#run", "app/main.ts"),
+            "{label}: unexpected edge to wrong/other.ts#run"
+        );
+    }
+}
+
+#[test]
+fn imported_then_reexported_barrel_bindings_reach_original_symbol() {
+    let (_dir, engine) = build_fixture(&[
+        (
+            "right/a.ts",
+            "export function helper() {}\nexport function other() {}\nexport default function mainDef() {}\n",
+        ),
+        (
+            "wrong/decoy.ts",
+            "export function helper() {}\nexport function renamed() {}\nexport function renamedDef() {}\n",
+        ),
+        (
+            "barrel/index.ts",
+            "import { helper } from '../right/a';\nimport { other } from '../right/a';\nimport def from '../right/a';\nimport * as ns from '../right/a';\nexport { helper };\nexport { other as renamed };\nexport { def as renamedDef };\nexport { ns };\n",
+        ),
+        (
+            "app/main.ts",
+            "import { helper, renamed, renamedDef, ns } from '../barrel';\nimport { helper as d1, renamed as d2, renamedDef as d3 } from '../wrong/decoy';\nexport function go() { helper(); renamed(); renamedDef(); ns.other(); }\n",
+        ),
+    ]);
+
+    for orig in ["helper", "other", "mainDef"] {
+        assert!(
+            has_call_edge(&engine, &format!("right/a.ts#{orig}"), "app/main.ts"),
+            "expected app/main.ts to call right/a.ts#{orig}"
+        );
+    }
+    for decoy in ["helper", "renamed", "renamedDef"] {
+        assert!(
+            !has_call_edge(&engine, &format!("wrong/decoy.ts#{decoy}"), "app/main.ts"),
+            "expected app/main.ts not to call wrong/decoy.ts#{decoy}"
+        );
+    }
+}

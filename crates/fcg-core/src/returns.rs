@@ -1,7 +1,7 @@
 //! What a function is declared to return, and the mark an extractor leaves on a variable when only
 //! the graph build, which sees every file, can look that up.
 
-use crate::extract::{extract_ts_type_name, unwrap_rust_type_name};
+use crate::extract::{extract_ts_awaited_type_name, extract_ts_type_name, unwrap_rust_type_name};
 use crate::ir::Lang;
 
 /// The receiver of `var = producer()` until `producer`'s declaration is found. No language allows
@@ -54,12 +54,21 @@ pub(crate) fn extract_ident_and_type(var: &str, raw_ty: &str) -> Option<(String,
 }
 
 pub(crate) fn declared_return(lang: Lang, sig: &str) -> Option<String> {
+    declared_return_awaited(lang, sig, false)
+}
+
+pub(crate) fn declared_return_awaited(lang: Lang, sig: &str, awaited: bool) -> Option<String> {
     let raw = match lang {
         Lang::TypeScript | Lang::Tsx | Lang::JavaScript | Lang::Vue | Lang::Svelte => {
             let after = sig
                 .rmatch_indices(')')
                 .find_map(|(at, _)| sig[at + 1..].trim_start().strip_prefix(':'))?;
-            let ty = extract_ts_type_name(after.split(['{', '=']).next().unwrap_or(after));
+            let head = after.split(['{', '=']).next().unwrap_or(after);
+            let ty = if awaited {
+                extract_ts_awaited_type_name(head)
+            } else {
+                extract_ts_type_name(head)
+            };
             return (!ty.is_empty()).then_some(ty);
         }
         Lang::Rust => {

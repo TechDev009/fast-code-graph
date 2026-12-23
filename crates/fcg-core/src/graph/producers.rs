@@ -7,7 +7,7 @@ use crate::graph::resolve::{langs_compatible_for_heuristic, resolve_exported_sym
 use crate::graph::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
 use crate::ir::{Lang, ParsedFile, RawCall, SymbolKind};
-use crate::returns::declared_return;
+use crate::returns::declared_return_awaited;
 
 pub(crate) struct Producers<'a> {
     pub(crate) scope: &'a CallerScope<'a>,
@@ -28,33 +28,41 @@ impl Producers<'_> {
         let Some((var, producer)) = call.receiver.as_deref().and_then(|r| r.split_once('=')) else {
             return Cow::Borrowed(call);
         };
+        let (awaited, producer) = match producer.strip_prefix("await ") {
+            Some(rest) => (true, rest),
+            None => (false, producer),
+        };
         let mut settled = call.clone();
         settled.receiver = Some(
-            self.returned_type(producer)
+            self.returned_type(producer, awaited)
                 .unwrap_or_else(|| var.to_owned()),
         );
         Cow::Owned(settled)
     }
 
-    fn returned_type(&self, producer: &str) -> Option<String> {
+    fn returned_type(&self, producer: &str, awaited: bool) -> Option<String> {
         if let Some((owner, name)) = producer
             .rsplit_once("::")
             .or_else(|| producer.rsplit_once('.'))
         {
             // A module's function, else a type's static method.
             if let Some(modules) = self.namespaces.get(owner) {
-                return self.agreed(modules.iter().filter_map(|&file| {
-                    resolve_exported_symbol(file, name, self.file_exports, self.reexports, 0)
-                }));
+                return self.agreed(
+                    modules.iter().filter_map(|&file| {
+                        resolve_exported_symbol(file, name, self.file_exports, self.reexports, 0)
+                    }),
+                    awaited,
+                );
             }
             let owner = owner.rsplit(['.', ':']).next().unwrap_or(owner);
             return self.agreed(
                 self.named(name)
                     .filter(|&id| self.symbols[id.index()].parent.as_deref() == Some(owner)),
+                awaited,
             );
         }
         if let Some(&id) = self.imported.get(producer) {
-            return self.agreed(std::iter::once(id));
+            return self.agreed(std::iter::once(id), awaited);
         }
         let free = || {
             self.named(producer)
@@ -62,9 +70,9 @@ impl Producers<'_> {
         };
         let near = |id: &SymbolId| self.scope.is_near(self.symbols[id.index()].file_id);
         if free().any(|id| near(&id)) {
-            self.agreed(free().filter(near))
+            self.agreed(free().filter(near), awaited)
         } else {
-            self.agreed(free())
+            self.agreed(free(), awaited)
         }
     }
 
@@ -79,7 +87,7 @@ impl Producers<'_> {
     }
 
     /// The one type every candidate returns; `None` when any differs or does not say.
-    fn agreed(&self, candidates: impl Iterator<Item = SymbolId>) -> Option<String> {
+    fn agreed(&self, candidates: impl Iterator<Item = SymbolId>, awaited: bool) -> Option<String> {
         let mut agreed: Option<String> = None;
         for id in candidates {
             let symbol = &self.symbols[id.index()];
@@ -87,7 +95,7 @@ impl Producers<'_> {
                 symbol.name.clone()
             } else {
                 let lang = self.files[symbol.file_id.index()].1.lang;
-                let ty = declared_return(lang, &symbol.signature)?;
+                let ty = declared_return_awaited(lang, &symbol.signature, awaited)?;
                 match &symbol.parent {
                     Some(parent) if ty == "Self" => parent.clone(),
                     _ => ty,
