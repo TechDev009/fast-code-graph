@@ -70,7 +70,9 @@ jobs:
           rm -rf "$RUNNER_TEMP/src/.git"
           corpus=$b/languages/$NAME
           mkdir -p "$b/languages"
-          mv "$RUNNER_TEMP/src/$DIR" "$corpus"
+          from=$RUNNER_TEMP/src
+          if [ "$DIR" != . ]; then from=$from/$DIR; fi  # `mv src/.` is refused
+          mv "$from" "$corpus"
           if [ -n "$DROP" ]; then rm -rf "${corpus:?}/$DROP"; fi
           git -C "$corpus" init --quiet
           git -C "$corpus" add --all
