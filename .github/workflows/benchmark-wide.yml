@@ -1,0 +1,121 @@
+name: Benchmark wide
+
+# fcg and CodeGraph, each with its broad and its narrow query, on twenty repositories over the
+# fifteen languages both read. It downloads and runs third-party code, so it starts only by hand:
+# from the Actions tab, or by putting the `benchmark-wide` label on a pull request. It holds no
+# secrets and a read-only token.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# The label is part of the group, so labelling a pull request for something else cancels nothing.
+concurrency:
+  group: benchmark-wide-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  languages:
+    name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-wide'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # Drawn by bench/ci/wide.py with seed 1e8d712d416eea8184bb0a8c02ddc9b4af2ca71e.
+        include:
+          - { name: typescript-drizzle-orm, repo: drizzle-team/drizzle-orm, sha: 3bcb6a27ec1f4f1602aeeb0af2f5aec61010d72d, dir: drizzle-orm/src, exts: "ts,tsx" }
+          - { name: javascript-express, repo: expressjs/express, sha: 43fca52d28a422c8be48fd489cbd4f2d6152bab6, dir: ., exts: "js" }
+          - { name: javascript-eslint, repo: eslint/eslint, sha: 8adec7d18156906e5e059cd322fbcd185dec298c, dir: lib, exts: "js" }
+          - { name: rust-crossbeam, repo: crossbeam-rs/crossbeam, sha: 2a23da62714c3cc5a068941ca6cf7e5a73a1d03b, dir: ., exts: "rs" }
+          - { name: python-starlette, repo: encode/starlette, sha: a82d6354056b4a4e6454d95868677077b7fbb60d, dir: ., exts: "py" }
+          - { name: go-gorm, repo: go-gorm/gorm, sha: ead4e04ba7c6a49654649131e587133b1d9f3eca, dir: ., exts: "go" }
+          - { name: java-mockito, repo: mockito/mockito, sha: 9549ac3d532af6a6f4d577887a4e976783ccb209, dir: ., exts: "java" }
+          - { name: c-nginx, repo: nginx/nginx, sha: 3ffd2f67bf785c8f33516f5be533146e7a8da1a6, dir: src, exts: "c,h" }
+          - { name: cpp-benchmark, repo: google/benchmark, sha: 44fe2bc08fd94dc07c531b8aa8c839e49f1314fc, dir: src, exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-dapper, repo: DapperLib/Dapper, sha: 4fbac39298f927d0f621eda85110b70e33cd2dfb, dir: ., exts: "cs" }
+          - { name: ruby-sidekiq, repo: sidekiq/sidekiq, sha: b97c45a18bdfe7d7032a50d860c42fe62ad0f929, dir: lib, exts: "rb" }
+          - { name: ruby-sinatra, repo: sinatra/sinatra, sha: 2e3f79139154b8bfdaad7ad516f35dcb0e70446a, dir: ., exts: "rb" }
+          - { name: php-console, repo: symfony/console, sha: 7ff1310b2fb970ccc6aa8951d0bb0fce22d0b369, dir: ., exts: "php" }
+          - { name: kotlin-moshi, repo: square/moshi, sha: fda59acd68a0fc884c16f659fcaa899d67d3e7ec, dir: ., exts: "kt" }
+          - { name: kotlin-sqldelight, repo: cashapp/sqldelight, sha: 20a8d09f703e9bf9764e8be1b87ddebf34d948e4, dir: ., exts: "kt" }
+          - { name: swift-alamofire, repo: Alamofire/Alamofire, sha: e2b7fd322870326a017e5612c99d66862e4256d2, dir: Source, exts: "swift" }
+          - { name: scala-http4s, repo: http4s/http4s, sha: 76715a9af36e9096a4be1155b172e8968ccff924, dir: ., exts: "scala" }
+          - { name: scala-cats, repo: typelevel/cats, sha: f5b36d257b2e863b144a755ac11332ba394bc1d2, dir: ., exts: "scala" }
+          - { name: lua-telescope.nvim, repo: nvim-telescope/telescope.nvim, sha: 1e1bab730218eaf97fce743be3f56e51075928ac, dir: lua, exts: "lua" }
+          - { name: lua-penlight, repo: lunarmodules/Penlight, sha: edd8e20557d220dcd6b6fe18d2529150a010073b, dir: lua, exts: "lua" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Build fcg
+        run: cargo build --release --locked -p fcg-cli
+      - name: Fetch tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -qq -y universal-ctags >/dev/null
+          tools=$RUNNER_TEMP/bench/tools
+          mkdir -p "$tools/codegraph"
+          # The same version and resolution date as bench/ci/setup.sh.
+          npm install --ignore-scripts --no-audit --no-fund --before=2026-12-22 \
+            --prefix "$tools/codegraph" @colbymchenry/codegraph@1.6.7
+          cp target/release/fcg "$tools/fcg-bin"
+      - name: Fetch the repository
+        env:
+          NAME: ${{ matrix.name }}
+          REPO: ${{ matrix.repo }}
+          SHA: ${{ matrix.sha }}
+          DIR: ${{ matrix.dir }}
+          DROP: ${{ matrix.drop }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          b=$RUNNER_TEMP/bench
+          git init --quiet "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" fetch --quiet --depth 1 "https://github.com/$REPO" "$SHA"
+          git -C "$RUNNER_TEMP/src" checkout --quiet FETCH_HEAD
+          rm -rf "$RUNNER_TEMP/src/.git"
+          corpus=$b/languages/$NAME
+          mkdir -p "$b/languages"
+          from=$RUNNER_TEMP/src
+          if [ "$DIR" != . ]; then from=$from/$DIR; fi  # `mv src/.` is refused
+          mv "$from" "$corpus"
+          if [ -n "$DROP" ]; then rm -rf "${corpus:?}/$DROP"; fi
+          git -C "$corpus" init --quiet
+          git -C "$corpus" add --all
+          git -C "$corpus" -c user.name=bench -c user.email=bench@localhost commit --quiet -m snapshot
+          python3 bench/languages.py key "$corpus" "$EXTS"
+      - name: Run with the network removed
+        env:
+          NAME: ${{ matrix.name }}
+          EXTS: ${{ matrix.exts }}
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SCRIPT'
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          b=$RUNNER_TEMP/bench
+          export PATH=$b/tools/bin:$b/uv/bin:$PATH RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo
+          export CARGO_NET_OFFLINE=true UV_CACHE_DIR=$b/uv-cache UV_PYTHON_INSTALL_DIR=$b/uv-python UV_OFFLINE=1
+          python3 -u bench/languages.py --tools-dir "$b/tools" --work "$b/work" --runs 3 --out "$b/results.json" \
+              --only fcg,fcg-explore,codegraph,codegraph-tools \
+              --corpus "$NAME=$b/languages/$NAME:$EXTS"
+          SCRIPT
+          # A new network namespace has no route out; only loopback is brought up.
+          sudo unshare --net -- sh -c 'ip link set lo up && exec sudo -u "$0" env "PATH=$1" "GITHUB_WORKSPACE=$2" "RUNNER_TEMP=$3" "NAME=$4" "EXTS=$5" bash "$3/run.sh"' \
+            "$(id -un)" "$PATH" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$NAME" "$EXTS"
+      - name: Print results
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/bench/results.json
+          [ -f "$f" ] && echo "RESULT results.json $(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$f")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-${{ matrix.name }}
+          path: ${{ runner.temp }}/bench/results.json
+          if-no-files-found: ignore
