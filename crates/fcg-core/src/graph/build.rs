@@ -15,7 +15,7 @@ use super::cpp_headers::CppIncludes;
 use super::csharp::{constructs, may_extend, CSharp};
 use super::inherit::Inheritance;
 use super::kotlin::KotlinPackages;
-use super::lookup::{drop_uncallable, exported_namespace, glob_hits, ScopedLookup};
+use super::lookup::{drop_uncallable, exported_namespace, glob_hits, hidden_local, ScopedLookup};
 use super::overlay::apply_overlay_edges;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, build_reexport_edges, calls_outside_repo,
@@ -808,6 +808,8 @@ impl CodeGraph {
                             let target_path = &files[target.file_id.index()];
                             if !scope.may_call(target.file_id)
                                 || (bare_skips_methods && target.kind == SymbolKind::Method)
+                                || (call.receiver.is_none()
+                                    && hidden_local(target, file_id, pf.lang))
                             {
                                 continue;
                             }

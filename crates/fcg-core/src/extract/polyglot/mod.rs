@@ -4,6 +4,7 @@ mod fp_scripting;
 mod jvm_mobile;
 mod kotlin_fix;
 mod kotlin_lambdas;
+mod lua;
 mod routes;
 mod scripting;
 mod systems;

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::resolve::resolve_exported_symbol;
 use super::types::{BuildSymbol, EdgeKind, PackedEdge, ReexportMap, MAX_HEURISTIC_CANDIDATES};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, ParsedFile, SymbolKind};
+use crate::ir::{Lang, ParsedFile, SymbolKind, SYM_FLAG_EXPORTED};
 
 /// The module behind a name that a barrel passes on as `export * as name from "./m"`.
 ///
@@ -106,4 +106,9 @@ pub(super) fn drop_uncallable(
             && target.kind == SymbolKind::TypeAlias
             && parsed_files[target.file_id.index()].1.lang == Lang::Rust)
     });
+}
+
+/// A Lua `local` is out of reach of a bare call in another file.
+pub(super) fn hidden_local(target: &BuildSymbol, caller: FileId, lang: Lang) -> bool {
+    lang == Lang::Lua && target.file_id != caller && target.flags & SYM_FLAG_EXPORTED == 0
 }
