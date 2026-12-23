@@ -90,18 +90,19 @@ Five repositories drawn at random: [hyper](https://crates.io/crates/hyper), [syn
 
 | Tool | Callers found | Callers that are real | Right source returned | Time to index all five | Tokens per caller answer | Peak memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| fcg | 92.3% | 98.5% | 95.5% | 1.4 s | 35 | 50 MB |
-| CodeGraph | 94.7% | 81.8% | 98.0% | 11.9 s | 342 | 468 MB |
-| codebase-memory-mcp | 67.3% | 95.0% | 97.0% | 14.5 s | 92 | 151 MB |
-| Narsil | 58.8% | 96.8% | 99.0% | n/a | 37 | 92 MB |
-| Serena | 82.5% (3 of 5) | 96.3% (3 of 5) | 79.8% | 31.9 s | 165 (3 of 5) | 864 MB |
-| code-review-graph | 77.2% | 97.5% | 77.8% | 13.2 s | 568 | 199 MB |
+| fcg | 92.3% | 98.5% | 95.5% | 1.7 s | 35 | 50 MB |
+| CodeGraph | 94.7% | 81.8% | 98.0% | 14.4 s | 342 | 468 MB |
+| codebase-memory-mcp | 67.3% | 95.0% | 97.5% | 13.0 s | 95 | 151 MB |
+| Narsil | 58.8% | 96.8% | 99.0% | 1.6 s | 37 | 92 MB |
+| Serena | 81.7% (3 of 5) | 96.5% (3 of 5) | 79.8% | 39.6 s | 161 (3 of 5) | 924 MB |
+| code-review-graph | 77.2% | 97.5% | 77.8% | 20.2 s | 592 | 201 MB |
 
 **Where other tools do better**
 
 - Caller recall: Narsil on hyper, syn; CodeGraph on syn, zod; codebase-memory-mcp on syn; Serena on zod; code-review-graph on zod.
 - Caller precision: Serena on zod.
 - Right source: Narsil on hyper, syn, zod; codebase-memory-mcp on syn, zod; CodeGraph on zod.
+- Faster indexing: Narsil on syn, zod.
 - Shorter caller answers: Narsil on marshmallow, zod.
 - Less memory: Narsil on zod.
 - Smaller index: Narsil on hyper, syn, httpx, zod.
