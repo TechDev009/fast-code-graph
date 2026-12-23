@@ -23,7 +23,7 @@ def combined(parts):
     for key in ("cold_index_ms", "warm_index_ms", "init_ms", "peak_memory_mb", "index_disk_mb"):
         values = [run[key] for run in whole if run.get(key) is not None]
         merged[key] = statistics.median(values) if values else None
-    for key in ("index_error", "no_references"):
+    for key in ("index_error", "no_references", "unavailable"):
         found = [run[key] for run in whole if run.get(key)]
         if found:
             merged[key] = found[0]
@@ -34,6 +34,11 @@ def combined(parts):
         values = [v for run in whole for v in run["raw"]["samples"].get(question, [])]
         merged[f"{question}_ms"] = round(statistics.median(v[0] for v in values), 2)
         merged[f"{question}_tokens"] = round(statistics.median(v[1] for v in values))
+    # `compare.settle` blanked these in the parts; the raw scores must not bring them back.
+    if merged.get("unavailable"):
+        for key in list(merged):
+            if key.endswith(("_score", "_ms", "_tokens")) and key not in ("init_ms", "schema_tokens"):
+                merged[key] = None
     if merged.get("no_references"):
         merged.update(recall_score=None, precision_score=None, recall_leads_score=None,
                       precision_leads_score=None, callers_ms=None, callers_tokens=None)
