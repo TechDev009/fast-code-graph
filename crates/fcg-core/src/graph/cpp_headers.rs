@@ -23,6 +23,8 @@ pub(crate) struct CppIncludes<'a> {
     /// `(class, field)` to each declaring file and the field's type there.
     fields: HashMap<(&'a str, &'a str), Vec<(FileId, &'a str)>>,
     usings: Vec<(FileId, &'a str)>,
+    /// `using ns::f;` as `(file, f, ns)`.
+    used_names: Vec<(FileId, &'a str, &'a str)>,
 }
 
 fn is_c_family(lang: Lang) -> bool {
@@ -45,6 +47,7 @@ impl<'a> CppIncludes<'a> {
             decls: HashMap::new(),
             fields: HashMap::new(),
             usings: Vec::new(),
+            used_names: Vec::new(),
         };
         for (index, (path, pf)) in parsed_files.iter().enumerate() {
             if !is_c_family(pf.lang) {
@@ -67,14 +70,41 @@ impl<'a> CppIncludes<'a> {
                 for (name, namespace) in &record.names {
                     if name == "*" {
                         found.usings.push((file, leaf(namespace)));
+                    } else if let Some(used) = name.strip_prefix("::") {
+                        found.used_names.push((file, used, leaf(namespace)));
                     } else {
                         let declared = found.decls.entry((leaf(namespace), name)).or_default();
                         declared.push(file);
                     }
                 }
             }
+            // A `.cc` definition is not something another file can include.
+            let extension = path.rsplit('.').next().unwrap_or_default();
+            if extension.starts_with(['h', 'H']) || matches!(extension, "inl" | "ipp" | "tcc") {
+                found.declare_definitions(file, pf);
+            }
         }
         found
+    }
+
+    /// A free function defined in a header is declared there too. One in a namespace is recorded
+    /// as a method of it.
+    fn declare_definitions(&mut self, file: FileId, pf: &'a ParsedFile) {
+        let namespaces: HashSet<&str> = pf
+            .symbols
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Module)
+            .map(|s| leaf(&s.name))
+            .collect();
+        for symbol in &pf.symbols {
+            let namespace = symbol.parent.as_deref().map(leaf);
+            if matches!(symbol.kind, SymbolKind::Function | SymbolKind::Method)
+                && namespace.is_none_or(|name| namespaces.contains(name))
+            {
+                let key = (namespace.unwrap_or_default(), symbol.name.as_str());
+                self.decls.entry(key).or_default().push(file);
+            }
+        }
     }
 
     /// `start` and every file it includes, directly or not.
@@ -241,11 +271,16 @@ impl<'a> CppIncludes<'a> {
             .iter()
             .filter(|(at, _)| included.contains(at))
             .map(|&(_, namespace)| namespace);
+        let named = self
+            .used_names
+            .iter()
+            .filter(|(at, name, _)| *name == call.callee && included.contains(at))
+            .map(|&(.., namespace)| namespace);
         enclosing
             .into_iter()
             .flat_map(|s| s.name.rsplit("::"))
             .chain(caller_parent)
             .find_map(find)
-            .or_else(|| usings.chain([""]).find_map(find))
+            .or_else(|| named.chain(usings).chain([""]).find_map(find))
     }
 }

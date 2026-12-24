@@ -8,7 +8,7 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 - A caller list too long for the token budget keeps symbols for the top-ranked quarter and names the other files,
   grouped by folder. The `omitted` count now covers everything left out.
-- A method call on an untyped value in Lua, Ruby or C++ is listed as a weak `?` match when the repository has
+- A method call on an untyped value in Lua, Ruby, C++ or Scala is listed as a weak `?` match when the repository has
   only one function of that long, multi-word name.
 - In JavaScript, TypeScript, Python, Ruby and PHP, a receiver named after a class (`map.translate()` for `Map`)
   is a weak `?` match for that class's methods.
@@ -21,6 +21,11 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - Ruby: `a.name = x` is a call of `name=`, not `name`; `name.f` reaches `X#f` when `name` is a method ending in
   `X.new`.
 - Indexing on many-core machines: at most 8 threads write cache blobs at once.
+- Go: an unaliased `.../v5` or `.v3` import binds the package's own name, so `chi.f()` is found.
+- C++: functions defined in a namespace in an included header, and names brought in with `using ns::f;`, are
+  linked; an attribute after an export macro (`class API_EXPORT [[nodiscard]] Foo`) no longer loses the class.
+- Java: calls along a builder chain that starts at a static factory are linked.
+- Ruby: calls inside a `<<-RUBY` heredoc (`class_eval`) are recorded.
 - C++ `.h` files: one large parse error no longer makes the whole header be read as C, which lost its templates.
 - Kotlin: `[a, b]` destructuring no longer loses the declarations after it.
 - Callers are also found for: Swift and Scala `self.f()` and Scala and Java bare `f()` declared elsewhere on the

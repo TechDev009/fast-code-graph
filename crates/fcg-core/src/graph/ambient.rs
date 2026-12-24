@@ -67,7 +67,7 @@ pub(crate) fn several_words(name: &str) -> bool {
 }
 
 /// Whether the repository's only function of a long, several-word name is worth naming as a weak
-/// match for a method call on an untyped value in Lua, Ruby or C++.
+/// match for a method call on an untyped value in Lua, Ruby, C++ or Scala.
 pub(crate) fn is_a_lone_name(
     lang: Lang,
     receiver: Option<&str>,
@@ -79,7 +79,7 @@ pub(crate) fn is_a_lone_name(
     // A bare call is never guessed: nothing tells a module mixed in at run time from one the
     // class does not include.
     let asks = receiver.is_some_and(|recv| {
-        matches!(lang, Lang::Lua | Lang::Ruby | Lang::Cpp)
+        matches!(lang, Lang::Lua | Lang::Ruby | Lang::Cpp | Lang::Scala)
             && !matches!(recv, "this" | "self" | "super")
             // A constant names one module or class; the method elsewhere is not it.
             && !recv.starts_with(|c: char| c.is_ascii_uppercase())

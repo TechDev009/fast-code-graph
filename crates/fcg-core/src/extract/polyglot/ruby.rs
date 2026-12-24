@@ -1,4 +1,4 @@
-use tree_sitter::Node;
+use tree_sitter::{Node, Parser};
 
 use crate::ir::{RawCall, RawImport, RawTypeRef, SymbolKind, SYM_FLAG_EXPORTED};
 
@@ -136,9 +136,60 @@ impl<'a> PolyCtx<'a> {
                     });
                 }
             }
+            "heredoc_body" => self.record_ruby_eval(node, enclosing_sym),
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    /// Code in a `<<-RUBY` heredoc is evaluated as methods (`class_eval`), so its calls are real.
+    fn record_ruby_eval(&mut self, body: Node<'_>, enclosing_sym: Option<u32>) {
+        let mut cursor = body.walk();
+        let parts: Vec<Node<'_>> = body.children(&mut cursor).collect();
+        let Some(end) = parts.iter().find(|part| part.kind() == "heredoc_end") else {
+            return;
+        };
+        if !self.text(*end).starts_with("RUBY") {
+            return;
+        }
+        let start = body.start_byte();
+        let mut code = self.src[start..end.start_byte()].to_vec();
+        // `#{name}` becomes a placeholder name of the same length, keeping every line.
+        for part in parts.iter().filter(|part| part.kind() == "interpolation") {
+            let inside = &mut code[part.start_byte() - start..part.end_byte() - start];
+            inside
+                .iter_mut()
+                .filter(|b| **b != b'\n')
+                .for_each(|b| *b = b'x');
+        }
+        let mut parser = Parser::new();
+        if parser
+            .set_language(&tree_sitter_ruby::LANGUAGE.into())
+            .is_err()
+        {
+            return;
+        }
+        let Some(tree) = parser.parse(&code, None) else {
+            return;
+        };
+        let first_line = Self::line_start(body);
+        let mut pending = vec![tree.root_node()];
+        while let Some(node) = pending.pop() {
+            let mut cursor = node.walk();
+            pending.extend(node.named_children(&mut cursor));
+            let method = node.child_by_field_name("method");
+            let Some(method) = method.filter(|_| node.kind() == "call") else {
+                continue;
+            };
+            let text = |n: Node<'_>| n.utf8_text(&code).unwrap_or_default().trim().to_owned();
+            let receiver = node.child_by_field_name("receiver");
+            self.parsed.calls.push(RawCall {
+                caller_sym_idx: enclosing_sym,
+                receiver: receiver.map(|r| self.normalize_generic_receiver(&text(r))),
+                callee: text(method),
+                line: first_line + u32::try_from(node.start_position().row).unwrap_or_default(),
+            });
+        }
     }
 
     /// A method ending in `X.new`, memoised or not, makes `name.f` a call of `X#f`.

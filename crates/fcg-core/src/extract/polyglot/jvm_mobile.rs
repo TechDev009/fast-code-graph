@@ -130,6 +130,9 @@ impl<'a> PolyCtx<'a> {
             "method_invocation" => {
                 if let Some(n) = node.child_by_field_name("name") {
                     let recv = node.child_by_field_name("object").map(|o| {
+                        if let Some(mark) = self.java_chain_mark(o) {
+                            return mark;
+                        }
                         let raw = self.text(o).trim();
                         let field = raw.strip_prefix("this.").unwrap_or(raw);
                         self.var_types
@@ -157,6 +160,27 @@ impl<'a> PolyCtx<'a> {
             _ => {}
         }
         self.walk_children(node, enclosing_sym, parent_name, inherited_flags);
+    }
+
+    /// `Type.make().with().add()`: only the graph build sees what each step returns, so the
+    /// receiver carries the steps.
+    fn java_chain_mark(&self, mut object: Node<'_>) -> Option<String> {
+        if self.lang != Lang::Java {
+            return None;
+        }
+        let mut steps = Vec::new();
+        while object.kind() == "method_invocation" {
+            steps.push(self.text(object.child_by_field_name("name")?));
+            object = object.child_by_field_name("object")?;
+        }
+        let base = self.text(object);
+        let class = base.starts_with(|c: char| c.is_ascii_uppercase())
+            && base.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !class || steps.is_empty() {
+            return None;
+        }
+        steps.reverse();
+        Some(format!("<expr>={base}.{}", steps.join(">")))
     }
 
     fn record_java_csharp_local_type(&mut self, node: Node<'_>) {

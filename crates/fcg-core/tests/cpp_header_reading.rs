@@ -16,3 +16,17 @@ fn a_cpp_header_with_one_large_error_is_still_read_as_cpp() {
     let outline = format!("{entries:?}");
     assert!(outline.contains("widest"), "{outline}");
 }
+
+#[test]
+fn an_attribute_after_an_export_macro_keeps_the_class() {
+    let dir = TempDir::new().expect("tempdir");
+    let header = "namespace kit {\nclass KIT_API_ [[nodiscard]] Result {\n public:\n  int code_value() const { return 1; }\n};\n}\n";
+    std::fs::write(dir.path().join("kit.h"), header).expect("write");
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    let entries = engine.outline(&["kit.h".to_owned()], 3).expect("outline");
+
+    let outline = format!("{entries:?}");
+    assert!(outline.contains("Result"), "{outline}");
+}

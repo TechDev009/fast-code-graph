@@ -141,7 +141,7 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
                     let macro_slice = &after_kw[ws_after_kw..];
                     if let Some((mlen, rest)) = leading_ident(macro_slice) {
                         let mtok = &macro_slice[..mlen];
-                        let after_macro = rest.trim_start();
+                        let after_macro = past_attributes(rest);
                         if is_export_macro_ident(mtok)
                             && leading_ident(after_macro).is_some_and(|(_, tail)| {
                                 let t = tail.trim_start();
@@ -168,6 +168,15 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
         out[start..end].fill(b' ');
     }
     Cow::Owned(out)
+}
+
+/// `text` past any `[[..]]` attributes, as in `class API_EXPORT [[nodiscard]] Foo`.
+fn past_attributes(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some((_, after)) = rest.strip_prefix("[[").and_then(|a| a.split_once("]]")) {
+        rest = after.trim_start();
+    }
+    rest
 }
 
 fn leading_ident(s: &str) -> Option<(usize, &str)> {
@@ -379,15 +388,24 @@ impl PolyCtx<'_> {
         }
     }
 
-    /// `using namespace ns;`, kept beside the prototypes as the name `*`.
+    /// `using namespace ns;`, kept beside the prototypes as the name `*`, and `using ns::f;` as
+    /// `::f`.
     pub(super) fn record_cpp_using(&mut self, node: Node<'_>) {
-        let Some(namespace) = self.text(node).strip_prefix("using namespace ") else {
+        let text = self.text(node).trim_end_matches(';').trim();
+        let Some(rest) = text.strip_prefix("using ") else {
             return;
         };
-        let namespace = namespace.trim_end_matches(';').trim().to_owned();
+        let (name, namespace) = match rest.strip_prefix("namespace ") {
+            Some(namespace) => ("*".to_owned(), namespace),
+            None => match rest.rsplit_once("::") {
+                Some((namespace, name)) if !rest.contains('=') => (format!("::{name}"), namespace),
+                _ => return,
+            },
+        };
+        let namespace = namespace.trim().to_owned();
         self.parsed.reexports.push(RawReexport {
             specifier: String::new(),
-            names: vec![("*".to_owned(), namespace)],
+            names: vec![(name, namespace)],
             is_wildcard: false,
             line: Self::line_start(node),
         });

@@ -34,10 +34,19 @@ impl Producers<'_> {
         };
         let mut settled = call.clone();
         settled.receiver = Some(
-            self.returned_type(producer, awaited)
+            self.chain_type(producer, awaited)
                 .unwrap_or_else(|| var.to_owned()),
         );
         Cow::Owned(settled)
+    }
+
+    /// `a.b>c>d`: each step after `>` is a method of what the one before returned.
+    fn chain_type(&self, producer: &str, awaited: bool) -> Option<String> {
+        let mut steps = producer.split('>');
+        let first = self.returned_type(steps.next()?, awaited)?;
+        steps.try_fold(first, |owner, name| {
+            self.returned_type(&format!("{owner}.{name}"), false)
+        })
     }
 
     fn returned_type(&self, producer: &str, awaited: bool) -> Option<String> {

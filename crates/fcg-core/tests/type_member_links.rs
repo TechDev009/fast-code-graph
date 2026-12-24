@@ -197,3 +197,100 @@ fn rust_paths_through_a_test_crate_and_a_renamed_crate_resolve() {
         ["tests/feature.rs:check"]
     );
 }
+
+#[test]
+fn a_go_import_of_a_versioned_module_binds_the_package_name() {
+    let files = [
+        ("go.mod", "module github.com/kit/mux/v5\n"),
+        ("context.go", "package mux\n\nfunc RouteContext() {}\n"),
+        (
+            "middleware/clean.go",
+            "package middleware\n\nimport \"github.com/kit/mux/v5\"\n\nfunc Clean() {\n\tmux.RouteContext()\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "context.go#RouteContext"),
+        ["middleware/clean.go:Clean"]
+    );
+}
+
+#[test]
+fn a_cpp_function_defined_in_an_included_header_is_reached_by_name() {
+    let files = [
+        (
+            "include/kit/match.h",
+            "#pragma once\nnamespace kit {\ninline int StrCaseEq(int a) { return a; }\n}\n",
+        ),
+        (
+            "test/inside.cc",
+            "#include \"kit/match.h\"\nnamespace kit {\nnamespace detail {\nint Inside() { return StrCaseEq(1); }\n}\n}\n",
+        ),
+        (
+            "test/imported.cc",
+            "#include \"kit/match.h\"\nusing ::kit::StrCaseEq;\nint Imported() { return StrCaseEq(2); }\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "include/kit/match.h#StrCaseEq"),
+        ["test/imported.cc:Imported", "test/inside.cc:Inside"]
+    );
+}
+
+#[test]
+fn a_lone_scala_method_is_a_weak_match_across_folders() {
+    let files = [
+        (
+            "core/Api.scala",
+            "package kit\n\ntrait Api {\n  def asStreamUnsafe(s: Int): Int = s\n}\n",
+        ),
+        (
+            "test/Stub.scala",
+            "package kit.test\n\nclass Stub {\n  def run(): Int = make().asStreamUnsafe(1)\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "core/Api.scala#asStreamUnsafe"),
+        ["test/Stub.scala:run?"]
+    );
+}
+
+#[test]
+fn a_java_builder_chain_is_followed_by_what_each_step_returns() {
+    let files = [
+        (
+            "src/kit/TypeSpec.java",
+            "package kit;\npublic final class TypeSpec {\n  public static Builder classBuilder(String n) { return new Builder(); }\n  public static final class Builder {\n    public Builder addDoc(String d) { return this; }\n    public Builder addTypes(Object o) { return this; }\n  }\n}\n",
+        ),
+        (
+            "src/kit/Other.java",
+            "package kit;\npublic final class Other {\n  public static final class Registry {\n    public void addTypes(Object o) {}\n  }\n}\n",
+        ),
+        (
+            "app/use/Use.java",
+            "package use;\nimport kit.TypeSpec;\npublic class Use {\n  public void go() { TypeSpec.classBuilder(\"x\").addDoc(\"d\").addTypes(null); }\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "src/kit/TypeSpec.java#addTypes"),
+        ["app/use/Use.java:go"]
+    );
+    assert!(callers(&files, "src/kit/Other.java#addTypes").is_empty());
+}
+
+#[test]
+fn calls_inside_an_evaluated_ruby_heredoc_are_calls() {
+    let files = [
+        (
+            "lib/kit/store.rb",
+            "module Kit\n  class Store\n    def write_identifier\n    end\n  end\nend\n",
+        ),
+        (
+            "lib/kit/mount.rb",
+            "module Kit\n  module Mount\n    def mount(column)\n      class_eval <<-RUBY, __FILE__, __LINE__ + 1\n        def store_#{column}\n          holder(:#{column}).write_identifier\n        end\n      RUBY\n    end\n\n    def help\n      puts <<~TEXT\n        holder.write_identifier\n      TEXT\n    end\n  end\nend\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "lib/kit/store.rb#write_identifier"),
+        ["lib/kit/mount.rb:mount?"]
+    );
+}

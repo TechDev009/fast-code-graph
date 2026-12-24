@@ -9,6 +9,25 @@ use super::super::shared::{unquote, AstCtx};
 use super::cpp_types::{extract_cpp_ident_and_type, find_function_declarator};
 use super::{first_identifier_text, simple_java_or_go_type, PolyCtx};
 
+/// The names an unaliased import can bind: the last path segment, and before a `/v5` or `.v3`
+/// version suffix the package's own name.
+fn go_package_names(spec: &str) -> Vec<String> {
+    let mut parts = spec.rsplit('/');
+    let last = parts.next().unwrap_or(spec);
+    let version = |v: &str| v.parse::<u32>().is_ok();
+    let before = if last.strip_prefix('v').is_some_and(version) {
+        parts.next()
+    } else {
+        let dotted = last.split_once(".v").filter(|(_, v)| version(v));
+        dotted.map(|(name, _)| name)
+    };
+    before
+        .into_iter()
+        .chain([last])
+        .map(str::to_owned)
+        .collect()
+}
+
 impl<'a> PolyCtx<'a> {
     pub(super) fn walk_go(
         &mut self,
@@ -109,15 +128,15 @@ impl<'a> PolyCtx<'a> {
             "import_spec" => {
                 if let Some(p) = node.child_by_field_name("path") {
                     let spec = unquote(self.text(p)).to_owned();
-                    let alias = node
-                        .child_by_field_name("name")
-                        .map(|n| self.text(n).to_owned())
-                        .or_else(|| spec.rsplit('/').next().map(str::to_owned));
-                    if !spec.is_empty() {
+                    let aliases = match node.child_by_field_name("name") {
+                        Some(name) => vec![self.text(name).to_owned()],
+                        None => go_package_names(&spec),
+                    };
+                    for alias in aliases.into_iter().filter(|_| !spec.is_empty()) {
                         self.parsed.imports.push(RawImport {
-                            specifier: spec,
+                            specifier: spec.clone(),
                             names: Vec::new(),
-                            namespace: alias,
+                            namespace: Some(alias),
                             line: Self::line_start(node),
                             is_type_only: false,
                         });
