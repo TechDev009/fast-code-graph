@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.11.0 - Who calls this function? | Fast Code Graph</title>
+  <meta name="description" content="A long caller list used to repeat the same file path on every line. FCG now groups callers by file and shows which calls it could not resolve, so you can decide where to look next.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.11.0.html">
+  <meta property="og:title" content="v0.11.0 - Who calls this function? | Fast Code Graph">
+  <meta property="og:description" content="A long caller list used to repeat the same file path on every line. FCG now groups callers by file and shows which calls it could not resolve, so you can decide where to look next.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.11.0</b> <time datetime="2026-12-23">December 23, 2026</time></div>
+        <h1>Who calls this function?</h1>
+        <p class="lede">A long caller list used to repeat the same file path on every line. FCG now groups callers by file and shows which calls it could not resolve, so you can decide where to look next.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          <a href="#changes">Jump to release notes ↓</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.11.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.11.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2>Reading an impact report</h2>
+<p>Say you're about to change how FCG resolves base classes. Start with the function that collects their names. From the root of the FCG repository, run this command.</p>
+<pre><code class="language-sh">fcg impact base_names --hops 1
+</code></pre>
+<p>In the v0.11.0 source, one line points to <code>build_with_overlays</code> in <code>graph/build.rs</code>. You get the symbol and line number together. Ask for <code>fcg slice build_with_overlays</code> when you want to read the implementation.</p>
+<p>A <code>?</code> marks a possible match. The separate <code>unresolved</code> list collects calls with the right name that FCG couldn't tie to a definition. Those are worth checking before a rename.</p>
+<h2>What fits in 57 tokens</h2>
+<p>In our <a href="../index.html#benchmarks">20-repository benchmark</a>, an impact answer averaged <strong>57 tokens</strong>. Of the caller files FCG returned, <strong>97%</strong> were correct against the reference data. It found <strong>79.1%</strong> of the known caller files. If you want a wider search, <code>fcg explore</code> found <strong>84.9%</strong> and included the surrounding source.</p>
+<h2>Upgrading an integration</h2>
+<p>Existing indexes rebuild once. The JSON shape of <code>fcg impact</code> stays the same. If you consume <code>fcg explore</code> as JSON, read outgoing calls from <code>callees</code>. The <code>related</code> field now holds only callers. The default traversal is one hop, so set <code>--hops 2</code> to keep the previous depth.</p>
+<h2 id="changes">Release notes</h2>
+<h3>Changed</h3>
+<ul>
+<li><code>fcg_impact</code> / <code>fcg impact</code> text answers group callers by file as <code>path: symbol:line, ...</code>, without signatures, scores or end lines; <code>[EDGE]</code>, <code>@hop</code> and <code>?</code> mark non-calls, indirect and weak hits. Use <code>fcg_slice</code> for a signature. JSON fields are unchanged.</li>
+<li><code>fcg_explore</code> / <code>fcg explore</code> lists callers and callees under separate headings, one line per file, and follows 1 hop
+by default instead of 2 (<code>hops</code> still goes to 3). In JSON, <code>related</code> now holds callers only and <code>callees</code> is new.</li>
+<li>Callers are found for PHP trait methods (<code>$this-&gt;</code>, <code>self::</code>, <code>static::</code>), Java <code>import static</code> methods and C# generic
+calls (<code>Checks.NotNull&lt;T&gt;(x)</code>).</li>
+<li>TypeScript no longer treats <code>Box[]</code> or an un-awaited <code>Promise&lt;Box&gt;</code> as <code>Box</code>, and follows names a barrel imports and
+then exports (<code>import { a } from './a'; export { a as b }</code>).</li>
+<li>TypeScript callers are found through <code>as</code> and <code>satisfies</code> casts (<code>const h = make() as Svc</code>) and through same-file export
+aliases (<code>export { run as go }</code>, <code>export { run as default }</code>).</li>
+<li>JavaScript and TypeScript: a default import names the exported value itself, not a name declared inside it. An
+anonymous exported function appears as <code>default</code>, and <code>export default name;</code> and default-exported objects resolve.</li>
+<li><code>f.call(..)</code>, <code>f.apply(..)</code> and <code>f.bind(..)</code> count as callers of <code>f</code> when the file imports or declares it.</li>
+<li>C and C++: a free or <code>ns::</code> call declared in an included header links to the definition in the file that includes that
+header, through nested includes, enclosing namespaces and <code>using namespace</code>. Member fields are typed even when the
+class is declared below the method or in a header.</li>
+<li>C++: <code>.h</code> files with C++ syntax are read as C++, export macros such as <code>class API_EXPORT Foo</code> no longer hide the
+class, bare calls inside a method reach sibling and inherited methods, and <code>_test.cc</code> / <code>_test.cxx</code> count as tests.
+A <code>.h</code> or <code>.c</code> file that parses cleanly as C is still read as C.</li>
+<li>C#: method parameters, fields, properties and primary-constructor parameters type the calls made on them, and a
+bare or <code>this.</code> call reaches a method inherited from a base class or written in another <code>partial</code> part.</li>
+<li>JavaScript: <code>const x = require(..)</code>, <code>const { a, b: c } = require(..)</code> and <code>const a = require(..).a</code> bind their
+names the way the matching <code>import</code> does.</li>
+<li>Kotlin: calls reach top-level and extension functions by package and name (imported, renamed, wildcard or same
+package), and a class is no longer lost when annotations with arguments precede a <code>protected constructor()</code>.</li>
+<li>Kotlin: a bare call inside a trailing lambda reaches a method of the lambda's receiver, when the function taking
+it is declared in the repository and visible by import or package, and all its declarations name one receiver.</li>
+<li>C#: extension methods are linked to receivers of the type they extend, which typed parameters and fields had
+stopped doing; a member inherited from a base class is no longer mistaken for an outside type; and <code>.cs</code> files in a
+<code>*Tests</code> folder count as tests.</li>
+<li>A long, multi-word method that an interface or trait declares and implementers define is now linked from
+receivers of unknown type, as a weak match.</li>
+<li>JavaScript classes now record their parent, so <code>this.method()</code> reaches an inherited method. Ruby links a parent
+class's method called bare and <code>A::B.method</code>, and <code>&lt; Gem::Base</code> no longer matches an unrelated <code>Base</code>.</li>
+<li>A <code>tsconfig.json</code> path alias may have its <code>*</code> anywhere in the target, and a <code>package.json</code> <code>exports</code> entry that
+points at unbuilt files no longer hides the package's <code>src/index.ts</code>.</li>
+<li>A package's own <code>tsconfig.json</code> now names aliases for the files under it, and an unbuilt <code>./name</code> export resolves to
+<code>src/name</code>. Ruby bare calls reach modules added with <code>include</code>, and specs reach <code>config.include</code> helpers.</li>
+<li>Lua: <code>M.name = function</code> and <code>local name = function</code> are now symbols, and <code>obj:name()</code> calls are linked. A call on a
+value a module holds (<code>mod.thing.f()</code>) no longer guesses a function of the module, and a <code>local</code> function is not
+reached by a bare call from another file.</li>
+<li><code>fcg impact</code> (and <code>fcg_impact</code>) now ends with an <code>unresolved</code> list for a function or method: calls of the name
+that the graph ties to no definition. They are leads to check, not callers; JSON output is unchanged.</li>
+<li>C#: <code>new T()</code> now counts as a use of <code>T</code>, <code>using static</code> (also from the <code>.csproj</code>) brings a type's methods into
+reach, and a test class that shares a method's name no longer hides the method.</li>
+<li>Rust: <code>Ok(..)</code> and <code>Err(..)</code> no longer link to an associated <code>type Ok</code> or <code>type Err</code>. A type alias cannot be called.</li>
+<li>Rust <code>crate::f()</code> reaches the crate root, and JavaScript <code>require(..).f()</code> reaches the required module.</li>
+<li><code>var s = new Svc();</code> types <code>s</code> in Java, C#, C++ and Scala, so <code>s.run()</code> reaches <code>Svc</code>. A chain such as
+<code>new Builder().build()</code> is not typed as <code>Builder</code>.</li>
+<li>Shell: a call reaches a function in another folder when the repository's scripts define that name once (common command
+names excepted), shown as a weak match. <code>source</code> paths built at run time (<code>&quot;$(dirname &quot;$0&quot;)/lib.sh&quot;</code>,
+<code>&quot;$DIR/lib.sh&quot;</code>) are followed by their literal end.</li>
+<li><code>fcg enrich</code> takes <code>--include-unresolved</code> (calls with no edge whose name the repository defines) and <code>--verify-resolved</code> (LSP answers override static ones), queries language servers in parallel, and no longer re-queries, or stalls on, calls it already failed to resolve (<code>--retry-misses</code> retries them).</li>
+<li><code>fcg_impact</code> takes <code>limit</code> (<code>fcg impact --limit N</code>): the most result lines to return (hits with <code>--json</code>). The footer counts what was left out.</li>
+<li>Rust: calls into a library's own test-support modules (<code>src/test/</code>, <code>test_*.rs</code>) are linked, as are calls through a <code>mod name;</code> whose file is <code>name/mod.rs</code> or sits beside an <code>examples/</code>, <code>tests/</code>, <code>benches/</code> or <code>bin/</code> root.</li>
+</ul>
+<h3>Added</h3>
+<ul>
+<li><strong>Benchmark against other tools</strong> (<code>bench/compare.py</code>, results in <code>bench/COMPARE.md</code>), and a test that asks each language the same call shapes.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li><strong>Finding callers, all languages</strong>: an imported module or package is a namespace (<code>util.f()</code>, <code>pkg.f()</code>); a method missing on a class, trait or mixin is looked up in its bases (<code>self.m()</code>, <code>super().m()</code>, <code>parent::m()</code>); a long, unique method name links even when the receiver's type is unknown.</li>
+<li><strong>Rust</strong>: code inside item macros such as <code>cfg_rt! { .. }</code> is indexed, including its <code>mod</code> and <code>pub use</code> lines; calls in macro arguments, chained calls, module paths, initializers of constants and <code>Arc</code>/<code>Box</code>-wrapped values resolve; trait methods are symbols.</li>
+<li><strong>Python</strong>: <code>src/</code> and <code>lib/</code> layouts, module-level re-exports, parameter and assignment types.</li>
+<li><strong>TypeScript</strong>: wildcard <code>exports</code> such as <code>&quot;./*&quot;: &quot;./src/*.ts&quot;</code>.</li>
+<li><strong>Go, PHP, Ruby, Scala, Kotlin, Swift</strong>: package imports, inheritance and local variable types.</li>
+<li><strong>Rust</strong>: a trait method resolves once its trait is in scope, so extension methods on standard types are found (<code>use rayon::prelude::*</code>); <code>super::</code> from a <code>mod.rs</code>, turbofish methods and calls inside <code>macro_rules!</code> bodies.</li>
+<li><strong>TypeScript</strong>: <code>export * as ns</code> and <code>extends ns.Base</code>.</li>
+<li><strong>Java, C#, C++, Go</strong>: base classes and embedded structs; C++ out-of-line methods keep their class.</li>
+<li><strong>Java, C#, C++, Scala</strong>: <code>var</code>, <code>val</code> and <code>auto</code> locals take the declared return type of the function that made them.</li>
+<li><strong>All languages</strong>: a bare call reaches every same-named definition it can see; classes that share a name keep their own bases.</li>
+<li><strong>Python</strong>: an import of a standard-library module no longer binds to a repository file of the same name; nested functions see the enclosing locals.</li>
+<li><strong>Elixir, Lua</strong>: <code>alias</code>, <code>defdelegate</code> and <code>require</code> aliases resolve.</li>
+<li>Indexing no longer slows sharply on barrel files that re-export one another.</li>
+<li><strong>Factories in other files</strong>: a variable made by <code>make()</code>, <code>pkg.Make()</code> or <code>Factory::make()</code> takes the return type that function declares, wherever it is declared.</li>
+<li><strong>Python</strong> <code>Optional[T]</code>, <strong>PHP</strong> promoted constructor properties and <strong>C++</strong> locals such as <code>Svc h;</code> are typed.</li>
+<li><strong>Fields</strong>: <code>self.x</code>, <code>@x</code> and <code>$this-&gt;x</code> take the type assigned to them.</li>
+<li>A usage-stats record is no longer dropped when another thread is starting a process.</li>
+<li>Existing indexes rebuild once after upgrading.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.10.0.html" rel="prev">Older <b>v0.10.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

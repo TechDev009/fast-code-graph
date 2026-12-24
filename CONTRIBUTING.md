@@ -30,8 +30,8 @@ cargo build --release
 ## Releasing
 
 1. Bump the workspace version in `Cargo.toml`, the sibling `fcg-core`/`fcg-mcp` dependency versions in `crates/fcg-cli/Cargo.toml` and `crates/fcg-mcp/Cargo.toml`, and `editors/vscode/package.json` + `package-lock.json`. Update `CHANGELOG.md`.
-2. Run the full local verification above, push `main`, and wait for CI.
-3. Tag the release commit and push the tag (`git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`) so `release.yml` builds all platform archives and `SHA256SUMS.txt`.
+2. Move the released changes under a heading like `## [0.11.0] - 2026-12-23`, leaving pending changes under `## [Unreleased]`. Run the full local verification above, push `main`, and wait for CI.
+3. The Auto Release workflow detects a new workspace version and calls `release.yml` to build the platform archives and publish the GitHub release. Wait for it to finish before publishing crates. A manual `vX.Y.Z` tag push also starts `release.yml`.
 4. Publish crates in dependency order:
    ```bash
    cargo publish -p fcg-core --locked
@@ -40,12 +40,28 @@ cargo build --release
    ```
 5. Update `TechDev009/homebrew-tap/Formula/fcg.rb` with the new version, archive URLs, and SHA-256 checksums from `SHA256SUMS.txt`.
 
+### Release blog
+
+Publishing a GitHub release creates a [blog post](docs/blog/index.html) for its version tag. The post uses the matching changelog section or falls back to the GitHub release body. The homepage links to the most recently published stable release. The archive and [Atom feed](docs/blog/feed.xml) include published pre-releases too.
+
+For a custom headline and introduction, add a section to [stories.md](scripts/release_blog/stories.md) with a heading like `## [0.11.0] Who calls this function?`. The first paragraph is a plain-text summary. Additional Markdown appears above the full release notes. Changes to these sources on `main` refresh existing posts automatically.
+
+The Release blog workflow commits the generated pages to `main` and requests a Pages build. To preview locally, run these commands from the repository root with Python 3.11+ and an authenticated GitHub CLI.
+
+```sh
+python3 -m venv /tmp/fcg-blog-env
+/tmp/fcg-blog-env/bin/pip install --only-binary=:all: --require-hashes -r scripts/release_blog/requirements.txt
+gh api --paginate --slurp 'repos/TechDev009/fast-code-graph/releases?per_page=100' | /tmp/fcg-blog-env/bin/python scripts/release_blog/build.py
+```
+
+Open `docs/blog/index.html` directly in a browser. Edit the source notes to change a post. A manual run of the Release blog workflow also rebuilds Pages if a previous build was interrupted.
+
 ## Workspace Layout
 
 - `crates/fcg-core`: Lock-free CAS storage, git worktree isolation, `.fcg.toml` rules, Tree-sitter + structured + generic extractors, CSR graph builder, Roaring trigram index, and token-budgeted formatters.
 - `crates/fcg-mcp`: Pure-Rust JSON-RPC 2.0 MCP `stdio` server exposing 4 default read-only tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`).
 - `crates/fcg-cli`: CLI binary (`fcg`).
-- `docs/`: Architecture Decision Records (ADRs) and execution plan.
+- `docs/`: Website, release blog, Architecture Decision Records (ADRs) and execution plan.
 
 ## Adding a New Language Extractor
 

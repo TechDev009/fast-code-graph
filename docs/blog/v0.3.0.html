@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.3.0 - From a question to a code path | Fast Code Graph</title>
+  <meta name="description" content="Explore brings entry points, source lines and related symbols into one answer. Trace follows a path between two symbols, including routes that cross from a frontend to a backend.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.3.0.html">
+  <meta property="og:title" content="v0.3.0 - From a question to a code path | Fast Code Graph">
+  <meta property="og:description" content="Explore brings entry points, source lines and related symbols into one answer. Trace follows a path between two symbols, including routes that cross from a frontend to a backend.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.3.0</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+        <h1>From a question to a code path</h1>
+        <p class="lede">Explore brings entry points, source lines and related symbols into one answer. Trace follows a path between two symbols, including routes that cross from a frontend to a backend.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.3.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.3.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Single-call intelligent code exploration (<code>fcg_explore</code> / <code>fcg explore</code>)</strong>: Natural-language and symbol-aware entry-point discovery (exact/CI lookup + identifier-split BM25 + trigram fallback), line-bounded source slicing with MCP session deduplication, and high-confidence CSR graph expansion (<code># related:</code>) tuned to a <code>650</code>-token default (<code>518</code> avg tokens/task, <code>12/12</code> pass, <code>97.1%</code> token reduction).</li>
+<li><strong>Execution path tracing (<code>fcg trace &lt;from&gt; &lt;to&gt;</code>)</strong>: Confidence-weighted Dijkstra path search over the zero-copy CSR graph returning shortest and alternative cross-file/cross-bridge execution paths (with edge kinds, confidence, and source locations), plus <code>fetch()</code> and <code>axios</code>/<code>ky</code>/HTTP client route bridging to connect frontend calls end-to-end to backend route handlers.</li>
+<li><strong>Dedicated affected test selection (<code>fcg affected &lt;git:ref | paths&gt;</code>)</strong>: Transitive reverse-graph test discovery up to 16 hops (beyond <code>fcg impact</code>'s 4-hop cap), grouped into <code>direct</code> vs. <code>transitive</code> test files with <code>--stdin</code> and <code>--json</code> for CI selective test runs.</li>
+<li><strong>MCP Index Freshness Warnings &amp; <code>--explore-only</code> mode</strong>: Live <code>FreshnessTracker</code> emits per-file pending-sync warnings (<code>Index freshness: ...</code>) when edits are still syncing, plus <code>fcg mcp --explore-only</code> for minimal single-tool agent setups.</li>
+<li><strong>Frontend Navigation Route Graph (<code>nav:&lt;path&gt;</code>)</strong>: Connects Next.js App/Pages Router, Expo Router, React Router, Vue/Nuxt, and SvelteKit page files to <code>&lt;Link href/to&gt;</code>, <code>&lt;a href&gt;</code>, <code>&lt;router-link&gt;</code>, <code>router.push/replace/navigate</code>, and <code>redirect()</code> calls across TSX/JSX/Vue/Svelte files.</li>
+<li><strong>Event Emitters, Middleware Chains &amp; Custom Tauri <code>invoke()</code> Wrappers</strong>: Connects JS/TS EventEmitter (<code>on</code>/<code>once</code>/<code>addListener</code>/<code>subscribe</code> &lt;-&gt; <code>emit</code>) and <code>CustomEvent</code> (<code>addEventListener</code> &lt;-&gt; <code>dispatchEvent</code>) via <code>event:&lt;name&gt;</code> (filtering noisy DOM UI events), attaches Express/Router <code>app.use()</code> / <code>router.use(&quot;/prefix&quot;, mw)</code> and Next.js <code>middleware.{ts,js}</code> / <code>proxy.{ts,js}</code> <code>config.matcher</code> chains to matching routes, and resolves both intra-file parameter-forwarding wrappers and cross-file <code>*invoke*</code>/<code>*tauri*</code> wrappers to Rust <code>#[tauri::command]</code> targets.</li>
+<li><strong>Nested Configuration &amp; Manifest Indexing</strong>: Indexes dotted keys in JSON, TOML, and YAML files as <code>SymbolKind::ConfigKey</code> so config lookups (e.g. <code>Cargo.toml</code>, <code>package.json</code>) work in <code>fcg_explore</code> and <code>fcg_find</code>.</li>
+<li><strong>Fair Head-to-Head &amp; Large-Repo Scaling Benchmarks</strong>: Added reproducible Node 22 LTS head-to-head (<code>bench/HEAD_TO_HEAD_FCG_VS_CODEGRAPH.md</code>) and 10K / 50K-file scaling benchmarks (<code>bench/scale_bench.py</code>, <code>bench/SCALE_BENCHMARK.md</code>) measuring cold index throughput, peak RSS, on-disk size, incremental edits, and CLI query latencies.</li>
+</ul>
+<h3>Fixed &amp; Hardened</h3>
+<ul>
+<li>Fixed a concurrent lost-edit race in <code>FreshnessTracker</code> (<code>dirty_seq</code> sequence gating so edits arriving during <code>engine.sync()</code> are never cleared).</li>
+<li>Added memory and parser DoS caps: <code>MAX_TRACKED_PENDING_FILES</code> (<code>2,048</code>), <code>MAX_SLICE_SESSION_CACHE</code> (<code>4,096</code>), <code>MAX_CONFIG_DEPTH</code> (<code>16</code>), <code>MAX_JSON_STACK</code> (<code>64</code>), early-exit <code>MAX_CONFIG_SYMBOLS</code> (<code>512</code>), 256-byte nav-route cap, and bounded route-component AST recursion.</li>
+<li>Fixed Vue/Svelte SFC route scanning to skip <code>&lt;script&gt;</code>/<code>&lt;style&gt;</code> blocks and require leading whitespace before <code>href=</code>/<code>to=</code>.</li>
+<li>Eliminated unnecessary <code>Vec&lt;String&gt;</code> cloning in <code>Bm25Index::query</code> and duplicate <code>record_pending</code> calls in the background file watcher.</li>
+<li><strong>Explicit Git diff errors &amp; Unicode filename support</strong>: <code>git:&lt;ref&gt;</code> lookups in <code>fcg affected</code> and <code>fcg impact</code> now use NUL-delimited <code>git diff --name-only -z</code> (handling Unicode and spaced paths cleanly) and return an explicit <code>InvalidInput</code> error (non-zero exit code) whenever Git fails.</li>
+<li><strong>Strict text &amp; JSON token budgets</strong>: Enforced <code>maxTokens</code> independently of line length (UTF-8-safe per-line truncation for minified/single-line files), reserved space for truncation notices and MCP freshness banners, and applied consistent item/slice budgeting (<code>truncated</code> + <code>omitted</code>) to all MCP <code>json: true</code> responses.</li>
+<li><strong>Structured MCP freshness metadata in JSON mode</strong>: All MCP <code>json: true</code> tool responses now include the structured <code>&quot;freshness&quot;</code> snapshot (<code>state</code>, <code>pending_count</code>, <code>pending_files</code>, <code>generation</code>, <code>last_sync_error</code>) alongside <code>fcg_status</code>.</li>
+<li><strong>Incomplete affected-test reporting &amp; O(N) changed-file dedup</strong>: <code>fcg affected</code> now sets <code>truncated: true</code>, <code>input_truncated: true</code>, and <code>truncation_reason</code> (plus a prominent text warning) whenever target count (<code>&gt; 4,096</code>), Git ref count (<code>&gt; 8</code>), or stdin size (<code>&gt; 1 MiB</code>) exceeds limits, and deduplicates changed file IDs in O(N) time via the existing <code>HashSet</code>.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.3.1.html" rel="next">← Newer <b>v0.3.1</b></a><a href="v0.2.1.html" rel="prev">Older <b>v0.2.1</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.3.4 - Trace a component back to its styles | Fast Code Graph</title>
+  <meta name="description" content="The graph follows JSX components, CSS imports and design tokens. This release also introduces Kotlin and Swift syntax trees and new extractors for schemas and infrastructure.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.3.4.html">
+  <meta property="og:title" content="v0.3.4 - Trace a component back to its styles | Fast Code Graph">
+  <meta property="og:description" content="The graph follows JSX components, CSS imports and design tokens. This release also introduces Kotlin and Swift syntax trees and new extractors for schemas and infrastructure.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.3.4</b> <time datetime="2026-12-16">December 16, 2026</time></div>
+        <h1>Trace a component back to its styles</h1>
+        <p class="lede">The graph follows JSX components, CSS imports and design tokens. This release also introduces Kotlin and Swift syntax trees and new extractors for schemas and infrastructure.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.3.4">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.3.4">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>JSX &amp; CSS/SCSS/Tailwind cross-boundary extraction</strong>: emit JSX component composition call edges (<code>&lt;Component /&gt;</code>) and zero-grammar CSS/SCSS/Tailwind design-token (<code>--token</code>), <code>var(...)</code>, <code>@import</code>/<code>@use</code>, and <code>.module.css</code> import/reference edges.</li>
+<li><strong>Kotlin &amp; Swift Tree-sitter AST support</strong>: add <code>tree-sitter-kotlin-ng</code> and <code>tree-sitter-swift</code> grammars with full symbol, import, call, and supertype/protocol/extension extraction plus deterministic <code>.kt</code>/<code>.kts</code> and <code>.swift</code> module resolution.</li>
+<li><strong>Zero-grammar schema &amp; infrastructure extractors</strong>: extract SQL (<code>CREATE TABLE/VIEW/FUNCTION/PROCEDURE/TRIGGER/TYPE/INDEX</code>, <code>ALTER TABLE</code>, <code>REFERENCES</code>/<code>FROM</code>/<code>JOIN</code>), Prisma (<code>model</code>/<code>view</code>/<code>enum</code>/<code>type</code>/<code>datasource</code>/<code>generator</code>, field relations, <code>@@map</code>), Protobuf (<code>service</code>/<code>rpc</code> <code>grpc:</code> routes, <code>message</code>, <code>enum</code>, <code>import</code>, field &amp; RPC type refs), GraphQL (<code>Query</code>/<code>Mutation</code>/<code>Subscription</code> <code>gql:</code> routes, <code>type</code>/<code>interface</code>/<code>input</code>/<code>enum</code>/<code>union</code>/<code>scalar</code>, <code>implements</code> &amp; return-type refs), Terraform/HCL (<code>resource</code>/<code>data</code>/<code>module</code>/<code>variable</code>/<code>output</code>, local module <code>source</code> imports, cross-resource refs), Dockerfile (<code>FROM ... AS</code>, <code>COPY --from</code>, <code>ARG</code>/<code>ENV</code>/<code>EXPOSE</code>, local script/file refs), and GitHub Actions YAML (<code>needs:</code> job edges, local <code>uses: ./.github/...</code>, local script <code>run:</code> refs) with zero added grammar bloat.</li>
+<li><strong>Fast CLI query paths</strong>: add global <code>--no-sync</code> flag and <code>FCG_NO_SYNC=1</code> environment variable for instant read-only queries on already-indexed repositories.</li>
+<li><strong>Benchmarks</strong>: add <code>gpt-6-luna</code> (<code>effort=medium</code>) Vite benchmark results (3/3 pass, -39.1% tokens).</li>
+</ul>
+<h3>Performance</h3>
+<ul>
+<li><strong>Parallel repository walker</strong>: switch initial and incremental scanning to <code>ignore::WalkBuilder::build_parallel()</code>.</li>
+<li><strong>Lazy mmap index loading</strong>: defer mapping <code>graph.csr</code>, <code>trigram.idx</code>, and <code>bm25.idx</code> until a command actually needs each index.</li>
+<li><strong>Faster <code>outline</code></strong>: optimize <code>Engine::outline()</code> from <code>O(total_symbols)</code> to <code>O(files + target_symbols)</code>.</li>
+</ul>
+<h3>Security &amp; Fixed</h3>
+<ul>
+<li><strong>CodeQL &amp; OpenSSF Scorecard hardening</strong>: resolve static-analysis and workflow security alerts.</li>
+<li><strong>Git worktree &amp; walker confinement</strong>: validate <code>.git/HEAD</code> symbolic ref targets in <code>read_git_head</code> against path traversal, harden <code>force_include</code> against traversal segments, and confine <code>follow_symlinks</code> targets to <code>repo_root</code>.</li>
+<li><strong>UI &amp; file-read hardening</strong>: prevent cross-placeholder injection in <code>fcg ui</code> HTML rendering (<code>split_once</code>), verify regular files before opening in browser, bound <code>sync_locked</code> file reads against TOCTOU/FIFO/OOM, clamp <code>context_lines</code> in <code>Engine::slice()</code> and MCP <code>fcg_slice</code>, and guard <code>estimate_tokens</code> against integer overflow.</li>
+<li><strong>CAS v3 cache invalidation &amp; extractor hardening</strong>: bump CAS blob/manifest magic to <code>FCGBLB03</code>/<code>FCGMNF03</code> and validate blob magic before skipping writes so upgrades cleanly re-extract newly supported languages/schemas; make polyglot suffix/directory resolution deterministic with path-traversal guards; fix <code>O(N^2)</code> <code>@Test</code> body scan and Kotlin keyword matching; and harden Protobuf/GraphQL/Terraform parsing against unsafe import paths, inline <code>#</code> comments, and quoted braces.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.3.5.html" rel="next">← Newer <b>v0.3.5</b></a><a href="v0.3.3.html" rel="prev">Older <b>v0.3.3</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

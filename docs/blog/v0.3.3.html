@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.3.3 - More room for context in explore | Fast Code Graph</title>
+  <meta name="description" content="The default exploration budget grows from 650 to 3,000 tokens. Configuration searches also give more weight to matching keys.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.3.3.html">
+  <meta property="og:title" content="v0.3.3 - More room for context in explore | Fast Code Graph">
+  <meta property="og:description" content="The default exploration budget grows from 650 to 3,000 tokens. Configuration searches also give more weight to matching keys.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.3.3</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+        <h1>More room for context in explore</h1>
+        <p class="lede">The default exploration budget grows from 650 to 3,000 tokens. Configuration searches also give more weight to matching keys.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.3.3">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.3.3">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Vite Codex agent benchmark</strong>: Added <code>bench/tasks_vite.json</code> and <code>bench/vite/</code> (<code>AGENT_EVAL.md</code>, <code>agent_eval.json</code>) plus updated <code>bench/agent_eval.py</code> and <code>README.md</code> with multi-repo Codex evaluation results.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li><strong>Explore budget &amp; smart routing</strong>: Raised the default <code>fcg explore</code> / <code>fcg_explore</code> token ceiling from <code>650</code> to <code>3000</code> (configurable up to <code>32000</code> via <code>--max-tokens</code> / <code>maxTokens</code>), improved truncation hints, updated BM25 config-intent scoring (<code>query_targets_config</code>) so manifest/config queries preserve <code>ConfigKey</code> ranking while downranking benchmark/fixture configs, and refined <code>fcg install</code> agent rules (<code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.cursor/rules/fcg.mdc</code>) to route multi-file graph tasks to <code>fcg</code> while skipping trivial single-file reads.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li><strong>Windows JSON test</strong>: Fixed <code>upsert_claude_local_mcp</code> test serialization in <code>crates/fcg-cli/src/install.rs</code> to use <code>serde_json::json!</code> so Windows backslash paths are escaped properly.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.3.4.html" rel="next">← Newer <b>v0.3.4</b></a><a href="v0.3.2.html" rel="prev">Older <b>v0.3.2</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

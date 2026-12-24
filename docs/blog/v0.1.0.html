@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.1.0 - A local code graph for coding agents | Fast Code Graph</title>
+  <meta name="description" content="The first release pairs a Rust indexer with five read-only MCP tools. Git worktrees share cached file analysis while keeping their own view of the graph.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.1.0.html">
+  <meta property="og:title" content="v0.1.0 - A local code graph for coding agents | Fast Code Graph">
+  <meta property="og:description" content="The first release pairs a Rust indexer with five read-only MCP tools. Git worktrees share cached file analysis while keeping their own view of the graph.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.1.0</b> <time datetime="2026-12-14">December 14, 2026</time></div>
+        <h1>A local code graph for coding agents</h1>
+        <p class="lede">The first release pairs a Rust indexer with five read-only MCP tools. Git worktrees share cached file analysis while keeping their own view of the graph.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.1.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.1.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li>Lock-free Content-Addressed Storage (CAS) sharded under <code>&lt;git-common-dir&gt;/fcg/cas/</code> using <code>blake3</code> + <code>postcard</code> varint encoding, shared across unlimited concurrent <code>git worktree</code>s with per-worktree isolated <code>manifest.bin</code>, <code>graph.csr</code>, and <code>trigram.idx</code>.</li>
+<li>Polyglot Tree-sitter AST extractors for 14 languages (TypeScript, TSX, JavaScript, Rust, Python, Go, Java, C, C++, C#, Ruby, PHP, Bash, plus Svelte/Vue SFC <code>&lt;script&gt;</code> blocks), structured extractors (Markdown, JSON, TOML, YAML), and a universal generic fallback (Swift, Kotlin, Dart, Zig, Scala, SQL, Protobuf, Terraform, GraphQL, etc.).</li>
+<li>Universal Roaring-bitmap trigram full-text index (<code>roaring 0.12</code>) covering 100% of non-binary tracked files.</li>
+<li>Pure-Rust MCP <code>stdio</code> server (<code>fcg mcp</code>) exposing 5 read-only, token-budgeted tools (<code>fcg_find</code>, <code>fcg_outline</code>, <code>fcg_impact</code>, <code>fcg_slice</code>, <code>fcg_status</code>) with 2-second freshness TTL and instant <code>.git/HEAD</code> branch-switch invalidation.</li>
+<li><code>.fcg.toml</code> rule engine supporting <code>global_exclude</code>, <code>ast_exclude</code>, and <code>force_include</code>.</li>
+<li>Security hardening: zero <code>unsafe</code>, path/symlink/gitignore confinement in <code>slice()</code>, git flag-injection rejection, and 256 MiB bounded deserialization caps.</li>
+<li>CI (<code>fmt</code>, <code>clippy</code>, <code>test</code>, <code>cargo audit</code>), multi-platform GitHub Release workflow (macOS, Linux, Windows + <code>SHA256SUMS.txt</code> + Homebrew tap auto-update), and <code>install.sh</code>.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.2.1.html" rel="next">← Newer <b>v0.2.1</b></a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

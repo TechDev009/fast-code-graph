@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.8.0 - Catch risky changes before merge | Fast Code Graph</title>
+  <meta name="description" content="A new pull request action checks the risk of a diff. You can also ask a language server to check a proposed edit in memory before FCG writes it to disk.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.8.0.html">
+  <meta property="og:title" content="v0.8.0 - Catch risky changes before merge | Fast Code Graph">
+  <meta property="og:description" content="A new pull request action checks the risk of a diff. You can also ask a language server to check a proposed edit in memory before FCG writes it to disk.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.8.0</b> <time datetime="2026-12-20">December 20, 2026</time></div>
+        <h1>Catch risky changes before merge</h1>
+        <p class="lede">A new pull request action checks the risk of a diff. You can also ask a language server to check a proposed edit in memory before FCG writes it to disk.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.8.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.8.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Drop-in PR Risk Gate (<code>.github/actions/fcg-pr-gate/action.yml</code>)</strong>: zero-third-party-action composite workflow with SHA-256 verification, <code>--fail-on &lt;none|high|medium&gt;</code> on <code>fcg audit</code>, <code>--fail-on-risk &lt;none|high|medium&gt;</code> on <code>fcg review</code>, pre-truncation <code>highest_severity</code> enforcement, and sanitized sticky PR comments.</li>
+<li><strong>Opt-in read-only MCP analysis tools (<code>--allow-analysis</code>)</strong>: expose <code>fcg_audit</code>, <code>fcg_clones</code>, and read-only <code>fcg_query</code> with <code>maxTokens</code> budgets and <code>freshness</code> metadata while keeping the default 4-tool (<code>~900 tok</code>) MCP schema minimal.</li>
+<li><strong>Expanded <code>fcg audit</code> security rules (<code>func-summary-v4</code>)</strong>: add <code>FCG-SEC-001</code> (hardcoded secrets, skipping fixtures/placeholders), <code>FCG-TAINT-003</code> (unsanitized path traversal sinks), and <code>FCG-SQL-001</code> (string-interpolated SQL).</li>
+<li><strong>LSP semantic overlay (<code>fcg enrich</code> + <code>cas-sem/</code>)</strong>: cache compiler-verified call edges in a lock-free <code>blake3</code> sidecar (<code>cas-sem/</code>), upgrade heuristic edges, and prune false positives while automatically invalidating on file hash change.</li>
+<li><strong>Speculative pre-commit LSP verification (<code>fcg verify-edit</code>, <code>--verify-lsp</code>, MCP <code>verifyLsp</code>)</strong>: push proposed in-memory buffers + 1-hop callers to the LSP broker via <code>didChange</code> with an RAII <code>Drop</code> revert guard, blocking <code>--apply</code> / <code>apply: true</code> fail-closed on newly introduced errors before touching disk.</li>
+<li><strong>Static semantic bug &amp; clone analysis (<code>fcg audit</code>, <code>fcg clones</code>, <code>fcg query</code>)</strong>: add AST + CSR taint analysis, empty-catch/async-lock/lock-cycle detection, alpha-renamed structural clone detection, and metavariable (<code>$VAR</code>) AST search and syntax-gated codemods.</li>
+<li><strong>Framework-aware cross-boundary wiring</strong>: normalize parameterized HTTP routes (<code>:id</code>, <code>{id}</code>, <code>&lt;int:id&gt;</code>, <code>[id]</code>, <code>${expr}</code> → <code>:*</code>) across languages and wire polyglot event-bus/pub-sub calls (<code>event:&lt;topic&gt;</code>) across Python, Go, Rust, and TS/JS.</li>
+<li><strong>Transactional MCP batch editing</strong>: extend opt-in <code>fcg_edit_symbol</code> (<code>--allow-edits</code>) with atomic multi-file <code>ops</code> (max 32 ops, syntax-gated with rollback and multi-file <code>SliceSessionCache</code> invalidation) while keeping the default MCP schema strictly 4 read-only tools (<code>fcg_explore</code>, <code>fcg_find</code>, <code>fcg_impact</code>, <code>fcg_slice</code> with <code>outline[:2]:&lt;path&gt;</code>; removed standalone <code>fcg_outline</code> and <code>fcg_status</code>).</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li><strong>Refreshed docs &amp; agent rules</strong>: updated <code>README.md</code> workflows/CLI reference and <code>fcg install</code> steering rules (<code>FCG_AGENT_RULE</code> / <code>FCG_CURSOR_MDC</code>) for 36 LSP languages, semantic commands, <code>--verify-lsp</code>, and atomic MCP <code>ops</code>.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.9.0.html" rel="next">← Newer <b>v0.9.0</b></a><a href="v0.7.0.html" rel="prev">Older <b>v0.7.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

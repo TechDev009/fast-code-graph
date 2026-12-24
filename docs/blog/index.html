@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Release blog | Fast Code Graph</title>
+  <meta name="description" content="New features, fixes and upgrade notes for each release of Fast Code Graph.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/index.html">
+  <meta property="og:title" content="Release blog | Fast Code Graph">
+  <meta property="og:description" content="New features, fixes and upgrade notes for each release of Fast Code Graph.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <div class="heading row">
+      <h1>Release blog<span>.</span></h1>
+      <a href="feed.xml">Atom feed <span aria-hidden="true">↗</span></a>
+    </div>
+    <a class="feature" href="v0.11.0.html">
+      <div class="meta"><b>v0.11.0</b> <time datetime="2026-12-23">December 23, 2026</time></div>
+      <h2>Who calls this function?</h2>
+      <p>A long caller list used to repeat the same file path on every line. FCG now groups callers by file and shows which calls it could not resolve, so you can decide where to look next.</p>
+      <span class="read">Read latest post <span aria-hidden="true">→</span></span>
+    </a>
+    <h2 class="kicker">Earlier releases</h2>
+    <ol><li><a class="entry" href="v0.10.0.html">
+      <div class="meta"><b>v0.10.0</b> <time datetime="2026-12-22">December 22, 2026</time></div>
+      <div><h3>Bring compiler references into the graph</h3><p>FCG can now import SCIP indexes alongside its own analysis. This release also changes which language servers can run project code, so check the workspace trust settings before upgrading.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.9.0.html">
+      <div class="meta"><b>v0.9.0</b> <time datetime="2026-12-21">December 21, 2026</time></div>
+      <div><h3>Four tools for your coding agent</h3><p>The default MCP interface shrinks to four tools. Agents can trace a path between functions and plan a change through the same impact tool they already use to find callers.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.8.0.html">
+      <div class="meta"><b>v0.8.0</b> <time datetime="2026-12-20">December 20, 2026</time></div>
+      <div><h3>Catch risky changes before merge</h3><p>A new pull request action checks the risk of a diff. You can also ask a language server to check a proposed edit in memory before FCG writes it to disk.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.7.0.html">
+      <div class="meta"><b>v0.7.0</b> <time datetime="2026-12-19">December 19, 2026</time></div>
+      <div><h3>Language server support reaches 36 languages</h3><p>FCG adds completions, signature help and code actions. The graph can now follow code inside notebook cells and Astro frontmatter.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.6.1.html">
+      <div class="meta"><b>v0.6.1</b> <time datetime="2026-12-19">December 19, 2026</time></div>
+      <div><h3>Finding the right language server in a monorepo</h3><p>Nested projects can have different roots and toolchains. FCG now checks parent directories, prefers local TypeScript servers and waits for the server to report readiness.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.6.0.html">
+      <div class="meta"><b>v0.6.0</b> <time datetime="2026-12-19">December 19, 2026</time></div>
+      <div><h3>Preview a batch of edits across files</h3><p>Review several symbol edits together, check references before deleting a symbol and apply the batch in one operation. A new stats command estimates how many tokens you saved.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.5.0.html">
+      <div class="meta"><b>v0.5.0</b> <time datetime="2026-12-18">December 18, 2026</time></div>
+      <div><h3>From reading symbols to editing them</h3><p>Preview a replacement, rename a symbol across files or ask for just the changed lines in a diff. Agents start with read access and can edit only when you enable it.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.4.0.html">
+      <div class="meta"><b>v0.4.0</b> <time datetime="2026-12-17">December 17, 2026</time></div>
+      <div><h3>Follow a request across repositories</h3><p>Trace an HTTP request from a client in one repository to a handler in another. Workspace queries connect the graphs while each project keeps its own index.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.3.5.html">
+      <div class="meta"><b>v0.3.5</b> <time datetime="2026-12-16">December 16, 2026</time></div>
+      <div><h3>Fewer false matches for common names</h3><p>Two methods called open can have very different jobs. FCG now uses the receiver, imports and file location to narrow the list of possible callers.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.3.4.html">
+      <div class="meta"><b>v0.3.4</b> <time datetime="2026-12-16">December 16, 2026</time></div>
+      <div><h3>Trace a component back to its styles</h3><p>The graph follows JSX components, CSS imports and design tokens. This release also introduces Kotlin and Swift syntax trees and new extractors for schemas and infrastructure.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.3.3.html">
+      <div class="meta"><b>v0.3.3</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+      <div><h3>More room for context in explore</h3><p>The default exploration budget grows from 650 to 3,000 tokens. Configuration searches also give more weight to matching keys.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.3.2.html">
+      <div class="meta"><b>v0.3.2</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+      <div><h3>Connect Claude to a project without changing tracked files</h3><p>The local install option writes a project entry in your personal Claude configuration. You can try FCG in one checkout without adding files to the repository.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.3.1.html">
+      <div class="meta"><b>v0.3.1</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+      <div><h3>A tighter boundary around the repository</h3><p>FCG refuses to use your home directory or the filesystem root as a fallback project. The release pipeline also gains Windows coverage and additional checks.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.3.0.html">
+      <div class="meta"><b>v0.3.0</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+      <div><h3>From a question to a code path</h3><p>Explore brings entry points, source lines and related symbols into one answer. Trace follows a path between two symbols, including routes that cross from a frontend to a backend.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.2.1.html">
+      <div class="meta"><b>v0.2.1</b> <time datetime="2026-12-14">December 14, 2026</time></div>
+      <div><h3>Read a definition alongside its callers</h3><p>A single impact query can return the target&#x27;s source and the functions that use it. The graph also follows gRPC stubs and dependencies injected by several frameworks.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li>
+<li><a class="entry" href="v0.1.0.html">
+      <div class="meta"><b>v0.1.0</b> <time datetime="2026-12-14">December 14, 2026</time></div>
+      <div><h3>A local code graph for coding agents</h3><p>The first release pairs a Rust indexer with five read-only MCP tools. Git worktrees share cached file analysis while keeping their own view of the graph.</p></div>
+      <span aria-hidden="true">→</span>
+    </a></li></ol>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

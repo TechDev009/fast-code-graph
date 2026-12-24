@@ -1,0 +1,96 @@
+main.wrap { max-width: 1100px; }
+.install, .heading a, .back, aside a, .siblings { font-size: 15px; font-weight: 500; }
+.install, .read { color: var(--ink); }
+.install span, .heading span, .read span, .meta b, .siblings b { color: var(--accent); }
+.install:hover, .heading a:hover, aside a:hover, .back:hover, .siblings a:hover { color: var(--edge); }
+.heading { padding-block: clamp(48px,7vw,100px) 38px; justify-content: space-between; align-items: baseline; }
+h1 { font-size: clamp(48px, 6vw, 80px); letter-spacing: -.056em; line-height: 1.05; text-wrap: balance; }
+.feature {
+  display: block;
+  border: 1px solid var(--outline);
+  border-radius: 18px;
+  padding: clamp(32px, 4.5vw, 68px);
+  background: linear-gradient(95deg, var(--panel) 0% 39%, transparent 78%),
+    url("assets/graph-flow.webp") right center / auto 112% no-repeat, var(--panel);
+  overflow-wrap: anywhere;
+}
+.feature:hover { border-color: var(--border-hover); }
+.meta { display: flex; gap: 16px; align-items: center; color: var(--muted); font: 13px/1.5 var(--mono); }
+.meta b { font-weight: 510; color: var(--edge); }
+.feature h2 { margin: 28px 0 18px; max-width: 17ch; font-size: clamp(34px, 4vw, 56px); line-height: 1.06; }
+.feature p { max-width: 54%; font-size: 18px; color: var(--text); }
+.read { display: inline-flex; gap: 12px; font-weight: 550; margin-top: 32px; }
+.read span, .entry > span { transition: transform .2s; }
+.feature:hover .read span, .entry:hover > span { transform: translateX(5px); }
+.kicker { margin: 78px 0 24px; }
+.entry {
+  display: grid;
+  grid-template-columns: 20% 1fr 30px;
+  align-items: start;
+  gap: 5%;
+  padding: 36px 0;
+  border-top: 1px solid var(--line);
+}
+.entry .meta { display: grid; gap: 6px; padding-top: 5px; }
+.entry > span { font-size: 24px; }
+.entry h3 { font-size: clamp(22px, 2.15vw, 29px); text-wrap: pretty; }
+.entry p { color: var(--muted); max-width: 70ch; }
+.entry:hover h3, .entry:hover > span { color: var(--edge); }
+.back { display: inline-block; margin: 52px 0; }
+article header { padding-bottom: 46px; border-bottom: 1px solid var(--line); }
+article h1 { font-size: clamp(40px, 5vw, 68px); max-width: 25ch; margin-top: 20px; overflow-wrap: anywhere; }
+article .lede { font-size: clamp(18px, 1.6vw, 22px); max-width: 65ch; margin-top: 26px; }
+.layout { display: grid; grid-template-columns: minmax(0, 740px) 1fr; gap: 8%; align-items: start; padding-top: 46px; }
+aside { display: grid; gap: 14px; position: sticky; top: 40px; grid-area: 1/2; padding-left: 24px; border-left: 1px solid var(--outline); }
+.prose { font-size: clamp(16px,1.35vw,18px); line-height: 1.78; overflow-wrap: anywhere; }
+.prose h2 { font-size: 34px; margin: 64px 0 26px; }
+.prose h3 { font-size: 25px; margin: 44px 0 16px; }
+.prose > :first-child { margin-top: 0; }
+.prose p, .prose li { margin-bottom: 18px; }
+.prose ul, .prose ol { padding-left: 1.2em; }
+.prose ul { list-style: disc; }
+.prose ol { list-style: decimal; }
+.prose li { padding-left: .4em; }
+.prose li::marker { color: var(--edge); }
+.prose li ul { margin-top: 12px; }
+.prose code { font-size: .88em; background: var(--raised); border-radius: 5px; padding: .08em .25em; }
+.prose pre { margin: 22px 0; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: auto; }
+.prose pre code { background: transparent; padding: 0; }
+.prose a { color: var(--edge); text-decoration: underline; text-underline-offset: 4px; }
+.prose table { display: block; overflow: auto; }
+.prose th, .prose td { text-align: left; padding: 8px; border-bottom: 1px solid var(--outline); }
+.siblings { border-top: 1px solid var(--line); margin-top: 60px; padding-top: 24px; }
+.siblings a[rel=prev] { margin-left: auto; }
+.siblings b { font: 500 14px var(--mono); }
+@media (max-width: 920px) {
+  .layout { display: flex; flex-direction: column; gap: 36px; padding-top: 26px; }
+  aside { display: flex; flex-wrap: wrap; position: static; border: none; padding-left: 0; gap: 12px 24px; }
+  .prose { width: 100%; }
+  .entry { grid-template-columns: 155px 1fr 24px; gap: 20px; }
+  .feature { background-size: auto, 75% auto; }
+}
+@media (max-width: 700px) {
+  .heading { padding-bottom: 26px; flex-wrap: wrap; gap: 10px 18px; }
+  .heading h1 { font-size: clamp(35px, 9vw, 48px); }
+  .heading a, .install, .meta, .siblings a { font-size: 13px; }
+  .feature {
+    padding: 26px 22px 40vw;
+    background: linear-gradient(var(--panel) calc(100% - 43vw), transparent calc(100% - 30vw)),
+      url("assets/graph-flow-small.webp") right bottom / 100% 42vw no-repeat, var(--panel);
+  }
+  .feature p { max-width: none; font-size: 16px; }
+  .feature h2 { margin: 22px 0 14px; }
+  .read { margin-top: 20px; }
+  .kicker { margin-top: 54px; }
+  .entry { padding: 26px 0; display: block; position: relative; }
+  .entry .meta { display: flex; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; padding-right: 20px; }
+  .entry > span { position: absolute; top: 20px; right: 6px; font-size: 22px; }
+  .back { margin-block: 34px; }
+  aside a[href="#changes"] { flex-basis: 100%; color: var(--edge); }
+  article header { padding-bottom: 30px; }
+  .prose h2 { font-size: 28px; }
+  .prose h3 { font-size: 22px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feature:hover .read span, .entry:hover > span { transform: none; }
+}

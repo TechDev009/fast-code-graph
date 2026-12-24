@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.5.0 - From reading symbols to editing them | Fast Code Graph</title>
+  <meta name="description" content="Preview a replacement, rename a symbol across files or ask for just the changed lines in a diff. Agents start with read access and can edit only when you enable it.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.5.0.html">
+  <meta property="og:title" content="v0.5.0 - From reading symbols to editing them | Fast Code Graph">
+  <meta property="og:description" content="Preview a replacement, rename a symbol across files or ask for just the changed lines in a diff. Agents start with read access and can edit only when you enable it.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.5.0</b> <time datetime="2026-12-18">December 18, 2026</time></div>
+        <h1>From reading symbols to editing them</h1>
+        <p class="lede">Preview a replacement, rename a symbol across files or ask for just the changed lines in a diff. Agents start with read access and can edit only when you enable it.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.5.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.5.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>LSP broker crate (<code>fcg-lsp</code>) &amp; <code>fcg lsp</code> subcommands</strong>: lazy, workspace-confined LSP broker with framing limits, sanitized environment stripping, bidi/control-character sanitization, and crash circuit breaker across 17 languages (TypeScript/JS, Rust, Python, Go, Java, C/C++, C#, Ruby, PHP, Kotlin, Swift, Zig, HTML, CSS, and Bash).</li>
+<li><strong>17/17 tree-sitter and LSP language parity</strong>: added <code>tree-sitter-zig</code>, <code>tree-sitter-html</code>, and <code>tree-sitter-css</code> extractors and syntax-gate support alongside <code>LspLanguage::Bash</code>.</li>
+<li><strong>Symbolic edit engine (<code>fcg edit</code>)</strong>: tree-sitter span-based <code>replace</code>, <code>insert-before</code>, <code>insert-after</code>, and <code>delete</code> operations with preview-by-default unified diffs, optimistic <code>blake3</code> hash checks, tree-sitter syntax regression gating, and atomic writes.</li>
+<li><strong>Atomic cross-file LSP rename (<code>fcg lsp rename</code>)</strong>: workspace-edit validation, path/sensitive-file confinement, preview-by-default diffs, and atomic file writes preserving permissions.</li>
+<li><strong>Opt-in MCP editing (<code>fcg mcp --allow-edits</code>)</strong>: keeps MCP read-only by default and exposes edit capabilities only when explicitly opted in, defaulting to preview mode.</li>
+<li><strong>Diff-hunk slicing (<code>fcg diff</code> / <code>fcg_slice spans=[&quot;diff:&lt;path&gt;&quot;]</code>)</strong>: return only changed unified diff hunks annotated with enclosing symbols (<code>@@ path:start..end [in symbol] @@</code>) for working-tree or ref diffs, with zero new MCP tools.</li>
+<li><strong>Upgraded <code>fcg-first</code> agent rules (<code>fcg install</code>)</strong>: updated generated agent instructions to prioritize <code>fcg</code> CLI queries and LSP commands before falling back to raw grep/file scans.</li>
+</ul>
+<h3>Performance &amp; Token Efficiency</h3>
+<ul>
+<li><strong>File-grouped compact output</strong>: <code>fcg outline</code>, <code>fcg refs</code>, and <code>fcg find --compact</code> group hits under <code>## &lt;path&gt;</code> headers instead of repeating long repo-relative file paths on every row; MCP <code>fcg_find</code> now defaults to <code>compact: true</code>.</li>
+<li><strong>Interval-aware MCP session deduplication</strong>: <code>fcg_slice</code> and <code>fcg_explore</code> track per-file line hashes so strict subset slices are fully deduplicated and partially overlapping slices collapse unchanged runs into a single marker.</li>
+<li><strong>Slice indent dedent &amp; blank-line collapse</strong>: <code>dedent_and_collapse_slice</code> strips common leading indentation across numbered slice lines and collapses consecutive blank lines while preserving exact line numbers.</li>
+<li><strong>Zero-allocation O(log N) path lookup</strong>: <code>CodeGraph::file_id_by_path</code> replaces O(F) <code>HashMap</code> rebuilds across <code>slice</code>, <code>refs</code>, <code>conflicts</code>, and <code>diff</code>.</li>
+<li><strong>Rayon parallel candidate scanning</strong>: full-text search (<code>Engine::find</code>) and reference scanning (<code>fcg refs</code>) now scan candidate files in parallel with shared atomic byte/hit caps.</li>
+<li><strong>Zero per-query config reloads</strong>: <code>walker::readable_paths_with_config</code> reuses <code>Engine</code>'s loaded <code>FcgConfig</code> instead of re-reading <code>.fcg.toml</code> on every query.</li>
+<li><strong>Dirty-file fast-path in <code>fcg mcp</code></strong>: when 1..=4 edited files are pending from the watcher with newer mtimes than <code>manifest.bin</code>, MCP queries trigger an immediate lightweight sync instead of waiting for the watcher debounce.</li>
+</ul>
+<h3>Security &amp; Fixed</h3>
+<ul>
+<li><strong>Atomic temp file modes</strong>: create Unix temp files in <code>write_file_atomic</code> (<code>fcg-core/src/edit.rs</code>) and <code>write_atomic_preserving_mode</code> (<code>fcg-lsp/src/rename.rs</code>) with mode <code>0o600</code> to eliminate any world-readable window before <code>set_permissions</code>.</li>
+<li><strong>Sensitive edit path parity</strong>: aligned <code>is_sensitive_edit_path</code> in <code>fcg-core/src/edit.rs</code> with <code>fcg-lsp/src/security.rs::is_sensitive_rel_path</code> to also block <code>.aws</code>, <code>.gnupg</code>, <code>id_rsa</code>, <code>id_ed25519</code>, <code>id_ecdsa</code>, <code>id_dsa</code>, <code>.npmrc</code>, <code>.pypirc</code>, and <code>.netrc</code> (keeping <code>.env.example</code>/<code>.env.sample</code>/<code>.env.template</code>/<code>.env.dist</code> allowed).</li>
+<li><strong>Zig AST-accurate extraction</strong>: replaced raw substring checks in <code>walk_zig</code> with child node kind checks (<code>builtin_function</code>, <code>struct_declaration</code>, <code>union_declaration</code>, <code>enum_declaration</code>) so string literals and comments cannot emit false symbols or imports.</li>
+<li><strong>HTML asset URI filtering</strong>: skipped <code>data:</code>, <code>javascript:</code>, <code>mailto:</code>, and <code>#</code> (case-insensitive) in <code>&lt;script src&gt;</code> / <code>&lt;link href&gt;</code> asset imports.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.6.0.html" rel="next">← Newer <b>v0.6.0</b></a><a href="v0.4.0.html" rel="prev">Older <b>v0.4.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

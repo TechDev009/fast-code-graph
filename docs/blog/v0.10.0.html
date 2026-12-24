@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.10.0 - Bring compiler references into the graph | Fast Code Graph</title>
+  <meta name="description" content="FCG can now import SCIP indexes alongside its own analysis. This release also changes which language servers can run project code, so check the workspace trust settings before upgrading.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.10.0.html">
+  <meta property="og:title" content="v0.10.0 - Bring compiler references into the graph | Fast Code Graph">
+  <meta property="og:description" content="FCG can now import SCIP indexes alongside its own analysis. This release also changes which language servers can run project code, so check the workspace trust settings before upgrading.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.10.0</b> <time datetime="2026-12-22">December 22, 2026</time></div>
+        <h1>Bring compiler references into the graph</h1>
+        <p class="lede">FCG can now import SCIP indexes alongside its own analysis. This release also changes which language servers can run project code, so check the workspace trust settings before upgrading.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.10.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.10.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Zero-dependency SCIP importer (<code>fcg index --scip &lt;index.scip&gt;</code>)</strong>: repeatable flag that decodes <code>scip.proto</code> (<code>Index -&gt; Document -&gt; Occurrence</code>) into <code>cas-sem/</code> (<code>NS_LSP_EDGES</code>) with bounded file reads, early unindexed-document skipping, a 2M occurrence safety cap, linear-time dedup/merge, and strict <code>int32</code> varint validation.</li>
+</ul>
+<h3>Security</h3>
+<ul>
+<li><strong>Language servers no longer run workspace code by default</strong>: <code>typescript-language-server</code> is pinned to the TypeScript installed beside it, rust-analyzer starts with build scripts, proc macros and <code>checkOnSave</code> off, and is refused when the workspace can replace the compiler. Set <code>FCG_LSP_TRUST_WORKSPACE=1</code> to restore the old behavior. Rust diagnostics that come from <code>cargo check</code> need it.</li>
+<li><strong>BREAKING: more language servers need a trusted workspace</strong>: Java, Kotlin, C#, F#, Swift, Ruby, Elixir, Erlang, Scala, Haskell, OCaml, Zig, Clojure, Gleam, Elm, Perl, Lua, Nix, Dart, Svelte, Vue, Solidity and Terraform servers can run the project's build or code, so they start only with <code>FCG_LSP_TRUST_WORKSPACE=1</code>. gopls runs with <code>CGO_ENABLED=0</code> and <code>GOTOOLCHAIN=local</code>.</li>
+<li><strong>PR gate action</strong>: review and audit output was always empty, and its sanitizer could import Python modules from the pull request checkout.</li>
+<li><strong>VS Code extension (Windows)</strong>: opening a folder containing <code>fcg.exe</code> could run it. <code>fcg</code> is now started outside the folder, and the extension stays disabled in untrusted workspaces.</li>
+<li><strong><code>install --project</code></strong>: no longer writes through a symlink that leads outside the project.</li>
+<li><strong>Secret files</strong> (<code>.env*</code>, private keys, keystores) are never indexed, even under <code>force_include</code>.</li>
+<li><strong>Repository configs</strong>: symlinked <code>.fcg.toml</code>, <code>.fcgignore</code> and <code>fcg.workspace.toml</code> are refused, and TOML errors no longer quote the file.</li>
+<li><strong>Workspace members</strong> must be inside the workspace folder or be sibling projects. Set <code>FCG_WORKSPACE_ALLOW_EXTERNAL=1</code> for others.</li>
+<li>A symlinked <code>.fcg/</code> leading outside the repository is refused.</li>
+<li><strong>Installers verify the build attestation</strong> when a signed-in GitHub CLI is present, and abort if it fails. <code>FCG_REQUIRE_ATTESTATION=1</code> makes it mandatory, <code>FCG_SKIP_ATTESTATION=1</code> turns it off.</li>
+<li><strong>PR gate action</strong> also verifies the build attestation, and fails if it cannot. Set <code>verify-attestation: &quot;false&quot;</code> to rely on the checksum alone.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li><strong>Bounded parsing</strong>: Tree-sitter parsing runs in a child process of <code>fcg</code>, ended after 5 s or 768 MiB. The file is then indexed by text scan. A few KB of malformed source could previously use tens of GB.</li>
+<li>A <code>use</code> declaration with <code>}</code> before <code>{</code> panicked and aborted indexing.</li>
+<li>Wildcard re-export resolution took exponential time on densely re-exporting files.</li>
+<li><code>find --kind text</code> and <code>refs</code> returned different results from run to run on large result sets.</li>
+<li><code>diff</code> reported no changes under <code>diff.mnemonicPrefix</code> or <code>diff.noprefix</code>.</li>
+<li><code>install</code> could delete user text after an orphaned <code>&lt;!-- fcg:start --&gt;</code> line, and could corrupt a Codex <code>config.toml</code>.</li>
+<li><code>enrich</code> could record a verified edge for a substring of the callee, and shared edges between identical files. Existing edges are re-learned on the next run.</li>
+<li><code>lsp rename</code> could drop edits when a server spelled one file's URI two ways.</li>
+<li>Neural search with a path prefix ignored symbols past the first 16,384 in the repository.</li>
+<li>A language server that stopped reading its input could hang <code>fcg</code>; writes now time out and the server is restarted.</li>
+<li><code>install</code> failed on JSON configs with comments. It now edits them in place, keeping comments and key order.</li>
+<li><code>install.ps1</code> replaced <code>%VAR%</code> entries in the user <code>PATH</code> with their current values.</li>
+<li><code>find</code> returned nothing for <code>a|b</code> or <code>a\|b</code>. When the literal text matches nothing, the parts are now searched as alternatives.</li>
+<li><code>slice</code> and <code>outline</code> printed nothing for a missing file or unmatched symbol. Each now says which target failed and why, and <code>slice</code> accepts <code>path:Symbol</code>.</li>
+<li><code>.github/actions/**</code> is indexed by default, like workflows.</li>
+<li>Call graph: <code>a.b.put()</code> was treated as a bare <code>put()</code>; bare calls bound to class methods in TypeScript, JavaScript, Python, Rust and Go; non-test code linked into test files; a call to a package import could bind to a same-named local function; names imported through a barrel did not bring the defining file into scope.</li>
+<li>Call graph: fewer false callers for <code>obj.method()</code>. Calls on package imports, built-in types and types the repository does not declare link nowhere, and common names such as <code>get</code> or <code>delete</code> link only when the caller imports the owning class or the variable is named after it.</li>
+<li>Indexing was slow on code with many implementors of one trait: 600 generated binding files (700 MB) went from 44 s to 13 s.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>Dependencies, pinned GitHub Actions and the extension's TypeScript (now 7.x) updated to their latest releases.</li>
+<li>A Tree-sitter grammar upgrade now invalidates cached parse results.</li>
+<li><strong>Breaking:</strong> the VS Code extension now needs VS Code 1.150 or later. Editors and forks on an older VS Code base cannot install it.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.11.0.html" rel="next">← Newer <b>v0.11.0</b></a><a href="v0.9.0.html" rel="prev">Older <b>v0.9.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>
