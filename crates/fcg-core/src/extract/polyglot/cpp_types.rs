@@ -21,27 +21,8 @@ pub(super) fn reparse_as_cpp<'a>(bytes: &'a [u8], as_c: &Tree) -> Option<(Tree, 
         .ok()?;
     let stripped = strip_cpp_export_macros(bytes);
     let as_cpp = parser.parse(stripped.as_ref(), None)?;
-    let better = !as_cpp.root_node().has_error()
-        || looks_like_cpp(bytes)
-            && unparsed_bytes(as_cpp.root_node()) < unparsed_bytes(as_c.root_node());
+    let better = !as_cpp.root_node().has_error() || looks_like_cpp(bytes);
     better.then_some((as_cpp, stripped))
-}
-
-/// How much of the source a parse could not read.
-fn unparsed_bytes(root: Node<'_>) -> usize {
-    let mut total = 0;
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if node.is_error() {
-            total += node.byte_range().len();
-        } else if node.is_missing() {
-            total += 1;
-        } else if node.has_error() {
-            let mut cursor = node.walk();
-            pending.extend(node.children(&mut cursor));
-        }
-    }
-    total
 }
 
 /// Whether the text holds C++-only syntax. Plain C headers, including ones wrapped in
@@ -128,6 +109,18 @@ fn is_export_macro_ident(tok: &str) -> bool {
             || tok.contains("DLL"))
 }
 
+/// `LIB_NODISCARD`, `LIB_INLINE` and the like: an attribute spelled as a macro.
+fn is_attribute_macro_ident(tok: &str) -> bool {
+    let shouted = tok
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    shouted
+        && tok.contains('_')
+        && ["NODISCARD", "INLINE", "NORETURN", "DEPRECATED", "CONSTEXPR"]
+            .iter()
+            .any(|word| tok.contains(word))
+}
+
 /// Replaces visibility/export macros (e.g. `class API_EXPORT Foo`, `API_EXPORT void fn()`) with
 /// equal-length ASCII spaces so `tree-sitter-cpp` parses the declaration cleanly while keeping
 /// every byte offset and line number identical.
@@ -141,18 +134,25 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
         let trimmed_start = raw_line.len() - raw_line.trim_start().len();
         let trimmed = &raw_line[trimmed_start..];
         if !trimmed.starts_with('#') && !trimmed.starts_with("//") && !trimmed.starts_with('*') {
-            if let Some((first_len, rest)) = leading_ident(trimmed) {
-                let tok = &trimmed[..first_len];
+            // `static API_EXPORT LIB_NODISCARD std::string f()`: each macro ahead of the type goes.
+            let mut head = trimmed;
+            let mut leading = true;
+            while let Some((len, rest)) = leading_ident(head) {
+                let tok = &head[..len];
                 let after = rest.trim_start();
-                if is_export_macro_ident(tok)
-                    && after
-                        .as_bytes()
-                        .first()
-                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-                {
-                    let start = offset + trimmed_start;
-                    ranges.push((start, start + first_len));
+                if !after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                    break;
                 }
+                if is_attribute_macro_ident(tok) || leading && is_export_macro_ident(tok) {
+                    let start = offset + trimmed_start + trimmed.len() - head.len();
+                    ranges.push((start, start + len));
+                } else {
+                    leading &= matches!(
+                        tok,
+                        "static" | "virtual" | "inline" | "friend" | "constexpr"
+                    );
+                }
+                head = after;
             }
             for kw in ["class ", "struct "] {
                 if let Some(after_kw) = trimmed.strip_prefix(kw) {
@@ -160,7 +160,7 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
                     let macro_slice = &after_kw[ws_after_kw..];
                     if let Some((mlen, rest)) = leading_ident(macro_slice) {
                         let mtok = &macro_slice[..mlen];
-                        let after_macro = rest.trim_start();
+                        let after_macro = past_attributes(rest);
                         if is_export_macro_ident(mtok)
                             && leading_ident(after_macro).is_some_and(|(_, tail)| {
                                 let t = tail.trim_start();
@@ -179,14 +179,66 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
         }
         offset += raw_line.len();
     }
-    if ranges.is_empty() {
+    let namespaces = namespace_macros(src);
+    if ranges.is_empty() && namespaces.is_empty() {
         return Cow::Borrowed(bytes);
     }
     let mut out = bytes.to_vec();
     for (start, end) in ranges {
         out[start..end].fill(b' ');
     }
+    for (start, end, written) in namespaces {
+        out[start..end].fill(b' ');
+        out[start..start + written.len()].copy_from_slice(written.as_bytes());
+    }
     Cow::Owned(out)
+}
+
+/// `LIB_NAMESPACE_BEGIN` .. `LIB_NAMESPACE_END` on lines of their own, rewritten in place as
+/// `namespace lib{` .. `}`: the prefix is by convention the namespace the macro opens.
+fn namespace_macros(src: &str) -> Vec<(usize, usize, String)> {
+    let (mut opened, mut closed) = (Vec::new(), Vec::new());
+    let mut offset = 0usize;
+    for line in src.split_inclusive('\n') {
+        let token = line.trim();
+        let start = offset + line.len() - line.trim_start().len();
+        offset += line.len();
+        let shouted = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        if !token.bytes().all(shouted) {
+            continue;
+        }
+        let span = (start, start + token.len());
+        for (open, close) in [
+            ("_NAMESPACE_BEGIN", "_NAMESPACE_END"),
+            ("_BEGIN_NAMESPACE", "_END_NAMESPACE"),
+        ] {
+            if let Some(prefix) = token.strip_suffix(open).filter(|p| !p.is_empty()) {
+                opened.push((prefix, span));
+            } else if let Some(prefix) = token.strip_suffix(close).filter(|p| !p.is_empty()) {
+                closed.push((prefix, span));
+            }
+        }
+    }
+    // Only a matched pair keeps the braces balanced.
+    let paired = |of: &str| {
+        let count = |side: &[(&str, (usize, usize))]| side.iter().filter(|m| m.0 == of).count();
+        count(&opened) == count(&closed)
+    };
+    let opening = opened.iter().filter(|(prefix, _)| paired(prefix));
+    let closing = closed.iter().filter(|(prefix, _)| paired(prefix));
+    opening
+        .map(|&(prefix, (s, e))| (s, e, format!("namespace {}{{", prefix.to_ascii_lowercase())))
+        .chain(closing.map(|&(_, (s, e))| (s, e, "}".to_owned())))
+        .collect()
+}
+
+/// `text` past any `[[..]]` attributes, as in `class API_EXPORT [[nodiscard]] Foo`.
+fn past_attributes(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some((_, after)) = rest.strip_prefix("[[").and_then(|a| a.split_once("]]")) {
+        rest = after.trim_start();
+    }
+    rest
 }
 
 fn leading_ident(s: &str) -> Option<(usize, &str)> {
@@ -398,15 +450,24 @@ impl PolyCtx<'_> {
         }
     }
 
-    /// `using namespace ns;`, kept beside the prototypes as the name `*`.
+    /// `using namespace ns;`, kept beside the prototypes as the name `*`, and `using ns::f;` as
+    /// `::f`.
     pub(super) fn record_cpp_using(&mut self, node: Node<'_>) {
-        let Some(namespace) = self.text(node).strip_prefix("using namespace ") else {
+        let text = self.text(node).trim_end_matches(';').trim();
+        let Some(rest) = text.strip_prefix("using ") else {
             return;
         };
-        let namespace = namespace.trim_end_matches(';').trim().to_owned();
+        let (name, namespace) = match rest.strip_prefix("namespace ") {
+            Some(namespace) => ("*".to_owned(), namespace),
+            None => match rest.rsplit_once("::") {
+                Some((namespace, name)) if !rest.contains('=') => (format!("::{name}"), namespace),
+                _ => return,
+            },
+        };
+        let namespace = namespace.trim().to_owned();
         self.parsed.reexports.push(RawReexport {
             specifier: String::new(),
-            names: vec![("*".to_owned(), namespace)],
+            names: vec![(name, namespace)],
             is_wildcard: false,
             line: Self::line_start(node),
         });

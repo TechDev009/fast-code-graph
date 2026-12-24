@@ -8,8 +8,10 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 - A caller list too long for the token budget keeps symbols for the top-ranked quarter and names the other files,
   grouped by folder. The `omitted` count now covers everything left out.
-- A method call on an untyped value in Lua, Ruby or C++ is listed as a weak `?` match when the repository has
+- A method call on an untyped value in Lua, Ruby, C++ or Scala is listed as a weak `?` match when the repository has
   only one function of that long, multi-word name.
+- In JavaScript, TypeScript, Python, Ruby and PHP, a receiver named after a class (`map.translate()` for `Map`)
+  is a weak `?` match for that class's methods.
 
 ### Fixed
 
@@ -19,6 +21,28 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - Ruby: `a.name = x` is a call of `name=`, not `name`; `name.f` reaches `X#f` when `name` is a method ending in
   `X.new`.
 - Indexing on many-core machines: at most 8 threads write cache blobs at once.
+- Go: an unaliased `.../v5` or `.v3` import binds the package's own name, so `chi.f()` is found.
+- C++: functions defined in a namespace in an included header, and names brought in with `using ns::f;`, are
+  linked; an attribute after an export macro (`class API_EXPORT [[nodiscard]] Foo`) no longer loses the class.
+- Java: calls along a builder chain that starts at a static factory are linked.
+- Ruby: calls inside a `<<-RUBY` heredoc (`class_eval`) are recorded.
+- TypeScript: `expect(x).toFoo()` is a weak `?` match for the repository's own matcher; a `package.json` export
+  condition that names a `.ts` file is preferred to built output; a `build/` folder holding sources is indexed.
+- C++: `LIB_NAMESPACE_BEGIN`/`END` macros read as `namespace lib`, and attribute macros after the return type
+  are skipped.
+- Kotlin: inherited members resolve, and a method with a repository-unique name is a weak `?` match.
+- Scala: a chain such as `Config.default.f()` is no longer treated as outside the repository.
+- Scala: generic and package-qualified supertypes (`extends a.Base[T]`) are inherited, and `pkg.f()` reaches `f`
+  in `pkg/package.scala`.
+- C++: attribute macros such as `LIB_NODISCARD` or `LIB_INLINE` no longer lose the function they precede.
+- Rust: `self.field.f()` is a call on the field's declared type.
+- JavaScript: `module.exports.f = ..` declares `f`, and a function listed in an object literal is a weak `?` match
+  for a method call of its name.
+- C++ `.h` files: one large parse error no longer makes the whole header be read as C, which lost its templates.
+- Kotlin: `[a, b]` destructuring no longer loses the declarations after it.
+- Callers are also found for: Swift and Scala `self.f()` and Scala and Java bare `f()` declared elsewhere on the
+  caller's type; `Outer.Inner.f()`; Scala member imports; PHP static calls through a `use .. as` alias; Rust
+  `crate::` paths in integration tests, and crates renamed with `pub extern crate x as y`.
 - JavaScript and TypeScript: `kit.name = function` and `Box.prototype.open = ...` are symbols.
 
 ## [0.11.0] - 2026-12-23

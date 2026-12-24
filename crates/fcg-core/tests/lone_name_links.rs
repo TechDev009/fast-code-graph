@@ -95,3 +95,33 @@ fn a_cpp_call_through_a_member_is_a_weak_match_only_while_the_name_is_lone() {
     ];
     assert_eq!(callers(&two, "re/filtered.h#FirstMatch"), [""; 0]);
 }
+
+#[test]
+fn a_receiver_named_after_its_class_is_a_weak_match_for_its_methods() {
+    let files = [
+        (
+            "src/map.js",
+            "export class Map {\n  translate(text) {\n    return text\n  }\n}\n",
+        ),
+        (
+            "src/layer.js",
+            "export class Layer {\n  setContent() {\n    return 1\n  }\n}\nexport class Popup extends Layer {}\n",
+        ),
+        (
+            "ui/control.js",
+            "export function title(control, popup) {\n  popup.setContent()\n  return control._map.translate('a')\n}\n",
+        ),
+        (
+            "ui/stray.js",
+            "export function stray(thing) {\n  thing.setContent()\n  return thing.translate('a')\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "src/map.js#translate"),
+        ["ui/control.js:title?"]
+    );
+    assert_eq!(
+        callers(&files, "src/layer.js#setContent"),
+        ["ui/control.js:title?"]
+    );
+}

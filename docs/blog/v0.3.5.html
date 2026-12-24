@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.3.5 - Fewer false matches for common names | Fast Code Graph</title>
+  <meta name="description" content="Two methods called open can have very different jobs. FCG now uses the receiver, imports and file location to narrow the list of possible callers.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.3.5.html">
+  <meta property="og:title" content="v0.3.5 - Fewer false matches for common names | Fast Code Graph">
+  <meta property="og:description" content="Two methods called open can have very different jobs. FCG now uses the receiver, imports and file location to narrow the list of possible callers.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.3.5</b> <time datetime="2026-12-16">December 16, 2026</time></div>
+        <h1>Fewer false matches for common names</h1>
+        <p class="lede">Two methods called open can have very different jobs. FCG now uses the receiver, imports and file location to narrow the list of possible callers.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.3.5">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.3.5">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Fixed</h3>
+<ul>
+<li>Recheck live ignore rules before reading source for text search or slices, including with <code>--no-sync</code>. Unix source and cache reads reject FIFOs without waiting for a writer.</li>
+<li>Key cached extraction by repository-relative path, AST eligibility and content. Existing manifests rebuild once on upgrade. Linked worktrees still share results at matching paths.</li>
+<li>Bound fallback call and type resolution to 128 candidates per name. Explicit and typed dispatch run first.</li>
+<li>Keep unresolved receiver calls within their owner and exclude test-only targets from impact and trace unless tests are requested.</li>
+<li><strong>Eliminate unrelated callers for common symbol names</strong>:
+<ul>
+<li>Tightened Tier 2 heuristic call resolution in <code>CodeGraph::build</code> to enforce language compatibility, skip built-in/stdlib receivers (e.g. <code>console</code>, <code>Math</code>, <code>JSON</code>, <code>Map</code>, <code>std</code>, <code>os</code>, <code>Vec</code>, <code>HashMap</code>), prevent arbitrary <code>obj.method()</code> calls from matching free functions, confine <code>this</code>/<code>self</code>/<code>super</code>/<code>cls</code> calls to the owning file/parent type, and require same-file, imported-file, or same-directory locality for programming-language calls (preserving cross-directory schema/infra and <code>Route</code> dispatches).</li>
+<li>Enhanced <code>Engine::impact</code> and <code>resolve_graph_seeds</code> to support <code>path#Symbol</code> and <code>Type.method</code> / <code>Type::method</code> disambiguation, prefer exported non-test symbols when bare common names match multiple definitions, and exclude test-only symbol seeds when <code>include_tests</code> is <code>false</code>.</li>
+</ul>
+</li>
+</ul>
+<h3>Docs</h3>
+<ul>
+<li>Updated 1080p launch demo video asset for v0.3.4+ features and benchmarks.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.4.0.html" rel="next">← Newer <b>v0.4.0</b></a><a href="v0.3.4.html" rel="prev">Older <b>v0.3.4</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.4.0 - Follow a request across repositories | Fast Code Graph</title>
+  <meta name="description" content="Trace an HTTP request from a client in one repository to a handler in another. Workspace queries connect the graphs while each project keeps its own index.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.4.0.html">
+  <meta property="og:title" content="v0.4.0 - Follow a request across repositories | Fast Code Graph">
+  <meta property="og:description" content="Trace an HTTP request from a client in one repository to a handler in another. Workspace queries connect the graphs while each project keeps its own index.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.4.0</b> <time datetime="2026-12-17">December 17, 2026</time></div>
+        <h1>Follow a request across repositories</h1>
+        <p class="lede">Trace an HTTP request from a client in one repository to a handler in another. Workspace queries connect the graphs while each project keeps its own index.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.4.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.4.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Multi-repo / microservices workspace graph (<code>fcg workspace</code>)</strong>: discover <code>fcg.workspace.toml</code> (or <code>[workspace]</code> in <code>.fcg.toml</code>) and run <code>fcg workspace sync</code>, <code>status</code>, <code>find</code>, <code>impact</code>, <code>trace</code>, and <code>affected</code> across multiple repositories. Bridges shared <code>SymbolKind::Route</code> endpoints (HTTP, gRPC, GraphQL) and trigram-indexed client consumers (e.g., <code>fetch('/api/orders')</code>) across repo boundaries without merging indexes or duplicating CAS storage.</li>
+<li><strong>PR &amp; diff risk briefings (<code>fcg review</code>)</strong>: analyze any git ref or two-dot/three-dot range (<code>HEAD</code>, <code>main..HEAD</code>, <code>git:main...HEAD</code>) to report changed files, exported/route symbol changes, transitive blast radius, untested changed symbols, affected test suites, and boundary violations. Supports <code>--markdown</code> (PR-comment-ready output) and <code>--json</code>.</li>
+<li><strong>Graph-powered code health (<code>fcg dead</code>, <code>fcg cycles</code>, <code>fcg boundaries</code>)</strong>:
+<ul>
+<li><code>fcg dead</code>: detect unused non-test symbols with zero incoming graph references (<code>--exported-only</code>, <code>--ignore</code>, <code>--limit</code>, <code>--json</code>).</li>
+<li><code>fcg cycles</code>: detect circular file/module import dependencies via iterative Tarjan SCC (<code>--fail-on-cycle</code> for CI gates).</li>
+<li><code>fcg boundaries</code>: enforce architectural layer rules configured via <code>[[boundaries]]</code> in <code>.fcg.toml</code> (<code>--fail-on-violation</code> for CI gates).</li>
+</ul>
+</li>
+<li><strong>Conceptual / synonym retrieval layer (<code>[search]</code>)</strong>: zero-embedding, zero-index-format-change query-time synonym expansion across built-in software engineering concepts (auth, billing, database, cache, queue, retry, logging, etc.) plus custom <code>[search.synonyms]</code> in <code>.fcg.toml</code>. Exact matches score at <code>1.0x</code> and synonym-expanded terms at <code>0.55x</code> in <code>Engine::find</code> and <code>Engine::explore</code>.</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>
+<p><strong>Index format</strong>: the manifest is now <code>FCGMNF05</code> and cached extraction is keyed by a hash of the extractor sources. Existing indexes rebuild once on upgrade.</p>
+</li>
+<li>
+<p><strong><code>fcg install</code> no longer pre-approves tools.</strong> It writes no <code>trust</code>, <code>autoApprove</code>, <code>alwaysAllow</code> or permission allow entry, so your agent asks before running an fcg tool. Re-running <code>fcg install</code> removes approvals written by earlier versions, including a hand-added <code>mcp__fcg__*</code> entry. Approvals you set in Cline, Kiro or Roo inside the fcg server entry are reset by a reinstall.</p>
+</li>
+<li>
+<p>Build, dist, target, coverage and similar output folders are skipped only at the repository root or next to a project manifest, so a source folder named <code>build</code> deeper in the tree is indexed.</p>
+</li>
+<li>
+<p><code>FileId</code> and <code>SymbolId</code> replace raw <code>u32</code> ids in the core API. The on-disk format and JSON output are unchanged by this.</p>
+</li>
+<li>
+<p><code>FCG_CAS_DIR</code> sets the shared store location; <code>cas_dir_override</code> in <code>.fcg.toml</code> must stay inside the repository.</p>
+</li>
+<li>
+<p><strong>Field &amp; property references (<code>fcg refs</code> / <code>fcg_find kind=&quot;refs&quot;</code>)</strong>: syntax-aware read/write/declaration reference scanner for fields, properties, and member expressions (e.g. <code>source.asyncScope</code>, <code>source?.asyncScope</code>), skipping comments and string literals, annotating enclosing symbols, and using the trigram index + FD-confined live-ignore reads.</p>
+</li>
+<li>
+<p><strong>Compact <code>find</code> output (<code>--limit</code>, <code>--exact</code>, <code>--compact</code>)</strong>: add hard result caps (<code>--limit</code>), exact-match mode (<code>--exact</code>, disabling fuzzy/BM25/synonym fallback), and score-free compact formatting (<code>--compact</code>) to both <code>fcg find</code> and <code>fcg_find</code>.</p>
+</li>
+<li>
+<p><strong>Merge conflict hunk extractor (<code>fcg conflicts</code> / <code>fcg_slice spans=[&quot;conflicts:&lt;path&gt;&quot;]</code>)</strong>: list standard and <code>diff3</code> merge conflict hunks (<code>ours</code>, <code>base</code>, <code>theirs</code>) with exact line spans, enclosing symbols, and surrounding context for explicit paths or all unmerged git files.</p>
+</li>
+</ul>
+<h3>Security &amp; Fixed</h3>
+<ul>
+<li><strong>Crash-safe sync</strong>: a pending marker, manifest written last and blob repair let an interrupted sync recover instead of serving a partial index. Files that cannot be read are recorded once and no longer force a resync on every query.</li>
+<li><strong>Deeply nested sources</strong> no longer overflow the stack: tree walking is depth-limited and parsing runs on 8 MiB threads.</li>
+<li><strong>Resolver</strong>: tsconfig aliases with a trailing slash and JSONC comments resolve; suffix lookups use indexes; Java imports from <code>java.*</code> and <code>javax.*</code> no longer bind to a same-named class in the repository.</li>
+<li><strong>Speed</strong> (8000 files with 20 unresolved imports, measured on a loaded machine): cold index 7742 ms to 3402 ms, one-file edit 6863 ms to 761 ms.</li>
+<li><strong><code>fcg dead</code></strong> ignores symbols referenced by value (callbacks, constants). <code>dead</code>, <code>cycles</code>, <code>boundaries</code> and <code>review</code> now honor <code>--no-sync</code>.</li>
+<li><strong><code>fcg review</code></strong> diffs use <code>--relative --no-renames</code> and include untracked files, so reviews work from a subdirectory and show new files.</li>
+<li><strong>MCP watcher</strong> uses repository-relative paths, so repositories under a folder named <code>build</code> still sync.</li>
+<li><strong>VS Code</strong>: <code>fcg.binaryPath</code> is machine-scoped, so a workspace cannot point the extension at its own binary.</li>
+<li><strong><code>fcg install</code></strong> keeps file mode and symlinks when rewriting configuration files.</li>
+<li><strong>Release workflow</strong> runs the tests before building and attests build provenance.</li>
+<li><strong>Hardened git ref validation</strong>: <code>is_safe_git_ref</code> accepts safe two-dot (<code>a..b</code>) and three-dot (<code>a...b</code>) ranges while rejecting flag injection (<code>-</code> on either side), <code>....</code>, leading/trailing <code>.</code> or <code>/</code>, and multi-range strings (<code>a..b..c</code>).</li>
+<li><strong>Markdown injection protection</strong>: sanitized inline code, newlines, and control characters in <code>fcg review --markdown</code> output.</li>
+<li><strong>Workspace &amp; health resource bounds</strong>: added canonical path deduplication, repo name validation, and DoS/memory caps across workspace repos/routes/hops/trace paths, boundary violations, and synonym expansion.</li>
+<li><strong>BM25 single-token precision</strong>: gated single-token BM25 fallback in <code>Engine::find</code> on active synonym expansion to prevent unrelated substring/BM25 false positives on exact identifier queries.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.5.0.html" rel="next">← Newer <b>v0.5.0</b></a><a href="v0.3.5.html" rel="prev">Older <b>v0.3.5</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

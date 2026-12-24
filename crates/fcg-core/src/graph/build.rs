@@ -10,7 +10,9 @@ use crate::ir::{
 };
 use crate::resolve::WorkspaceResolver;
 
-use super::ambient::{is_a_lone_name, is_the_one_ambient, lua_global_module};
+use super::ambient::{
+    is_a_lone_name, is_on_an_object, is_the_one_ambient, lua_module_export, Declarations,
+};
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::cpp_headers::CppIncludes;
 use super::csharp::{constructs, may_extend, CSharp};
@@ -20,10 +22,9 @@ use super::lookup::{drop_uncallable, exported_namespace, glob_hits, hidden_local
 use super::overlay::apply_overlay_edges;
 use super::resolve::{
     bare_call_skips_methods, build_canonical_route_map, build_reexport_edges, calls_outside_repo,
-    file_stem, is_package_specifier, langs_compatible_for_heuristic, may_guess_member,
-    names_one_shell_function, push_dispatch_edges, push_resolved_edges,
-    resolve_canonical_route_targets, resolve_exported_symbol, resolve_import_for_lang,
-    tauri_targets, CallerScope,
+    file_stem, is_package_specifier, is_schema_or_text, langs_compatible_for_heuristic,
+    may_guess_member, push_dispatch_edges, push_resolved_edges, resolve_canonical_route_targets,
+    resolve_exported_symbol, resolve_import_for_lang, tauri_targets, CallerScope,
 };
 use super::ruby;
 use super::trait_scope::TraitScope;
@@ -523,17 +524,13 @@ impl CodeGraph {
                         }
                     }
                     if ns_targets.is_empty() && pf.lang == Lang::Lua {
-                        ns_targets.extend(lua_global_module(&resolver, rel_path, recv).and_then(
-                            |file| {
-                                let name = &call.callee;
-                                resolve_exported_symbol(
-                                    file,
-                                    name,
-                                    &file_exports,
-                                    &reexport_edges,
-                                    0,
-                                )
-                            },
+                        let by = (&file_exports, &reexport_edges);
+                        ns_targets.extend(lua_module_export(
+                            &resolver,
+                            rel_path,
+                            recv,
+                            &call.callee,
+                            by,
                         ));
                     }
                     if !ns_targets.is_empty() && ns_targets.len() <= MAX_HEURISTIC_TARGETS {
@@ -609,6 +606,21 @@ impl CodeGraph {
                         );
                         continue;
                     }
+                }
+
+                let declarations = Declarations {
+                    named: &global_by_name,
+                    members: &by_parent_name,
+                    inheritance: &inheritance,
+                    symbols: &symbols,
+                    files: &files,
+                    scope: &scope,
+                };
+                let settled = declarations.settled(pf, &symbols[caller_sym.index()], call);
+                if !settled.is_empty() && settled.len() <= MAX_HEURISTIC_TARGETS {
+                    let to = (call.line, edge_kind, edge_flags);
+                    push_dispatch_edges(&mut raw_edges, caller_sym, &settled, to.0, to.1, to.2);
+                    continue;
                 }
 
                 // Tier 1d: LSP-verified semantic edge overlay (from `cas-sem` via `fcg enrich`).
@@ -740,15 +752,7 @@ impl CodeGraph {
                         continue;
                     }
                     let caller_is_route = symbols[caller_sym.index()].kind == SymbolKind::Route;
-                    let is_schema_or_text = matches!(
-                        pf.lang,
-                        Lang::GenericCode
-                            | Lang::Text
-                            | Lang::Css
-                            | Lang::Yaml
-                            | Lang::Json
-                            | Lang::Toml
-                    );
+                    let is_schema_or_text = is_schema_or_text(pf.lang);
                     let receiver = call.receiver.as_deref();
                     let outside = !is_value
                         && calls_outside_repo(
@@ -759,7 +763,7 @@ impl CodeGraph {
                         );
                     // An outside type can still carry this repository's C# extension methods.
                     if !outside || pf.lang == Lang::CSharp {
-                        let guessed = receiver.map_or_else(Vec::new, |recv| {
+                        let mut guessed = receiver.map_or_else(Vec::new, |recv| {
                             inheritance.one_method(
                                 recv,
                                 (call.callee.as_str(), pf.lang),
@@ -768,6 +772,7 @@ impl CodeGraph {
                                 &scope,
                             )
                         });
+                        guessed.extend(declarations.named_after_its_class(pf.lang, call));
                         let mut filtered: Vec<(SymbolId, u8)> = Vec::new();
                         for &target_sym in cands_slice {
                             if filtered.len() > MAX_HEURISTIC_TARGETS {
@@ -813,12 +818,14 @@ impl CodeGraph {
                                     &symbols,
                                     parsed_files,
                                 );
+                            let carried =
+                                is_on_an_object(call.receiver.as_deref(), target, cands, &symbols);
                             if let Some(recv) = call.receiver.as_deref() {
-                                if !is_local_or_imported && !guessed.contains(&target_sym) && !lone
-                                {
+                                let known = is_local_or_imported || guessed.contains(&target_sym);
+                                if !known && !lone && !carried {
                                     continue;
                                 }
-                                if target.parent.is_none() {
+                                if target.parent.is_none() && !carried {
                                     // Allow module-qualified calls like `views.list_users` -> `views.py`,
                                     // but block arbitrary `obj.foo()` from matching free functions.
                                     let stem_matches = target.file_id != file_id
@@ -838,13 +845,6 @@ impl CodeGraph {
                                 }
                             } else if !is_local_or_imported
                                 && !lone
-                                && !(pf.lang == Lang::Bash
-                                    && names_one_shell_function(
-                                        &call.callee,
-                                        cands,
-                                        &symbols,
-                                        parsed_files,
-                                    ))
                                 && !is_the_one_ambient(
                                     pf.lang,
                                     target,

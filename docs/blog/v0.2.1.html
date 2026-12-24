@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.2.1 - Read a definition alongside its callers | Fast Code Graph</title>
+  <meta name="description" content="A single impact query can return the target&#x27;s source and the functions that use it. The graph also follows gRPC stubs and dependencies injected by several frameworks.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.2.1.html">
+  <meta property="og:title" content="v0.2.1 - Read a definition alongside its callers | Fast Code Graph">
+  <meta property="og:description" content="A single impact query can return the target&#x27;s source and the functions that use it. The graph also follows gRPC stubs and dependencies injected by several frameworks.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.2.1</b> <time datetime="2026-12-14">December 14, 2026</time></div>
+        <h1>Read a definition alongside its callers</h1>
+        <p class="lede">A single impact query can return the target&#x27;s source and the functions that use it. The graph also follows gRPC stubs and dependencies injected by several frameworks.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.2.1">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.2.1">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Single-call Context Bundle mode</strong>: <code>bundle: true</code> on <code>fcg_impact</code> (MCP) and <code>--bundle</code> on <code>fcg impact</code> (CLI) return the target symbol's sliced definition body (with MCP session deduplication) alongside its ranked callers/callees in one call without adding a 6th MCP tool.</li>
+<li><strong>End-to-end gRPC stub bridging</strong>: Links <code>.proto</code> <code>service</code>/<code>rpc</code> definitions directly to Rust Tonic, Go <code>grpc-go</code>, and TypeScript <code>@grpc/grpc-js</code> client &amp; server stubs via canonical <code>grpc:&lt;Service&gt;.&lt;Method&gt;</code> routes.</li>
+<li><strong>Framework DI container graphs</strong>: Tracks NestJS/Angular (<code>@Injectable</code>, <code>@Inject</code>, constructor DI, <code>this.&lt;field&gt;.method()</code>) and Spring Boot (<code>@Autowired</code>, <code>@Inject</code>, <code>@Resource</code>, <code>final</code> beans) dependency injection edges and field-typed method dispatch.</li>
+<li><strong>Visual README &amp; multi-repo/agent benchmarks</strong>: Added custom SVG hero, workflow comparison, and benchmark charts (<code>docs/assets/</code>), plus reproducible multi-repo (<code>bench/multi_repo.py</code>) and Gemini CLI / dry-run evaluation suites (<code>bench/agent_eval.py</code>).</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li>Cross-boundary <code>SymbolKind::Route</code> calls now fan out globally across all matching route endpoints across files/languages instead of short-circuiting to same-file route symbols.</li>
+<li><code>fcg update --method auto</code> now checks whether <code>TechDev009/tap/fcg</code> is actually installed via Homebrew before choosing <code>brew</code> over <code>cargo</code>.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.3.0.html" rel="next">← Newer <b>v0.3.0</b></a><a href="v0.1.0.html" rel="prev">Older <b>v0.1.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

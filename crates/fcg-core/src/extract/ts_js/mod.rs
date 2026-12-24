@@ -2,6 +2,7 @@ mod calls;
 mod declared;
 mod indirect;
 mod jsx_routes;
+mod matchers;
 mod nestjs_di;
 mod nextjs;
 mod property_functions;
@@ -55,6 +56,7 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
     ctx.walk_node(tree.root_node(), None, None, 0);
     ctx.resolve_deferred_tauri_wrappers();
     ctx.settle_indirect_calls();
+    property_functions::mark_object_members(tree.root_node(), bytes, &mut parsed);
     parsed
 }
 

@@ -139,9 +139,14 @@ impl<'a> PolyCtx<'a> {
         for child in ext.named_children(&mut cursor) {
             if matches!(
                 child.kind(),
-                "type_identifier" | "generic_type" | "scoped_type_identifier"
+                "type_identifier"
+                    | "generic_type"
+                    | "scoped_type_identifier"
+                    | "stable_type_identifier"
             ) {
-                self.push_supertype(sym_idx, self.text(child), true, child);
+                let written = self.text(child);
+                let base = written.split('[').next().unwrap_or(written);
+                self.push_supertype(sym_idx, base, true, child);
             }
         }
     }

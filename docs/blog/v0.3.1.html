@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.3.1 - A tighter boundary around the repository | Fast Code Graph</title>
+  <meta name="description" content="FCG refuses to use your home directory or the filesystem root as a fallback project. The release pipeline also gains Windows coverage and additional checks.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.3.1.html">
+  <meta property="og:title" content="v0.3.1 - A tighter boundary around the repository | Fast Code Graph">
+  <meta property="og:description" content="FCG refuses to use your home directory or the filesystem root as a fallback project. The release pipeline also gains Windows coverage and additional checks.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.3.1</b> <time datetime="2026-12-15">December 15, 2026</time></div>
+        <h1>A tighter boundary around the repository</h1>
+        <p class="lede">FCG refuses to use your home directory or the filesystem root as a fallback project. The release pipeline also gains Windows coverage and additional checks.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.3.1">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.3.1">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li><strong>Strict CI &amp; supply-chain workflows</strong>: Hardened <code>ci.yml</code> and <code>release.yml</code> with SHA-pinned actions, least-privilege permissions, <code>persist-credentials: false</code>, Windows test matrix, MSRV (<code>1.90</code>) check, release overflow checks, AddressSanitizer (<code>fcg-core</code>), <code>--lib</code> panic-site ban, OSV scanning, <code>zizmor</code>, <code>CodeQL</code>, and OpenSSF <code>Scorecard</code>.</li>
+<li><strong>Rust quality ratchets &amp; git hooks</strong>: Added Python <code>check_rust_anti_slop.py</code> and <code>check_rust_clones.py</code> ratchets (<code>rust-anti-slop-baseline.json</code>, <code>rust-clones-baseline.json</code>) and <code>.githooks/</code> (<code>pre-commit</code>, <code>commit-msg</code>, <code>pre-push</code>).</li>
+</ul>
+<h3>Fixed &amp; Refactored</h3>
+<ul>
+<li><strong>Repo root safety guard</strong>: <code>detect_repo_root</code> now refuses to fall back to the user's home directory or filesystem root (<code>validate_fallback_root</code>).</li>
+<li><strong>Deduplication</strong>: Consolidated duplicated helpers across <code>fcg-mcp</code>, <code>fcg-cli</code>, and <code>fcg-core</code> (<code>cas</code>, <code>bm25</code>, <code>trigram</code>, <code>graph</code>, <code>resolve</code>, <code>walker</code>, <code>extract</code>, <code>lib</code>), reducing cloned tokens from <code>5,290</code> to <code>2,072</code> (<code>0</code> in <code>fcg-cli</code> and <code>fcg-mcp</code>) and <code>0</code> anti-slop findings.</li>
+<li><strong>Release docs, metadata &amp; CI pin</strong>: Updated README and benchmark chart to the live 6-tool / 959-token MCP schema, documented <code>fcg_explore</code>/<code>trace</code>/<code>affected</code>, navigation/event/middleware bridges, and <code>--explore-only</code>; bumped VS Code extension metadata to <code>0.3.1</code>, aligned sibling crate dependency versions to <code>0.3.1</code>, and corrected the <code>Swatinem/rust-cache</code> workflow pin to its commit SHA.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.3.2.html" rel="next">← Newer <b>v0.3.2</b></a><a href="v0.3.0.html" rel="prev">Older <b>v0.3.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>

@@ -1,0 +1,129 @@
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>https://techdev009.github.io/fast-code-graph/blog/</id>
+  <title>Fast Code Graph releases</title>
+  <updated>2026-12-23T17:24:43Z</updated>
+  <link rel="self" href="https://techdev009.github.io/fast-code-graph/blog/feed.xml" />
+  <link href="https://techdev009.github.io/fast-code-graph/blog/" />
+  <author>
+    <name>Fast Code Graph</name>
+  </author>
+  <entry>
+    <title>v0.11.0 - Who calls this function?</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.11.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.11.0.html" />
+    <updated>2026-12-23T17:24:43Z</updated>
+    <summary>A long caller list used to repeat the same file path on every line. FCG now groups callers by file and shows which calls it could not resolve, so you can decide where to look next.</summary>
+  </entry>
+  <entry>
+    <title>v0.10.0 - Bring compiler references into the graph</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.10.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.10.0.html" />
+    <updated>2026-12-22T13:01:40Z</updated>
+    <summary>FCG can now import SCIP indexes alongside its own analysis. This release also changes which language servers can run project code, so check the workspace trust settings before upgrading.</summary>
+  </entry>
+  <entry>
+    <title>v0.9.0 - Four tools for your coding agent</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.9.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.9.0.html" />
+    <updated>2026-12-21T10:02:54Z</updated>
+    <summary>The default MCP interface shrinks to four tools. Agents can trace a path between functions and plan a change through the same impact tool they already use to find callers.</summary>
+  </entry>
+  <entry>
+    <title>v0.8.0 - Catch risky changes before merge</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.8.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.8.0.html" />
+    <updated>2026-12-20T10:50:41Z</updated>
+    <summary>A new pull request action checks the risk of a diff. You can also ask a language server to check a proposed edit in memory before FCG writes it to disk.</summary>
+  </entry>
+  <entry>
+    <title>v0.7.0 - Language server support reaches 36 languages</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.7.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.7.0.html" />
+    <updated>2026-12-19T19:32:26Z</updated>
+    <summary>FCG adds completions, signature help and code actions. The graph can now follow code inside notebook cells and Astro frontmatter.</summary>
+  </entry>
+  <entry>
+    <title>v0.6.1 - Finding the right language server in a monorepo</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.6.1.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.6.1.html" />
+    <updated>2026-12-19T14:46:48Z</updated>
+    <summary>Nested projects can have different roots and toolchains. FCG now checks parent directories, prefers local TypeScript servers and waits for the server to report readiness.</summary>
+  </entry>
+  <entry>
+    <title>v0.6.0 - Preview a batch of edits across files</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.6.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.6.0.html" />
+    <updated>2026-12-19T07:07:31Z</updated>
+    <summary>Review several symbol edits together, check references before deleting a symbol and apply the batch in one operation. A new stats command estimates how many tokens you saved.</summary>
+  </entry>
+  <entry>
+    <title>v0.5.0 - From reading symbols to editing them</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.5.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.5.0.html" />
+    <updated>2026-12-18T14:49:30Z</updated>
+    <summary>Preview a replacement, rename a symbol across files or ask for just the changed lines in a diff. Agents start with read access and can edit only when you enable it.</summary>
+  </entry>
+  <entry>
+    <title>v0.4.0 - Follow a request across repositories</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.4.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.4.0.html" />
+    <updated>2026-12-17T08:14:31Z</updated>
+    <summary>Trace an HTTP request from a client in one repository to a handler in another. Workspace queries connect the graphs while each project keeps its own index.</summary>
+  </entry>
+  <entry>
+    <title>v0.3.5 - Fewer false matches for common names</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.3.5.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.3.5.html" />
+    <updated>2026-12-16T12:18:47Z</updated>
+    <summary>Two methods called open can have very different jobs. FCG now uses the receiver, imports and file location to narrow the list of possible callers.</summary>
+  </entry>
+  <entry>
+    <title>v0.3.4 - Trace a component back to its styles</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.3.4.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.3.4.html" />
+    <updated>2026-12-16T09:57:54Z</updated>
+    <summary>The graph follows JSX components, CSS imports and design tokens. This release also introduces Kotlin and Swift syntax trees and new extractors for schemas and infrastructure.</summary>
+  </entry>
+  <entry>
+    <title>v0.3.3 - More room for context in explore</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.3.3.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.3.3.html" />
+    <updated>2026-12-15T21:51:47Z</updated>
+    <summary>The default exploration budget grows from 650 to 3,000 tokens. Configuration searches also give more weight to matching keys.</summary>
+  </entry>
+  <entry>
+    <title>v0.3.2 - Connect Claude to a project without changing tracked files</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.3.2.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.3.2.html" />
+    <updated>2026-12-15T17:52:13Z</updated>
+    <summary>The local install option writes a project entry in your personal Claude configuration. You can try FCG in one checkout without adding files to the repository.</summary>
+  </entry>
+  <entry>
+    <title>v0.3.1 - A tighter boundary around the repository</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.3.1.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.3.1.html" />
+    <updated>2026-12-15T16:26:27Z</updated>
+    <summary>FCG refuses to use your home directory or the filesystem root as a fallback project. The release pipeline also gains Windows coverage and additional checks.</summary>
+  </entry>
+  <entry>
+    <title>v0.3.0 - From a question to a code path</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.3.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.3.0.html" />
+    <updated>2026-12-15T07:59:02Z</updated>
+    <summary>Explore brings entry points, source lines and related symbols into one answer. Trace follows a path between two symbols, including routes that cross from a frontend to a backend.</summary>
+  </entry>
+  <entry>
+    <title>v0.2.1 - Read a definition alongside its callers</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.2.1.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.2.1.html" />
+    <updated>2026-12-14T18:38:19Z</updated>
+    <summary>A single impact query can return the target's source and the functions that use it. The graph also follows gRPC stubs and dependencies injected by several frameworks.</summary>
+  </entry>
+  <entry>
+    <title>v0.1.0 - A local code graph for coding agents</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.1.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.1.0.html" />
+    <updated>2026-12-14T10:51:15Z</updated>
+    <summary>The first release pairs a Rust indexer with five read-only MCP tools. Git worktrees share cached file analysis while keeping their own view of the graph.</summary>
+  </entry>
+</feed>

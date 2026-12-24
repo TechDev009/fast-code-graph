@@ -28,6 +28,7 @@ pub fn extract_rust(bytes: &[u8]) -> ParsedFile {
         src: &source,
         parsed: &mut parsed,
         var_types: HashMap::new(),
+        field_types: HashMap::new(),
         impl_trait: None,
     };
     ctx.walk_node(tree.root_node(), None, None, 0);
@@ -38,6 +39,8 @@ pub(super) struct RustExtractCtx<'a> {
     pub(super) src: &'a [u8],
     pub(super) parsed: &'a mut ParsedFile,
     pub(super) var_types: HashMap<String, String>,
+    /// `(struct, field)` to the field's type, for structs declared in this file.
+    pub(super) field_types: HashMap<(String, String), String>,
     impl_trait: Option<String>,
 }
 
@@ -245,6 +248,9 @@ impl<'a> RustExtractCtx<'a> {
             self.sig_before_body(node),
             flags,
         );
+        if kind == SymbolKind::Struct {
+            self.record_field_types(node, &name);
+        }
         if kind == SymbolKind::Trait {
             if let Some(body) = node.child_by_field_name("body") {
                 self.walk_children(body, enclosing_sym, Some(&name), flags);

@@ -1,0 +1,57 @@
+name: Release blog
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  release:
+    types: [published, edited]
+  push:
+    branches: [main]
+    paths:
+      - CHANGELOG.md
+      - scripts/release_blog/**
+
+permissions: {}
+
+concurrency:
+  group: release-blog
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Install Markdown renderer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/blog-env"
+          "$RUNNER_TEMP/blog-env/bin/pip" install --only-binary=:all: --require-hashes -r scripts/release_blog/requirements.txt
+      - name: Render published releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            "$RUNNER_TEMP/blog-env/bin/python" scripts/release_blog/build.py
+      - name: Update the Pages source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- docs/blog docs/index.html
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "docs: refresh release blog"
+            gh auth setup-git
+            git push origin HEAD:main
+          elif [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+            exit 0
+          fi
+          # A push using GITHUB_TOKEN does not start a branch-based Pages build.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"

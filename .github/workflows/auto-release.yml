@@ -89,6 +89,7 @@ jobs:
     if: needs.check-version.outputs.should_release == 'true'
     permissions:
       contents: write
+      pages: write
       id-token: write
       attestations: write
     uses: $/.github/workflows/release.yml

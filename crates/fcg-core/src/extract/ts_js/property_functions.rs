@@ -1,6 +1,8 @@
+use std::collections::HashSet;
+
 use tree_sitter::Node;
 
-use crate::ir::{SymbolKind, SYM_FLAG_EXPORTED};
+use crate::ir::{ParsedFile, SymbolKind, SYM_FLAG_EXPORTED, SYM_FLAG_ON_OBJECT};
 
 use super::super::shared::AstCtx;
 use super::{is_ident_name, ExtractCtx};
@@ -34,6 +36,7 @@ impl ExtractCtx<'_> {
             return false;
         };
         let written = self.text(object);
+        let written = written.strip_prefix("module.").unwrap_or(written);
         let owner = written.strip_suffix(".prototype").unwrap_or(written);
         let name = self.text(property).to_owned();
         // `this.x =` is a field of one instance, and `module.exports =` names no function.
@@ -59,5 +62,25 @@ impl ExtractCtx<'_> {
         );
         self.current_fn_params = saved;
         true
+    }
+}
+
+/// `{ listen, printRoutes }` makes these functions methods of that object.
+pub(super) fn mark_object_members(root: Node<'_>, src: &[u8], parsed: &mut ParsedFile) {
+    let mut listed = HashSet::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if node.kind() == "object" && child.kind() == "shorthand_property_identifier" {
+                listed.extend(child.utf8_text(src).ok());
+            }
+            pending.push(child);
+        }
+    }
+    for symbol in &mut parsed.symbols {
+        if symbol.kind == SymbolKind::Function && listed.contains(symbol.name.as_str()) {
+            symbol.flags |= SYM_FLAG_ON_OBJECT;
+        }
     }
 }

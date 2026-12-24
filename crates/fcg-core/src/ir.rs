@@ -6,6 +6,11 @@ pub const SYM_FLAG_DEFAULT_EXPORT: u8 = 1 << 2;
 pub const SYM_FLAG_TAURI_CMD: u8 = 1 << 3;
 /// A PHP function declared in no namespace, so an unqualified call reaches it from any file.
 pub const SYM_FLAG_PHP_GLOBAL: u8 = 1 << 4;
+/// A JavaScript function listed in an object literal, so it is called as that object's method.
+pub const SYM_FLAG_ON_OBJECT: u8 = 1 << 5;
+
+/// Receiver of `expect(x).toFoo()`, however many modifiers sit between. No name clashes.
+pub const MATCHER_CALL: &str = "expect()";
 
 /// C# marks carried in `RawCall::receiver` and `RawImport::namespace`. Keywords, so no name clashes.
 pub const CSHARP_NEW: &str = "new";

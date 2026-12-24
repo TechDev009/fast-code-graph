@@ -1,6 +1,9 @@
+use super::matchers::is_expectation;
 use tree_sitter::Node;
 
-use crate::ir::{compact_signature, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED};
+use crate::ir::{
+    compact_signature, RawCall, RawImport, SymbolKind, MATCHER_CALL, SYM_FLAG_EXPORTED,
+};
 
 use super::super::shared::{member_receiver, unquote, AstCtx};
 use super::{
@@ -221,6 +224,8 @@ impl<'a> ExtractCtx<'a> {
                         )
                     } else if self.is_require(o) {
                         Some(self.text(o).to_owned())
+                    } else if is_expectation(o, self.src) {
+                        Some(MATCHER_CALL.to_owned())
                     } else if o.kind() == "member_expression" {
                         // Resolve DI field calls: `this.billingService.charge()` -> `BillingService`
                         let is_this = o
