@@ -26,30 +26,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed b5113c30e19741650181d1b3dc6a8dd5c6fca130, the commit
-        # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran. caolan/async had
-        # only 6 askable functions, so the next javascript reserve, Leaflet, stands in for it.
+        # Drawn by bench/ci/wide.py with seed 4b32eb15c879ed8a45295b9f800e76a47f8a45a4, the commit
+        # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
         include:
-          - { name: typescript-query, repo: TanStack/query, sha: 40991b1632e48d50b43c0016fdf4253bd78bc62e, dir: ., exts: "ts,tsx" }
-          - { name: javascript-leaflet, repo: Leaflet/Leaflet, sha: ca31671f7cafa0edc1ec60619fc52ee15d65de2d, dir: ., exts: "js" }
-          - { name: rust-ripgrep, repo: BurntSushi/ripgrep, sha: 496a9db8afade4e21334133af92fabff15f7cf4e, dir: ., exts: "rs" }
-          - { name: rust-fd, repo: sharkdp/fd, sha: d5e53849ce96ee1dd8a9a8daa50942bc820d7811, dir: ., exts: "rs" }
-          - { name: python-requests, repo: psf/requests, sha: 76dfda3dbbe33933fa68700320ad889a3b97aa6a, dir: ., exts: "py" }
-          - { name: go-echo, repo: labstack/echo, sha: 207d69645f7c30977d507021d4cf68d604fdaca1, dir: ., exts: "go" }
-          - { name: go-bubbletea, repo: charmbracelet/bubbletea, sha: 5fa601554ac54b88b389c6a313866229d1f07bac, dir: ., exts: "go" }
-          - { name: java-jackson-databind, repo: FasterXML/jackson-databind, sha: 916ff43969f6f06d6d85784af1fae938e9d6214b, dir: ., exts: "java" }
-          - { name: c-tmux, repo: tmux/tmux, sha: f1cad95ed745eb6826e9562526b6800018235dbb, dir: ., exts: "c,h" }
-          - { name: cpp-fmt, repo: fmtlib/fmt, sha: 427452b47f22ca267dae6604044d1d3ae63ee3d0, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: csharp-serilog, repo: serilog/serilog, sha: f951c20cbccf2154eb09920437bd95e8b37f75c0, dir: ., exts: "cs" }
-          - { name: csharp-fluentvalidation, repo: FluentValidation/FluentValidation, sha: 5903fa65863ec66dabf10646b9c09b33130a03e8, dir: ., exts: "cs" }
-          - { name: ruby-rack, repo: rack/rack, sha: 9ea4721aa55ca62e02f2083ffa1e3a1a2cea730e, dir: ., exts: "rb" }
-          - { name: php-guzzle, repo: guzzle/guzzle, sha: fbc5dc33a2e3acbac915b72caa9a61340c4103e4, dir: ., exts: "php" }
-          - { name: php-composer, repo: composer/composer, sha: d188823570c1b64623d06a411133076d1ddf38d1, dir: ., exts: "php" }
-          - { name: kotlin-arrow, repo: arrow-kt/arrow, sha: cf5933928bb97d027ab07de00a27a81db58e53d0, dir: ., exts: "kt" }
-          - { name: swift-vapor, repo: vapor/vapor, sha: 7bb6ad2c83fd7e9b2f68306c2255dd0e5e14f7f0, dir: ., exts: "swift" }
-          - { name: scala-gatling, repo: gatling/gatling, sha: 9fdf7b47f223145a71bfde233dbb8904cc4193e7, dir: ., exts: "scala" }
-          - { name: scala-playframework, repo: playframework/playframework, sha: af939f2b139df794026f04d34e1be25ac9afcc20, dir: ., exts: "scala" }
-          - { name: lua-nvim-cmp, repo: hrsh7th/nvim-cmp, sha: fe29aba4117227a6df637bc41e4b4fb4e98864a0, dir: ., exts: "lua" }
+          - { name: typescript-date-fns, repo: date-fns/date-fns, sha: a9739fb3e5384a810e90d7376446f6d84ecc5029, dir: ., exts: "ts,tsx" }
+          - { name: javascript-winston, repo: winstonjs/winston, sha: ff0b79de8562bb322c390fbc82fe71c11f373428, dir: ., exts: "js" }
+          - { name: rust-tracing, repo: tokio-rs/tracing, sha: 17d0fa510b78aa9c2a896aa7acd7e3210be71884, dir: ., exts: "rs" }
+          - { name: rust-serde, repo: serde-rs/serde, sha: 8efca92505350244fc238dedb719d9d28b00bb21, dir: ., exts: "rs" }
+          - { name: python-pytest, repo: pytest-dev/pytest, sha: e8c9a7d63bb355b2c0e82f7288d5b97cf9c3c5e2, dir: ., exts: "py" }
+          - { name: python-click, repo: pallets/click, sha: 656c391b60c93f2cb052967f7e9c66a8d678900d, dir: ., exts: "py" }
+          - { name: go-viper, repo: spf13/viper, sha: 15bdf584bbf4b13f4234e0e8c196235b4898da7d, dir: ., exts: "go" }
+          - { name: go-chi, repo: go-chi/chi, sha: 7a71d40988a63728d8a700c0667325ed29fd3933, dir: ., exts: "go" }
+          - { name: java-javapoet, repo: square/javapoet, sha: b9017a9503b76e11b4ad4c1a9f050e2d29112cb0, dir: ., exts: "java" }
+          - { name: c-goaccess, repo: allinurl/goaccess, sha: 857fbbf8e02df386b9a08dbbf00196f3bd9afddb, dir: ., exts: "c,h" }
+          - { name: cpp-libzmq, repo: zeromq/libzmq, sha: 46493370217ac135246617fa2f6ac819d8b61bfc, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: cpp-googletest, repo: google/googletest, sha: 784e0bed096412f1ce2e623283478ad0019411a8, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-benchmarkdotnet, repo: dotnet/BenchmarkDotNet, sha: dce998377b49afe62dfe7c01e51e89a638d6b7db, dir: ., exts: "cs" }
+          - { name: csharp-hangfire, repo: HangfireIO/Hangfire, sha: 01f457f5d4e69a8f96cd52d1ae69347375428303, dir: ., exts: "cs" }
+          - { name: ruby-carrierwave, repo: carrierwaveuploader/carrierwave, sha: 7ed71e581dbeba72fdf9976230807e79ef3cca4c, dir: ., exts: "rb" }
+          - { name: php-twig, repo: twigphp/Twig, sha: 141d3d9cddb936e4fc744ac2f73c5aa948c55d8e, dir: ., exts: "php" }
+          - { name: kotlin-okhttp, repo: square/okhttp, sha: 5001a3c143d908de6fe1053b165e8156d2daaedf, dir: ., exts: "kt" }
+          - { name: swift-nimble, repo: Quick/Nimble, sha: 727f75d91a0f7501d08d938966d17e6728b76a2a, dir: ., exts: "swift" }
+          - { name: scala-sttp, repo: softwaremill/sttp, sha: 78be172fa491cd5cc9a3f1a046f821197c9ba1ed, dir: ., exts: "scala" }
+          - { name: lua-trouble.nvim, repo: folke/trouble.nvim, sha: 2013559c707ee997a205b29fb21cdde058bb9ad7, dir: ., exts: "lua" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
