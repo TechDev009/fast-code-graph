@@ -44,6 +44,9 @@ pub(crate) fn is_the_one_ambient(
                 && target.flags & crate::ir::SYM_FLAG_EXPORTED != 0
                 && several_words(&target.name)
         }
+        Lang::JavaScript | Lang::TypeScript | Lang::Tsx => {
+            target.flags & crate::ir::SYM_FLAG_SCRIPT_GLOBAL != 0 && several_words(&target.name)
+        }
         _ => false,
     };
     ambient
@@ -176,10 +179,50 @@ impl Declarations<'_, '_> {
             return found;
         }
         let imported = self.imported_by_scala(file, call);
-        if imported.is_empty() {
-            self.of_package_object(file.lang, call)
+        if !imported.is_empty() {
+            return imported;
+        }
+        let packaged = self.of_package_object(file.lang, call);
+        if packaged.is_empty() {
+            self.written_on(file.lang, call)
         } else {
-            imported
+            packaged
+        }
+    }
+
+    /// `Lib.parse()` in a script that imports no `Lib`: the one `Lib.parse` there is. Of several,
+    /// the caller's own file wins, then the only one outside tests, where copies are kept.
+    /// A capital marks a namespace or constructor, not a local such as `data`.
+    fn written_on(&self, lang: Lang, call: &RawCall) -> Vec<SymbolId> {
+        let script = matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx);
+        let Some(receiver) = call.receiver.as_deref().filter(|_| script) else {
+            return Vec::new();
+        };
+        let object = receiver.rsplit('.').next().unwrap_or(receiver);
+        if !object.contains(|c: char| c.is_ascii_uppercase()) {
+            return Vec::new();
+        }
+        let key = (object.to_owned(), call.callee.clone());
+        let file = |id: SymbolId| self.symbols[id.index()].file_id;
+        let mut found: Vec<SymbolId> = self
+            .members
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        found.retain(|&id| self.scope.may_call(file(id)));
+        let own = |id: SymbolId| file(id) == self.scope.file_id;
+        let shipped = |id: SymbolId| !Lang::is_test_path(&self.files[file(id).index()]);
+        if found.iter().any(|&id| own(id)) {
+            found.retain(|&id| own(id));
+        } else if found.iter().any(|&id| shipped(id)) {
+            found.retain(|&id| shipped(id));
+        }
+        if found.len() == 1 {
+            found
+        } else {
+            Vec::new()
         }
     }
 

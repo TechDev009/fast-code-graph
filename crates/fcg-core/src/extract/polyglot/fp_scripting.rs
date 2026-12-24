@@ -73,6 +73,12 @@ impl<'a> PolyCtx<'a> {
                     self.record_bound_call(node);
                 }
             }
+            // `this: Suite =>` promises the members of `Suite`.
+            "self_type" => {
+                if let Some(sym) = enclosing_sym {
+                    self.record_scala_extends(node, sym);
+                }
+            }
             "import_declaration" => {
                 let raw = self.text(node).trim();
                 let spec = raw
@@ -137,15 +143,19 @@ impl<'a> PolyCtx<'a> {
     fn record_scala_extends(&mut self, ext: Node<'_>, sym_idx: u32) {
         let mut cursor = ext.walk();
         for child in ext.named_children(&mut cursor) {
-            if matches!(
+            if child.kind() == "compound_type" {
+                self.record_scala_extends(child, sym_idx);
+            } else if matches!(
                 child.kind(),
                 "type_identifier"
+                    | "singleton_type"
                     | "generic_type"
                     | "scoped_type_identifier"
                     | "stable_type_identifier"
             ) {
                 let written = self.text(child);
                 let base = written.split('[').next().unwrap_or(written);
+                let base = base.strip_suffix(".type").unwrap_or(base);
                 self.push_supertype(sym_idx, base, true, child);
             }
         }

@@ -8,6 +8,8 @@ pub const SYM_FLAG_TAURI_CMD: u8 = 1 << 3;
 pub const SYM_FLAG_PHP_GLOBAL: u8 = 1 << 4;
 /// A JavaScript function listed in an object literal, so it is called as that object's method.
 pub const SYM_FLAG_ON_OBJECT: u8 = 1 << 5;
+/// A JavaScript function a script hangs on the global object.
+pub const SYM_FLAG_SCRIPT_GLOBAL: u8 = 1 << 6;
 
 /// Receiver of `expect(x).toFoo()`, however many modifiers sit between. No name clashes.
 pub const MATCHER_CALL: &str = "expect()";

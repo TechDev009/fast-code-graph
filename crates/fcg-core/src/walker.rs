@@ -125,7 +125,7 @@ fn is_pruned_dir(repo_root: &Path, dir: &Path) -> bool {
             && dir.parent().is_some_and(|parent| {
                 parent == repo_root || PROJECT_MANIFESTS.iter().any(|m| parent.join(m).is_file())
             })
-            && !(name == "build" && crate::fs_guard::holds_typescript_sources(dir))
+            && !(name == "build" && crate::fs_guard::holds_written_sources(dir))
 }
 
 /// Whether `rel` lies in a directory the walker never descends into.

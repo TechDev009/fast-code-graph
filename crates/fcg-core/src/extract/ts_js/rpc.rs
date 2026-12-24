@@ -50,7 +50,7 @@ impl<'a> ExtractCtx<'a> {
             }
         }
 
-        false
+        self.handle_pair_function(pair, parent_name, inherited_flags)
     }
 
     pub(super) fn extract_graphql_resolver_map(
