@@ -26,29 +26,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed 1e255098e0d0afbe09710c3945c76772da6e13b6, the commit
+        # Drawn by bench/ci/wide.py with seed f81b5fe5fe311ba6df5b0d1fe4dd66e46c4bb753, the commit
         # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
         include:
-          - { name: typescript-vite, repo: vitejs/vite, sha: 0a808dc96a061784eb2b2db748fd865560dd2aa2, dir: ., exts: "ts,tsx" }
-          - { name: typescript-mobx, repo: mobxjs/mobx, sha: 781f62129da63793bb90cc6234c854c81bebe84b, dir: ., exts: "ts,tsx" }
-          - { name: javascript-fastify, repo: fastify/fastify, sha: 683453c4734ec0e15e11de66d1ce659a232a9776, dir: ., exts: "js" }
-          - { name: rust-hyper, repo: hyperium/hyper, sha: c8161f4358fd8f09949785c93d57fca852491bdf, dir: ., exts: "rs" }
-          - { name: python-tornado, repo: tornadoweb/tornado, sha: e58d19ff023d2454598251feac2c3162c1770c74, dir: ., exts: "py" }
-          - { name: go-testify, repo: stretchr/testify, sha: 87a7b9d57689f6579db2da795ab8deeab29cb724, dir: ., exts: "go" }
-          - { name: java-joda-time, repo: JodaOrg/joda-time, sha: e655344daf810ba67cde557c54ac7e88f0872762, dir: ., exts: "java" }
-          - { name: c-nng, repo: nanomsg/nng, sha: a19fd17815cff1a67761bb4dc36bd317c1627c26, dir: ., exts: "c,h" }
-          - { name: cpp-cli11, repo: CLIUtils/CLI11, sha: f2012bb91b6352abc0e1c1167f46237c45e51b53, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: csharp-autofac, repo: autofac/Autofac, sha: 4cb8569a2a050c5079e6d5402f4569c8caa6266b, dir: ., exts: "cs" }
-          - { name: ruby-puma, repo: puma/puma, sha: 65589511a50ab0715de684d6fcea3c7b0abc65d2, dir: ., exts: "rb" }
-          - { name: ruby-faraday, repo: lostisland/faraday, sha: e7be00dadb202e7bc6f85c9bcdc2f369e5e5aed6, dir: ., exts: "rb" }
-          - { name: php-monolog, repo: Seldaek/monolog, sha: b68d165f6e9fe355967ea5d59da48cb0985b25bd, dir: ., exts: "php" }
-          - { name: kotlin-ktlint, repo: pinterest/ktlint, sha: b849dd111c1c2cb5faa301c58c03cc9b602aa4db, dir: ., exts: "kt" }
-          - { name: kotlin-kotlinx.coroutines, repo: Kotlin/kotlinx.coroutines, sha: c4b492a719ab8e944c183cb7f00d8ba494fc2715, dir: ., exts: "kt" }
-          - { name: swift-swift-composable-architecture, repo: pointfreeco/swift-composable-architecture, sha: e8f70e576f5cd4ab6031ad0f5ef4364606ebdc06, dir: ., exts: "swift" }
-          - { name: swift-swift-nio, repo: apple/swift-nio, sha: cb3283c667031003bd44254e15b725467ae444ac, dir: ., exts: "swift" }
-          - { name: scala-upickle, repo: com-lihaoyi/upickle, sha: 87e0b24b8c811e174ebd680839e4edf1e62abe71, dir: ., exts: "scala" }
-          - { name: scala-os-lib, repo: com-lihaoyi/os-lib, sha: 8871ab0bda9bbcc4edbef9b1a402eb4c47ef9398, dir: ., exts: "scala" }
-          - { name: lua-lualine.nvim, repo: nvim-lualine/lualine.nvim, sha: 221ce6b2d999187044529f49da6554a92f740a96, dir: ., exts: "lua" }
+          - { name: typescript-trpc, repo: trpc/trpc, sha: cc244082da130563811707d8d3bd0bbfef1c99dd, dir: ., exts: "ts,tsx" }
+          - { name: typescript-vitest, repo: vitest-dev/vitest, sha: 6dcac14e55bd7143081a03f0d3fedf1c67d515e3, dir: ., exts: "ts,tsx" }
+          - { name: javascript-highlight.js, repo: highlightjs/highlight.js, sha: 23ca096184f5a77efecd1a5777debf94c5a2f39d, dir: ., exts: "js" }
+          - { name: rust-clap, repo: clap-rs/clap, sha: 275db34ea9ac56b0f07bba784ab77a535bb492cc, dir: ., exts: "rs" }
+          - { name: python-pydantic, repo: pydantic/pydantic, sha: fb76d3a1accd9ecd7ba8782362b4844cec228d8c, dir: ., exts: "py" }
+          - { name: go-fx, repo: uber-go/fx, sha: d5da5b04ac906bfbad8b400baeee9b970c1be6f3, dir: ., exts: "go" }
+          - { name: java-commons-lang, repo: apache/commons-lang, sha: 9f8fbc028f3d2b85c851fd1f194331cbe2eb0bd2, dir: ., exts: "java" }
+          - { name: c-libevent, repo: libevent/libevent, sha: d7e23b675629eab2fa8d3caa330c088209fee6f9, dir: ., exts: "c,h" }
+          - { name: c-jq, repo: jqlang/jq, sha: 8e5fe4a2dcb7c6c5b2f13f86684fa05410ae25d8, dir: ., exts: "c,h" }
+          - { name: cpp-catch2, repo: catchorg/Catch2, sha: 0b6d5ed30b2ee59437c016d0587ced3b778470a4, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-moq, repo: devlooped/moq, sha: c54ca72575f6393e35e59a2b02a434a6cff75aae, dir: ., exts: "cs" }
+          - { name: csharp-nunit, repo: nunit/nunit, sha: 2e2fa6ca53418d39580de98d737a85ddb7adfae5, dir: ., exts: "cs" }
+          - { name: ruby-hanami, repo: hanami/hanami, sha: 9574a93e9770e4ba4098f7f5de30f682e54c1310, dir: ., exts: "rb" }
+          - { name: ruby-rubocop, repo: rubocop/rubocop, sha: cf640b13c8f29faf22ae0ee6f01abac38805f0f5, dir: ., exts: "rb" }
+          - { name: php-http-foundation, repo: symfony/http-foundation, sha: 7c90173051051338c49bc6bfb900b3862f6c1a6f, dir: ., exts: "php" }
+          - { name: kotlin-paparazzi, repo: cashapp/paparazzi, sha: f5eefd155907c2976745782f6c61b612beead399, dir: ., exts: "kt" }
+          - { name: kotlin-clikt, repo: ajalt/clikt, sha: 2abee8970c351100a07a7ea5f627fda56088b115, dir: ., exts: "kt" }
+          - { name: swift-moya, repo: Moya/Moya, sha: 24c26671a2f0fc26b53c9fa2410c97987fb0f05a, dir: ., exts: "swift" }
+          - { name: scala-circe, repo: circe/circe, sha: 7fa7a3711a2a7d611424cdf863e6357408d5f320, dir: ., exts: "scala" }
+          - { name: lua-gitsigns.nvim, repo: lewis6991/gitsigns.nvim, sha: af9d944f1975414b5642cc189fb80af65f04d547, dir: ., exts: "lua" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
