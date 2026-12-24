@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.12.0 - What&#x27;s new in FCG v0.12.0 | Fast Code Graph</title>
+  <meta name="description" content="IndexBacking and map_readonly in fcg-core are public.">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.12.0.html">
+  <meta property="og:title" content="v0.12.0 - What&#x27;s new in FCG v0.12.0 | Fast Code Graph">
+  <meta property="og:description" content="IndexBacking and map_readonly in fcg-core are public.">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.12.0</b> <time datetime="2026-12-24">December 24, 2026</time></div>
+        <h1>What&#x27;s new in FCG v0.12.0</h1>
+        <p class="lede">IndexBacking and map_readonly in fcg-core are public.</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.12.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.12.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Changed</h3>
+<ul>
+<li><code>IndexBacking</code> and <code>map_readonly</code> in <code>fcg-core</code> are public.</li>
+<li>A caller list too long for the token budget keeps symbols for the top-ranked quarter and names the other files,
+grouped by folder. The <code>omitted</code> count now covers everything left out.</li>
+<li>A method call on an untyped value in Lua, Ruby, C++ or Scala is listed as a weak <code>?</code> match when the repository has
+only one function of that long, multi-word name.</li>
+<li>In JavaScript, TypeScript, Python, Ruby and PHP, a receiver named after a class (<code>map.translate()</code> for <code>Map</code>)
+is a weak <code>?</code> match for that class's methods.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li>Callers are found for: Go imports of the module's root package; Rust test crates that reach through <code>mod dir;</code>; PHP
+global functions and traits inherited through an aliased parent; Lua <code>Kit.util.f()</code> module paths; Swift top-level
+and Scala <code>package object</code> functions with multi-word names used without an import.</li>
+<li>Ruby: <code>a.name = x</code> is a call of <code>name=</code>, not <code>name</code>; <code>name.f</code> reaches <code>X#f</code> when <code>name</code> is a method ending in
+<code>X.new</code>.</li>
+<li>Indexing on many-core machines: at most 8 threads write cache blobs at once.</li>
+<li>Go: an unaliased <code>.../v5</code> or <code>.v3</code> import binds the package's own name, so <code>chi.f()</code> is found.</li>
+<li>C++: functions defined in a namespace in an included header, and names brought in with <code>using ns::f;</code>, are
+linked; an attribute after an export macro (<code>class API_EXPORT [[nodiscard]] Foo</code>) no longer loses the class.</li>
+<li>Java: calls along a builder chain that starts at a static factory are linked.</li>
+<li>Ruby: calls inside a <code>&lt;&lt;-RUBY</code> heredoc (<code>class_eval</code>) are recorded.</li>
+<li>TypeScript: <code>expect(x).toFoo()</code> is a weak <code>?</code> match for the repository's own matcher; a <code>package.json</code> export
+condition that names a <code>.ts</code> file is preferred to built output; a <code>build/</code> folder holding sources is indexed.</li>
+<li>C++: <code>LIB_NAMESPACE_BEGIN</code>/<code>END</code> macros read as <code>namespace lib</code>, and attribute macros after the return type
+are skipped.</li>
+<li>Kotlin: inherited members resolve, and a method with a repository-unique name is a weak <code>?</code> match.</li>
+<li>Scala: a chain such as <code>Config.default.f()</code> is no longer treated as outside the repository.</li>
+<li>Scala: generic and package-qualified supertypes (<code>extends a.Base[T]</code>) are inherited, and <code>pkg.f()</code> reaches <code>f</code>
+in <code>pkg/package.scala</code>.</li>
+<li>C++: attribute macros such as <code>LIB_NODISCARD</code> or <code>LIB_INLINE</code> no longer lose the function they precede.</li>
+<li>Rust: <code>self.field.f()</code> is a call on the field's declared type.</li>
+<li>JavaScript: <code>module.exports.f = ..</code> declares <code>f</code>, and a function listed in an object literal is a weak <code>?</code> match
+for a method call of its name.</li>
+<li>JavaScript: <code>key: function</code> in an assigned or merged object literal (<code>_.extend(View.prototype, {..})</code>) declares a
+method, and so do <code>a.b.f = function</code> and a script's <code>this.f =</code> or <code>window.f =</code>, the last two callable from other
+files; a <code>build/</code> folder that the project's own scripts run is indexed.</li>
+<li>Scala: a self type (<code>this: Suite =&gt;</code>, <code>self: Kit.type =&gt;</code>) is inherited.</li>
+<li>JavaScript: <code>Box.fn.extend({..})</code> declares methods of <code>Box</code>, and <code>Lib.parse()</code> reaches the one <code>Lib.parse</code> without
+an import, preferring the definition outside tests over a copy kept in them.</li>
+<li>C++ <code>.h</code> files: one large parse error no longer makes the whole header be read as C, which lost its templates.</li>
+<li>Kotlin: <code>[a, b]</code> destructuring no longer loses the declarations after it.</li>
+<li>Callers are also found for: Swift and Scala <code>self.f()</code> and Scala and Java bare <code>f()</code> declared elsewhere on the
+caller's type; <code>Outer.Inner.f()</code>; Scala member imports; PHP static calls through a <code>use .. as</code> alias; Rust
+<code>crate::</code> paths in integration tests, and crates renamed with <code>pub extern crate x as y</code>.</li>
+<li>JavaScript and TypeScript: <code>kit.name = function</code> and <code>Box.prototype.open = ...</code> are symbols.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.11.0.html" rel="prev">Older <b>v0.11.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>
