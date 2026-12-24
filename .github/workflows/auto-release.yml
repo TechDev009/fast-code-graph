@@ -92,6 +92,6 @@ jobs:
       pages: write
       id-token: write
       attestations: write
-    uses: ./.github/workflows/release.yml
+    uses: $/.github/workflows/release.yml
     with:
       release_tag: ${{ needs.check-version.outputs.release_tag }}

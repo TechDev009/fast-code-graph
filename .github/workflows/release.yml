@@ -150,4 +150,4 @@ jobs:
     permissions:
       contents: write
       pages: write
-    uses: ./.github/workflows/release-blog.yml
+    uses: $/.github/workflows/release-blog.yml
