@@ -8,7 +8,7 @@ use super::resolve::{
 };
 use super::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, ParsedFile, RawCall, SymbolKind, SYM_FLAG_ON_OBJECT};
+use crate::ir::{Lang, ParsedFile, RawCall, SymbolKind, MATCHER_CALL, SYM_FLAG_ON_OBJECT};
 use crate::resolve::WorkspaceResolver;
 
 /// A Lua plugin often exposes its modules through one global table, so `Kit.util.f()` is `f` of
@@ -79,10 +79,14 @@ pub(crate) fn is_a_lone_name(
     // A bare call is never guessed: nothing tells a module mixed in at run time from one the
     // class does not include.
     let asks = receiver.is_some_and(|recv| {
-        matches!(lang, Lang::Lua | Lang::Ruby | Lang::Cpp | Lang::Scala)
+        matches!(
+            lang,
+            Lang::Lua | Lang::Ruby | Lang::Cpp | Lang::Scala | Lang::Kotlin
+        )
             && !matches!(recv, "this" | "self" | "super")
             // A constant names one module or class; the method elsewhere is not it.
-            && !recv.starts_with(|c: char| c.is_ascii_uppercase())
+            // `Config.default` is a value read from a constant.
+            && !(starts_upper(recv) && starts_upper(recv.rsplit('.').next().unwrap_or(recv)))
     });
     asks && target.parent.is_some()
         && target.name.len() >= 8
@@ -184,17 +188,22 @@ impl Declarations<'_, '_> {
         let Some(package) = call.receiver.as_deref().filter(|_| lang == Lang::Scala) else {
             return Vec::new();
         };
-        let path = format!("{package}/package.scala");
+        // A package object lives in `kit/package.scala` or, by another habit, `kit.scala`.
+        let paths = [
+            format!("{package}/package.scala"),
+            format!("{package}.scala"),
+        ];
         let declared = self.named.get(&call.callee).into_iter().flatten();
         declared
             .copied()
             .filter(|id| {
                 let symbol = &self.symbols[id.index()];
                 let file = &self.files[symbol.file_id.index()];
-                symbol.parent.is_none()
-                    && file
-                        .strip_suffix(&path)
+                let held = |path: &String| {
+                    file.strip_suffix(path)
                         .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+                };
+                symbol.parent.is_none() && paths.iter().any(held)
             })
             .collect()
     }
@@ -230,7 +239,8 @@ impl Declarations<'_, '_> {
         } else {
             caller.parent.as_deref()
         };
-        match class.filter(|_| own && matches!(lang, Lang::Swift | Lang::Scala | Lang::Java)) {
+        let typed = matches!(lang, Lang::Swift | Lang::Scala | Lang::Java | Lang::Kotlin);
+        match class.filter(|_| own && typed) {
             Some(class) => self
                 .inheritance
                 .members(
@@ -267,22 +277,29 @@ impl Declarations<'_, '_> {
 }
 
 /// Whether `recv.name()` is worth naming as a weak match for the one function of a several-word
-/// name, which its own file lists in an object.
+/// name, which its own file lists in an object; `expect(x).name()` can only be a matcher of that name.
 pub(crate) fn is_on_an_object(
     receiver: Option<&str>,
     target: &BuildSymbol,
     cands: &[SymbolId],
     symbols: &[BuildSymbol],
 ) -> bool {
+    let count = |kinds: &[SymbolKind]| {
+        let declared = cands.iter().map(|id| &symbols[id.index()]);
+        declared.filter(|s| kinds.contains(&s.kind)).count()
+    };
+    if receiver == Some(MATCHER_CALL) {
+        return count(&[SymbolKind::Function, SymbolKind::Method]) == 1;
+    }
     receiver.is_some_and(|recv| !matches!(recv, "this" | "self" | "super"))
         && target.flags & SYM_FLAG_ON_OBJECT != 0
         && target.name.len() >= 8
         && several_words(&target.name)
-        && cands
-            .iter()
-            .filter(|id| symbols[id.index()].kind == SymbolKind::Function)
-            .count()
-            == 1
+        && count(&[SymbolKind::Function]) == 1
+}
+
+fn starts_upper(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
 /// The export a `Root.a.b` receiver's module gives `callee`.

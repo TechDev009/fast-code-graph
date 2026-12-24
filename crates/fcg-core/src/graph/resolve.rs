@@ -379,10 +379,13 @@ pub(crate) fn calls_outside_repo(
     match recv {
         None => external.contains(callee),
         Some(recv) => {
+            // `Config.default.f()` is inside when `Config` is declared here.
+            let root = recv.split('.').next().unwrap_or(recv);
             is_builtin_receiver(recv)
                 || external.contains(recv)
-                || (recv.starts_with(|c: char| c.is_ascii_uppercase())
-                    && !declared.contains_key(recv))
+                || (root.starts_with(|c: char| c.is_ascii_uppercase())
+                    && !declared.contains_key(recv)
+                    && !declared.contains_key(root))
         }
     }
 }

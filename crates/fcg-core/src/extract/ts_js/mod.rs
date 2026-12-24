@@ -2,6 +2,7 @@ mod calls;
 mod declared;
 mod indirect;
 mod jsx_routes;
+mod matchers;
 mod nestjs_di;
 mod nextjs;
 mod property_functions;

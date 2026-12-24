@@ -249,6 +249,14 @@ fn extract_export_target(val: &serde_json::Value) -> Option<&str> {
         return Some(s);
     }
     let obj = val.as_object()?;
+    // A custom condition pointing at source (`"@zod/source"`, `"development"`) beats built output.
+    let written = obj
+        .values()
+        .filter_map(serde_json::Value::as_str)
+        .find(|s| (s.ends_with(".ts") || s.ends_with(".tsx")) && !s.ends_with(".d.ts"));
+    if written.is_some() {
+        return written;
+    }
     for key in ["source", "bun", "import", "default", "types"] {
         if let Some(v) = obj.get(key) {
             if let Some(s) = extract_export_target(v) {

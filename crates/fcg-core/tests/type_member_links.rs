@@ -394,3 +394,112 @@ fn javascript_functions_carried_by_an_object_or_exported_by_property_are_linked(
         ["test/use.js:run"]
     );
 }
+
+#[test]
+fn an_expect_chain_calls_the_repositorys_own_matcher() {
+    let files = [
+        (
+            "test/matchers.ts",
+            "import { expect } from 'vitest'\nexpect.extend({\n  async toBeValidDocument(received: unknown) {\n    return { pass: true }\n  },\n})\n",
+        ),
+        (
+            "test/use.ts",
+            "import { expect } from 'vitest'\nexport async function run(doc: unknown) {\n  await expect(doc).not.toBeValidDocument()\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "test/matchers.ts#toBeValidDocument"),
+        ["test/use.ts:run?"]
+    );
+}
+
+#[test]
+fn a_build_folder_of_sources_and_a_source_export_condition_are_read() {
+    let files = [
+        (
+            "www/package.json",
+            "{\"name\": \"www\", \"exports\": {\"./kit\": {\"__source__\": \"./src/public/kit.ts\", \"default\": \"./dist/kit.js\"}}}",
+        ),
+        ("www/build/files.ts", "export function siteFiles() {}\n"),
+        (
+            "www/vite.config.ts",
+            "import { siteFiles } from './build/files'\nexport function config() {\n  siteFiles()\n}\n",
+        ),
+        ("www/src/load.ts", "export function loadThings() {}\n"),
+        ("www/src/public/kit.ts", "export { loadThings } from '../load'\n"),
+        (
+            "app/run.ts",
+            "import { loadThings } from 'www/kit'\nexport function run() {\n  loadThings()\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "www/build/files.ts#siteFiles"),
+        ["www/vite.config.ts:config"]
+    );
+    assert_eq!(
+        callers(&files, "www/src/load.ts#loadThings"),
+        ["app/run.ts:run"]
+    );
+}
+
+#[test]
+fn kotlin_members_are_inherited_and_a_lone_name_is_a_weak_match() {
+    let files = [
+        (
+            "src/Base.kt",
+            "package kit\n\nabstract class Base<T> {\n    protected fun styleTitle(t: String) = t\n    fun findTheRoot() = 1\n}\n",
+        ),
+        (
+            "other/Fancy.kt",
+            "package kit.md\n\nimport kit.Base\n\nclass Fancy : Base<Int>() {\n    fun run() { styleTitle(\"x\") }\n}\n",
+        ),
+        (
+            "other/Use.kt",
+            "package kit.use\n\nfun go() {\n    current.findTheRoot()\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "src/Base.kt#styleTitle"),
+        ["other/Fancy.kt:run"]
+    );
+    assert_eq!(
+        callers(&files, "src/Base.kt#findTheRoot"),
+        ["other/Use.kt:go?"]
+    );
+}
+
+#[test]
+fn a_value_read_from_a_declared_type_is_not_outside_the_repository() {
+    let files = [
+        (
+            "core/Configuration.scala",
+            "package kit\n\ncase class Configuration(tag: String) {\n  def withDiscriminator(d: String): Configuration = copy(tag = d)\n}\n",
+        ),
+        (
+            "tests/Suite.scala",
+            "package kit.tests\n\nclass Suite {\n  def run(): Unit = {\n    val c = Configuration.default.withDiscriminator(\"t\")\n  }\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "core/Configuration.scala#withDiscriminator"),
+        ["tests/Suite.scala:run?"]
+    );
+}
+
+#[test]
+fn a_package_object_may_sit_in_a_file_of_its_own_name() {
+    let files = [
+        (
+            "src/io/extras.scala",
+            "package io\n\npackage object extras {\n  def sanitize(s: String): String = s\n}\n",
+        ),
+        (
+            "test/ExtrasSpec.scala",
+            "object ExtrasSpec {\n  def run(): String = extras.sanitize(\"x\")\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "src/io/extras.scala#sanitize"),
+        ["test/ExtrasSpec.scala:run"]
+    );
+}

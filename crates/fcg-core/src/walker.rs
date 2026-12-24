@@ -120,13 +120,12 @@ fn is_pruned_dir(repo_root: &Path, dir: &Path) -> bool {
     let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    if PRUNED_DIRS.contains(&name) {
-        return true;
-    }
-    OUTPUT_DIRS.contains(&name)
-        && dir.parent().is_some_and(|parent| {
-            parent == repo_root || PROJECT_MANIFESTS.iter().any(|m| parent.join(m).is_file())
-        })
+    PRUNED_DIRS.contains(&name)
+        || OUTPUT_DIRS.contains(&name)
+            && dir.parent().is_some_and(|parent| {
+                parent == repo_root || PROJECT_MANIFESTS.iter().any(|m| parent.join(m).is_file())
+            })
+            && !(name == "build" && crate::fs_guard::holds_typescript_sources(dir))
 }
 
 /// Whether `rel` lies in a directory the walker never descends into.

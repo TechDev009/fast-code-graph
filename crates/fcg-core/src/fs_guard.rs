@@ -221,6 +221,17 @@ pub(crate) fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -
     false
 }
 
+/// Compiled output is `.js` and `.d.ts`; a `.ts` file that is neither was written by hand.
+pub(crate) fn holds_typescript_sources(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            (name.ends_with(".ts") || name.ends_with(".tsx")) && !name.ends_with(".d.ts")
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

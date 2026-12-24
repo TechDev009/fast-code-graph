@@ -136,20 +136,21 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
         if !trimmed.starts_with('#') && !trimmed.starts_with("//") && !trimmed.starts_with('*') {
             // `static API_EXPORT LIB_NODISCARD std::string f()`: each macro ahead of the type goes.
             let mut head = trimmed;
+            let mut leading = true;
             while let Some((len, rest)) = leading_ident(head) {
                 let tok = &head[..len];
                 let after = rest.trim_start();
                 if !after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
                     break;
                 }
-                if is_export_macro_ident(tok) || is_attribute_macro_ident(tok) {
+                if is_attribute_macro_ident(tok) || leading && is_export_macro_ident(tok) {
                     let start = offset + trimmed_start + trimmed.len() - head.len();
                     ranges.push((start, start + len));
-                } else if !matches!(
-                    tok,
-                    "static" | "virtual" | "inline" | "friend" | "constexpr"
-                ) {
-                    break;
+                } else {
+                    leading &= matches!(
+                        tok,
+                        "static" | "virtual" | "inline" | "friend" | "constexpr"
+                    );
                 }
                 head = after;
             }
@@ -178,14 +179,57 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
         }
         offset += raw_line.len();
     }
-    if ranges.is_empty() {
+    let namespaces = namespace_macros(src);
+    if ranges.is_empty() && namespaces.is_empty() {
         return Cow::Borrowed(bytes);
     }
     let mut out = bytes.to_vec();
     for (start, end) in ranges {
         out[start..end].fill(b' ');
     }
+    for (start, end, written) in namespaces {
+        out[start..end].fill(b' ');
+        out[start..start + written.len()].copy_from_slice(written.as_bytes());
+    }
     Cow::Owned(out)
+}
+
+/// `LIB_NAMESPACE_BEGIN` .. `LIB_NAMESPACE_END` on lines of their own, rewritten in place as
+/// `namespace lib{` .. `}`: the prefix is by convention the namespace the macro opens.
+fn namespace_macros(src: &str) -> Vec<(usize, usize, String)> {
+    let (mut opened, mut closed) = (Vec::new(), Vec::new());
+    let mut offset = 0usize;
+    for line in src.split_inclusive('\n') {
+        let token = line.trim();
+        let start = offset + line.len() - line.trim_start().len();
+        offset += line.len();
+        let shouted = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+        if !token.bytes().all(shouted) {
+            continue;
+        }
+        let span = (start, start + token.len());
+        for (open, close) in [
+            ("_NAMESPACE_BEGIN", "_NAMESPACE_END"),
+            ("_BEGIN_NAMESPACE", "_END_NAMESPACE"),
+        ] {
+            if let Some(prefix) = token.strip_suffix(open).filter(|p| !p.is_empty()) {
+                opened.push((prefix, span));
+            } else if let Some(prefix) = token.strip_suffix(close).filter(|p| !p.is_empty()) {
+                closed.push((prefix, span));
+            }
+        }
+    }
+    // Only a matched pair keeps the braces balanced.
+    let paired = |of: &str| {
+        let count = |side: &[(&str, (usize, usize))]| side.iter().filter(|m| m.0 == of).count();
+        count(&opened) == count(&closed)
+    };
+    let opening = opened.iter().filter(|(prefix, _)| paired(prefix));
+    let closing = closed.iter().filter(|(prefix, _)| paired(prefix));
+    opening
+        .map(|&(prefix, (s, e))| (s, e, format!("namespace {}{{", prefix.to_ascii_lowercase())))
+        .chain(closing.map(|&(_, (s, e))| (s, e, "}".to_owned())))
+        .collect()
 }
 
 /// `text` past any `[[..]]` attributes, as in `class API_EXPORT [[nodiscard]] Foo`.

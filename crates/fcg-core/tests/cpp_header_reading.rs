@@ -45,3 +45,20 @@ fn attribute_macros_ahead_of_a_return_type_keep_the_function() {
     assert!(outline.contains("get_names"), "{outline}");
     assert!(outline.contains("close_sequence"), "{outline}");
 }
+
+#[test]
+fn macros_around_a_namespace_and_after_a_type_keep_the_functions() {
+    let dir = TempDir::new().expect("tempdir");
+    let header = "KIT_NAMESPACE_BEGIN\nnamespace level {\nKIT_INLINE const char *to_short(int l) { return 0; }\nvoid KIT_INLINE post_flush(int a) {}\n}\nKIT_NAMESPACE_END\n";
+    let user = "#include \"kit.hpp\"\nvoid run() { kit::level::to_short(1); }\n";
+    std::fs::write(dir.path().join("kit.hpp"), header).expect("write");
+    std::fs::write(dir.path().join("use.cpp"), user).expect("write");
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    let entries = engine.outline(&["kit.hpp".to_owned()], 3).expect("outline");
+
+    let outline = format!("{entries:?}");
+    assert!(outline.contains("to_short"), "{outline}");
+    assert!(outline.contains("post_flush"), "{outline}");
+}

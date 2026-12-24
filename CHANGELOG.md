@@ -26,6 +26,12 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   linked; an attribute after an export macro (`class API_EXPORT [[nodiscard]] Foo`) no longer loses the class.
 - Java: calls along a builder chain that starts at a static factory are linked.
 - Ruby: calls inside a `<<-RUBY` heredoc (`class_eval`) are recorded.
+- TypeScript: `expect(x).toFoo()` is a weak `?` match for the repository's own matcher; a `package.json` export
+  condition that names a `.ts` file is preferred to built output; a `build/` folder holding sources is indexed.
+- C++: `LIB_NAMESPACE_BEGIN`/`END` macros read as `namespace lib`, and attribute macros after the return type
+  are skipped.
+- Kotlin: inherited members resolve, and a method with a repository-unique name is a weak `?` match.
+- Scala: a chain such as `Config.default.f()` is no longer treated as outside the repository.
 - Scala: generic and package-qualified supertypes (`extends a.Base[T]`) are inherited, and `pkg.f()` reaches `f`
   in `pkg/package.scala`.
 - C++: attribute macros such as `LIB_NODISCARD` or `LIB_INLINE` no longer lose the function they precede.
