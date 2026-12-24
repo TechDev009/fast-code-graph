@@ -72,3 +72,26 @@ fn a_scala_self_type_gives_a_trait_those_members() {
     assert_eq!(callers(&files, "assertDone"), ["Platform.scala:check"]);
     assert_eq!(callers(&files, "isOurs"), ["Platform.scala:trace"]);
 }
+
+#[test]
+fn a_method_passed_alone_to_extend_belongs_to_the_object_extended() {
+    let core = "Box.fn = Box.prototype = {\n  pushStack: function () {},\n};\n";
+    let plugin = "Box.fn.extend({\n  wrap: function () { return this.pushStack(); },\n});\n";
+    let files = [("core.js", core), ("plugin.js", plugin)];
+    assert_eq!(callers(&files, "pushStack"), ["plugin.js:wrap"]);
+}
+
+#[test]
+fn a_call_on_a_named_object_reaches_its_member_past_a_copy_kept_in_tests() {
+    let member = "Lib.parseText = function () {};\n";
+    let spec = "function check() {\n  Lib.parseText();\n}\n";
+    let files = [
+        ("src/parse.js", member),
+        ("test/data/lib-1.0.js", member),
+        ("test/unit.js", spec),
+    ];
+    assert_eq!(
+        callers(&files, "src/parse.js#parseText"),
+        ["test/unit.js:check"]
+    );
+}

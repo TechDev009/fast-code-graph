@@ -42,6 +42,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   method, and so do `a.b.f = function` and a script's `this.f =` or `window.f =`, the last two callable from other
   files; a `build/` folder that the project's own scripts run is indexed.
 - Scala: a self type (`this: Suite =>`, `self: Kit.type =>`) is inherited.
+- JavaScript: `Box.fn.extend({..})` declares methods of `Box`, and `Lib.parse()` reaches the one `Lib.parse` without
+  an import, preferring the definition outside tests over a copy kept in them.
 - C++ `.h` files: one large parse error no longer makes the whole header be read as C, which lost its templates.
 - Kotlin: `[a, b]` destructuring no longer loses the declarations after it.
 - Callers are also found for: Swift and Scala `self.f()` and Scala and Java bare `f()` declared elsewhere on the

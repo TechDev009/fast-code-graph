@@ -105,10 +105,27 @@ impl ExtractCtx<'_> {
         let target = match holder.kind() {
             "variable_declarator" => holder.child_by_field_name("name")?,
             "assignment_expression" => holder.child_by_field_name("left")?,
-            "arguments" => holder.named_child(0).filter(|first| *first != object)?,
+            "arguments" if holder.named_child(0) != Some(object) => holder.named_child(0)?,
+            // `Box.extend({..})` merges into `Box`, or makes the subclass it is assigned to.
+            "arguments" => self.extended_by(holder.parent()?)?,
             _ => return None,
         };
         Some(self.text(target))
+    }
+
+    fn extended_by<'t>(&self, call: Node<'t>) -> Option<Node<'t>> {
+        let callee = call.child_by_field_name("function")?;
+        let property = callee.child_by_field_name("property")?;
+        if self.text(property) != "extend" {
+            return None;
+        }
+        match call
+            .parent()
+            .filter(|up| up.kind() == "variable_declarator")
+        {
+            Some(declarator) => declarator.child_by_field_name("name"),
+            None => callee.child_by_field_name("object"),
+        }
     }
 
     fn walk_function_value(
@@ -129,6 +146,8 @@ impl ExtractCtx<'_> {
 fn owner_of(written: &str) -> Option<&str> {
     let written = written.strip_prefix("module.").unwrap_or(written);
     let written = written.strip_suffix(".prototype").unwrap_or(written);
+    // jQuery's plugins hang on `fn`, its name for the prototype.
+    let written = written.strip_suffix(".fn").unwrap_or(written);
     let mut parts = written.split('.');
     let named = parts.all(|part| is_ident_name(part) && part != "this");
     named.then(|| written.rsplit('.').next().unwrap_or(written))
