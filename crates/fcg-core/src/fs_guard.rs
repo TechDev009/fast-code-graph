@@ -221,8 +221,34 @@ pub(crate) fn contains_ascii_ignore_case(haystack: &[u8], needle_lower: &[u8]) -
     false
 }
 
+/// Whether a `build/` folder is written by hand: it holds TypeScript, or the project's own
+/// scripts run it and its ignore file, which would list compiled output, leaves it in.
+pub(crate) fn holds_written_sources(dir: &Path) -> bool {
+    holds_typescript_sources(dir) || dir.parent().is_some_and(scripts_run_build)
+}
+
+fn scripts_run_build(project: &Path) -> bool {
+    let manifest = project.join("package.json");
+    let small = fs::metadata(&manifest).is_ok_and(|m| m.is_file() && m.len() <= 1 << 20);
+    if !small || !project.join(".gitignore").is_file() {
+        return false;
+    }
+    let Some(json) = fs::read(manifest)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return false;
+    };
+    let scripts = json.get("scripts").and_then(serde_json::Value::as_object);
+    scripts.into_iter().flatten().any(|(_, script)| {
+        script
+            .as_str()
+            .is_some_and(|run| run.contains("node ./build/") || run.contains("node build/"))
+    })
+}
+
 /// Compiled output is `.js` and `.d.ts`; a `.ts` file that is neither was written by hand.
-pub(crate) fn holds_typescript_sources(dir: &Path) -> bool {
+fn holds_typescript_sources(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             let name = entry.file_name();

@@ -44,6 +44,9 @@ pub(crate) fn is_the_one_ambient(
                 && target.flags & crate::ir::SYM_FLAG_EXPORTED != 0
                 && several_words(&target.name)
         }
+        Lang::JavaScript | Lang::TypeScript | Lang::Tsx => {
+            target.flags & crate::ir::SYM_FLAG_SCRIPT_GLOBAL != 0 && several_words(&target.name)
+        }
         _ => false,
     };
     ambient
