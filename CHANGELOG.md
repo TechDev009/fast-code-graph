@@ -4,8 +4,11 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-24
+
 ### Changed
 
+- `IndexBacking` and `map_readonly` in `fcg-core` are public.
 - A caller list too long for the token budget keeps symbols for the top-ranked quarter and names the other files,
   grouped by folder. The `omitted` count now covers everything left out.
 - A method call on an untyped value in Lua, Ruby, C++ or Scala is listed as a weak `?` match when the repository has
