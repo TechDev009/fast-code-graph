@@ -38,7 +38,7 @@ jobs:
           - { name: java-commons-lang, repo: apache/commons-lang, sha: 9f8fbc028f3d2b85c851fd1f194331cbe2eb0bd2, dir: ., exts: "java" }
           - { name: c-libevent, repo: libevent/libevent, sha: d7e23b675629eab2fa8d3caa330c088209fee6f9, dir: ., exts: "c,h" }
           - { name: c-jq, repo: jqlang/jq, sha: 8e5fe4a2dcb7c6c5b2f13f86684fa05410ae25d8, dir: ., exts: "c,h" }
-          - { name: cpp-catch2, repo: catchorg/Catch2, sha: 0b6d5ed30b2ee59437c016d0587ced3b778470a4, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: cpp-spdlog, repo: gabime/spdlog, sha: c8143c8df9ba3c3034be0e8f7b0a48409d1914d1, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
           - { name: csharp-moq, repo: devlooped/moq, sha: c54ca72575f6393e35e59a2b02a434a6cff75aae, dir: ., exts: "cs" }
           - { name: csharp-nunit, repo: nunit/nunit, sha: 2e2fa6ca53418d39580de98d737a85ddb7adfae5, dir: ., exts: "cs" }
           - { name: ruby-hanami, repo: hanami/hanami, sha: 9574a93e9770e4ba4098f7f5de30f682e54c1310, dir: ., exts: "rb" }
