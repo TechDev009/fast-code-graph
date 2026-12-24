@@ -239,7 +239,7 @@ impl WorktreeManifest {
 }
 
 #[derive(Debug)]
-pub(crate) enum IndexBacking {
+pub enum IndexBacking {
     #[cfg(unix)]
     Mmap(memmap2::Mmap),
     Owned(Vec<u8>),
@@ -316,7 +316,7 @@ fn open_checked_regular_file(path: &Path) -> Result<(File, u64), FcgError> {
 
 /// Maps an immutable, atomically swapped index file read-only on Unix, falling back to a
 /// bounded heap read on non-Unix platforms (Windows) where renaming over open mappings can fail.
-pub(crate) fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
+pub fn map_readonly(path: &Path) -> Result<IndexBacking, FcgError> {
     let (file, len) = open_checked_regular_file(path)?;
     if len == 0 {
         return Ok(IndexBacking::Owned(Vec::new()));
