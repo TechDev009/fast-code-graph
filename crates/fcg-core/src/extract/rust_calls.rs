@@ -8,6 +8,41 @@ use super::shared::AstCtx;
 use crate::ir::{compact_signature, RawCall, RawImport, SymbolKind, SYM_FLAG_EXPORTED};
 
 impl RustExtractCtx<'_> {
+    pub(super) fn record_field_types(&mut self, node: Node<'_>, owner: &str) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let generics = node
+            .child_by_field_name("type_parameters")
+            .map(|p| self.text(p));
+        let mut cursor = body.walk();
+        for field in body.named_children(&mut cursor) {
+            let (Some(name), Some(ty)) = (
+                field.child_by_field_name("name"),
+                field.child_by_field_name("type"),
+            ) else {
+                continue;
+            };
+            let leaf = derefed_type_name(self.text(ty));
+            // A type parameter names no type.
+            let generic = generics.is_some_and(|list| {
+                list.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| word == leaf)
+            });
+            if !leaf.is_empty() && !generic {
+                let key = (owner.to_owned(), self.text(name).to_owned());
+                self.field_types.insert(key, leaf);
+            }
+        }
+    }
+
+    fn self_field_type(&self, value: Node<'_>, owner: Option<&str>) -> Option<String> {
+        let on_self = value.child_by_field_name("value")?.kind() == "self";
+        let field = value.child_by_field_name("field").filter(|_| on_self)?;
+        let key = (owner?.to_owned(), self.text(field).to_owned());
+        self.field_types.get(&key).cloned()
+    }
+
     pub(super) fn handle_call(
         &mut self,
         node: Node<'_>,
@@ -62,7 +97,8 @@ impl RustExtractCtx<'_> {
                         // `a.b().c()` is still a member call: with no receiver it would resolve
                         // like a bare `c()`.
                         let last = v.child_by_field_name("field").map(|f| self.text(f));
-                        Some(last.unwrap_or("<expr>").to_owned())
+                        let declared = self.self_field_type(v, parent_name);
+                        Some(declared.unwrap_or_else(|| last.unwrap_or("<expr>").to_owned()))
                     }
                 });
                 if let Some(field) = func.child_by_field_name("field") {
@@ -331,5 +367,21 @@ impl RustExtractCtx<'_> {
                 is_type_only: false,
             });
         }
+    }
+}
+
+/// The type whose methods a value of `written` offers: what `&`, `Box`, `Rc`, `Arc` and `Pin`
+/// deref to. `Option` or `Vec` keep their own.
+fn derefed_type_name(written: &str) -> String {
+    let mut ty = written.trim_start_matches('&').trim();
+    if ty.starts_with('\'') {
+        ty = ty.split_once(' ').map_or(ty, |(_, rest)| rest);
+    }
+    ty = ty.trim_start_matches("mut ").trim_start_matches("dyn ");
+    match ty.split_once('<') {
+        Some(("Box" | "Rc" | "Arc" | "Pin", inner)) => {
+            derefed_type_name(inner.strip_suffix('>').unwrap_or(inner))
+        }
+        _ => simple_type_name(ty),
     }
 }

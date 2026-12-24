@@ -10,7 +10,9 @@ use crate::ir::{
 };
 use crate::resolve::WorkspaceResolver;
 
-use super::ambient::{is_a_lone_name, is_the_one_ambient, lua_module_export, Declarations};
+use super::ambient::{
+    is_a_lone_name, is_on_an_object, is_the_one_ambient, lua_module_export, Declarations,
+};
 use super::codec::{build_csr, encode_fcgcsr03};
 use super::cpp_headers::CppIncludes;
 use super::csharp::{constructs, may_extend, CSharp};
@@ -611,6 +613,7 @@ impl CodeGraph {
                     members: &by_parent_name,
                     inheritance: &inheritance,
                     symbols: &symbols,
+                    files: &files,
                     scope: &scope,
                 };
                 let settled = declarations.settled(pf, &symbols[caller_sym.index()], call);
@@ -815,12 +818,14 @@ impl CodeGraph {
                                     &symbols,
                                     parsed_files,
                                 );
+                            let carried =
+                                is_on_an_object(call.receiver.as_deref(), target, cands, &symbols);
                             if let Some(recv) = call.receiver.as_deref() {
-                                if !is_local_or_imported && !guessed.contains(&target_sym) && !lone
-                                {
+                                let known = is_local_or_imported || guessed.contains(&target_sym);
+                                if !known && !lone && !carried {
                                     continue;
                                 }
-                                if target.parent.is_none() {
+                                if target.parent.is_none() && !carried {
                                     // Allow module-qualified calls like `views.list_users` -> `views.py`,
                                     // but block arbitrary `obj.foo()` from matching free functions.
                                     let stem_matches = target.file_id != file_id

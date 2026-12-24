@@ -294,3 +294,103 @@ fn calls_inside_an_evaluated_ruby_heredoc_are_calls() {
         ["lib/kit/mount.rb:mount?"]
     );
 }
+
+#[test]
+fn a_scala_generic_or_qualified_supertype_is_inherited() {
+    let files = [
+        (
+            "core/Base.scala",
+            "package kit\n\ntrait Base[T] {\n  def transformObject(t: T): T = t\n}\n",
+        ),
+        (
+            "json/Impl.scala",
+            "package kit.json\n\nobject Impl extends kit.Base[Int] {\n  def run(): Int = transformObject(1)\n}\n",
+        ),
+        (
+            "text/Plain.scala",
+            "package kit.text\n\nclass Plain extends kit.Loader {\n  def go(): Int = loadEverything(1)\n}\n",
+        ),
+        (
+            "core/Loader.scala",
+            "package kit\n\ntrait Loader {\n  def loadEverything(n: Int): Int = n\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "core/Base.scala#transformObject"),
+        ["json/Impl.scala:run"]
+    );
+    assert_eq!(
+        callers(&files, "core/Loader.scala#loadEverything"),
+        ["text/Plain.scala:go"]
+    );
+}
+
+#[test]
+fn a_call_on_a_scala_package_reaches_its_package_object() {
+    let files = [
+        (
+            "ujson/src/ujson/package.scala",
+            "package object ujson {\n  def reformat(s: String): String = s\n}\n",
+        ),
+        (
+            "test/JsonTests.scala",
+            "object JsonTests {\n  def run(): String = ujson.reformat(\"x\")\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "ujson/src/ujson/package.scala#reformat"),
+        ["test/JsonTests.scala:run"]
+    );
+}
+
+#[test]
+fn a_rust_field_of_self_is_called_on_its_declared_type() {
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"kit\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "mod io;\nmod conn;\nmod other;\n"),
+        (
+            "src/io.rs",
+            "pub struct Buffered<T>(T);\nimpl<T> Buffered<T> {\n    pub fn consume(&mut self) {}\n}\n",
+        ),
+        (
+            "src/other.rs",
+            "pub struct Queue;\nimpl Queue {\n    pub fn consume(&mut self) {}\n}\n",
+        ),
+        (
+            "src/conn.rs",
+            "use crate::io::Buffered;\npub struct Conn<I> {\n    io: Box<Buffered<I>>,\n}\nimpl<I> Conn<I> {\n    fn go(&mut self) {\n        self.io.consume();\n    }\n}\n",
+        ),
+    ];
+    assert_eq!(callers(&files, "src/io.rs#consume"), ["src/conn.rs:go"]);
+    assert!(callers(&files, "src/other.rs#consume").is_empty());
+}
+
+#[test]
+fn javascript_functions_carried_by_an_object_or_exported_by_property_are_linked() {
+    let files = [
+        (
+            "lib/app.js",
+            "function printRoutes () {}\nfunction hiddenHelper () {}\nconst app = { printRoutes }\nmodule.exports = app\n",
+        ),
+        (
+            "test/helper.js",
+            "module.exports.getLoopbackHost = async () => 'x'\n",
+        ),
+        (
+            "test/use.js",
+            "const helper = require('./helper')\nfunction run (server) {\n  server.printRoutes()\n  server.hiddenHelper()\n  helper.getLoopbackHost()\n}\n",
+        ),
+    ];
+    assert_eq!(
+        callers(&files, "lib/app.js#printRoutes"),
+        ["test/use.js:run?"]
+    );
+    assert!(callers(&files, "lib/app.js#hiddenHelper").is_empty());
+    assert_eq!(
+        callers(&files, "test/helper.js#getLoopbackHost"),
+        ["test/use.js:run"]
+    );
+}

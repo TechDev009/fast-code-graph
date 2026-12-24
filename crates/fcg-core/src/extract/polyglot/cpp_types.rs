@@ -109,6 +109,18 @@ fn is_export_macro_ident(tok: &str) -> bool {
             || tok.contains("DLL"))
 }
 
+/// `LIB_NODISCARD`, `LIB_INLINE` and the like: an attribute spelled as a macro.
+fn is_attribute_macro_ident(tok: &str) -> bool {
+    let shouted = tok
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    shouted
+        && tok.contains('_')
+        && ["NODISCARD", "INLINE", "NORETURN", "DEPRECATED", "CONSTEXPR"]
+            .iter()
+            .any(|word| tok.contains(word))
+}
+
 /// Replaces visibility/export macros (e.g. `class API_EXPORT Foo`, `API_EXPORT void fn()`) with
 /// equal-length ASCII spaces so `tree-sitter-cpp` parses the declaration cleanly while keeping
 /// every byte offset and line number identical.
@@ -122,18 +134,24 @@ pub(super) fn strip_cpp_export_macros(bytes: &[u8]) -> Cow<'_, [u8]> {
         let trimmed_start = raw_line.len() - raw_line.trim_start().len();
         let trimmed = &raw_line[trimmed_start..];
         if !trimmed.starts_with('#') && !trimmed.starts_with("//") && !trimmed.starts_with('*') {
-            if let Some((first_len, rest)) = leading_ident(trimmed) {
-                let tok = &trimmed[..first_len];
+            // `static API_EXPORT LIB_NODISCARD std::string f()`: each macro ahead of the type goes.
+            let mut head = trimmed;
+            while let Some((len, rest)) = leading_ident(head) {
+                let tok = &head[..len];
                 let after = rest.trim_start();
-                if is_export_macro_ident(tok)
-                    && after
-                        .as_bytes()
-                        .first()
-                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-                {
-                    let start = offset + trimmed_start;
-                    ranges.push((start, start + first_len));
+                if !after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                    break;
                 }
+                if is_export_macro_ident(tok) || is_attribute_macro_ident(tok) {
+                    let start = offset + trimmed_start + trimmed.len() - head.len();
+                    ranges.push((start, start + len));
+                } else if !matches!(
+                    tok,
+                    "static" | "virtual" | "inline" | "friend" | "constexpr"
+                ) {
+                    break;
+                }
+                head = after;
             }
             for kw in ["class ", "struct "] {
                 if let Some(after_kw) = trimmed.strip_prefix(kw) {

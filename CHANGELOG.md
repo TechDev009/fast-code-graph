@@ -26,6 +26,12 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
   linked; an attribute after an export macro (`class API_EXPORT [[nodiscard]] Foo`) no longer loses the class.
 - Java: calls along a builder chain that starts at a static factory are linked.
 - Ruby: calls inside a `<<-RUBY` heredoc (`class_eval`) are recorded.
+- Scala: generic and package-qualified supertypes (`extends a.Base[T]`) are inherited, and `pkg.f()` reaches `f`
+  in `pkg/package.scala`.
+- C++: attribute macros such as `LIB_NODISCARD` or `LIB_INLINE` no longer lose the function they precede.
+- Rust: `self.field.f()` is a call on the field's declared type.
+- JavaScript: `module.exports.f = ..` declares `f`, and a function listed in an object literal is a weak `?` match
+  for a method call of its name.
 - C++ `.h` files: one large parse error no longer makes the whole header be read as C, which lost its templates.
 - Kotlin: `[a, b]` destructuring no longer loses the declarations after it.
 - Callers are also found for: Swift and Scala `self.f()` and Scala and Java bare `f()` declared elsewhere on the

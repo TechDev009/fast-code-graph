@@ -8,7 +8,7 @@ use super::resolve::{
 };
 use super::types::{BuildSymbol, ReexportMap};
 use crate::ids::{FileId, SymbolId};
-use crate::ir::{Lang, ParsedFile, RawCall, SymbolKind};
+use crate::ir::{Lang, ParsedFile, RawCall, SymbolKind, SYM_FLAG_ON_OBJECT};
 use crate::resolve::WorkspaceResolver;
 
 /// A Lua plugin often exposes its modules through one global table, so `Kit.util.f()` is `f` of
@@ -105,6 +105,7 @@ pub(crate) struct Declarations<'d, 'i> {
     pub(crate) members: &'d HashMap<(String, String), Vec<SymbolId>>,
     pub(crate) inheritance: &'d Inheritance<'i>,
     pub(crate) symbols: &'d [BuildSymbol],
+    pub(crate) files: &'d [String],
     pub(crate) scope: &'d CallerScope<'d>,
 }
 
@@ -167,11 +168,35 @@ impl Declarations<'_, '_> {
         call: &RawCall,
     ) -> Vec<SymbolId> {
         let found = self.of_callers_type(file.lang, caller, call);
-        if found.is_empty() {
-            self.imported_by_scala(file, call)
-        } else {
-            found
+        if !found.is_empty() {
+            return found;
         }
+        let imported = self.imported_by_scala(file, call);
+        if imported.is_empty() {
+            self.of_package_object(file.lang, call)
+        } else {
+            imported
+        }
+    }
+
+    /// `kit.f()` for an `f` at the top of `kit/package.scala`, the package object of `kit`.
+    fn of_package_object(&self, lang: Lang, call: &RawCall) -> Vec<SymbolId> {
+        let Some(package) = call.receiver.as_deref().filter(|_| lang == Lang::Scala) else {
+            return Vec::new();
+        };
+        let path = format!("{package}/package.scala");
+        let declared = self.named.get(&call.callee).into_iter().flatten();
+        declared
+            .copied()
+            .filter(|id| {
+                let symbol = &self.symbols[id.index()];
+                let file = &self.files[symbol.file_id.index()];
+                symbol.parent.is_none()
+                    && file
+                        .strip_suffix(&path)
+                        .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+            })
+            .collect()
     }
 
     fn of_callers_type(&self, lang: Lang, caller: &BuildSymbol, call: &RawCall) -> Vec<SymbolId> {
@@ -239,6 +264,25 @@ impl Declarations<'_, '_> {
             .cloned()
             .unwrap_or_default()
     }
+}
+
+/// Whether `recv.name()` is worth naming as a weak match for the one function of a several-word
+/// name, which its own file lists in an object.
+pub(crate) fn is_on_an_object(
+    receiver: Option<&str>,
+    target: &BuildSymbol,
+    cands: &[SymbolId],
+    symbols: &[BuildSymbol],
+) -> bool {
+    receiver.is_some_and(|recv| !matches!(recv, "this" | "self" | "super"))
+        && target.flags & SYM_FLAG_ON_OBJECT != 0
+        && target.name.len() >= 8
+        && several_words(&target.name)
+        && cands
+            .iter()
+            .filter(|id| symbols[id.index()].kind == SymbolKind::Function)
+            .count()
+            == 1
 }
 
 /// The export a `Root.a.b` receiver's module gives `callee`.

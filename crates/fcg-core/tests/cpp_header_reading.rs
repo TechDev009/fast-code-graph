@@ -30,3 +30,18 @@ fn an_attribute_after_an_export_macro_keeps_the_class() {
     let outline = format!("{entries:?}");
     assert!(outline.contains("Result"), "{outline}");
 }
+
+#[test]
+fn attribute_macros_ahead_of_a_return_type_keep_the_function() {
+    let dir = TempDir::new().expect("tempdir");
+    let header = "#include <string>\nnamespace kit {\nclass App {\n public:\n  KIT_NODISCARD const std::string &get_names() const { return n_; }\n  std::string n_;\n};\nKIT_NODISCARD KIT_INLINE std::size_t close_sequence(int a) { return a; }\n}\n";
+    std::fs::write(dir.path().join("kit.hpp"), header).expect("write");
+    let engine = Engine::open(dir.path()).expect("open");
+    engine.sync().expect("sync");
+
+    let entries = engine.outline(&["kit.hpp".to_owned()], 3).expect("outline");
+
+    let outline = format!("{entries:?}");
+    assert!(outline.contains("get_names"), "{outline}");
+    assert!(outline.contains("close_sequence"), "{outline}");
+}
