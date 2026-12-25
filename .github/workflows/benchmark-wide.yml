@@ -26,29 +26,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed 9837d30ed162e678d7c0ab002e178dbe1c6b0fe2, the commit
+        # Drawn by bench/ci/wide.py with seed b9dd5ff09564757332560c1a69eeda725ec82622, the commit
         # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
         include:
-          - { name: typescript-table, repo: TanStack/table, sha: db2f7bde8377c5aadd02e3003b704c345ecbfcb4, dir: ., exts: "ts,tsx" }
-          - { name: javascript-lodash, repo: lodash/lodash, sha: 2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8, dir: ., exts: "js" }
-          - { name: javascript-jquery, repo: jquery/jquery, sha: 1bb74a971d615351d3b9af62ef8a0f0e4b1a6286, dir: ., exts: "js" }
-          - { name: rust-tonic, repo: hyperium/tonic, sha: ab9cc708ddfc447296b7b563f19df389bc8ee88d, dir: ., exts: "rs" }
-          - { name: python-sqlalchemy, repo: sqlalchemy/sqlalchemy, sha: ee6b3f96209770b7f491e0d87604255829d666c9, dir: ., exts: "py" }
-          - { name: go-fiber, repo: gofiber/fiber, sha: 7af275fb055d313c5a93df376c1cc71c7ca0602b, dir: ., exts: "go" }
-          - { name: java-commons-collections, repo: apache/commons-collections, sha: 6222b1249370c1d808dd2729cd6c50732d6f0b5c, dir: ., exts: "java" }
-          - { name: c-cJSON, repo: DaveGamble/cJSON, sha: 6d9f2443ab071f86e5d9b43025a40929ec41c46c, dir: ., exts: "c,h" }
-          - { name: c-libuv, repo: libuv/libuv, sha: 44a28327d156ae18ef3787ff6abae544d40c810b, dir: ., exts: "c,h" }
-          - { name: cpp-yaml-cpp, repo: jbeder/yaml-cpp, sha: fce6a3c2ead8ac4146e7f6345f8e34b63f989311, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: csharp-Polly, repo: App-vNext/Polly, sha: 2f2627dd1dc7e28d3112aef375ad55f4152c45fb, dir: ., exts: "cs" }
-          - { name: ruby-capybara, repo: teamcapybara/capybara, sha: d9ae2d5b49aa0849205a86d2ac104cc4126e42c5, dir: ., exts: "rb" }
-          - { name: php-dbal, repo: doctrine/dbal, sha: fd057a9c6c91a20d80cee7da3153b29005bf7491, dir: ., exts: "php" }
-          - { name: php-PHP-Parser, repo: nikic/PHP-Parser, sha: de4244d3d60edae5f385335541c455da9335fefd, dir: ., exts: "php" }
-          - { name: kotlin-detekt, repo: detekt/detekt, sha: d8ea649f0970a2b0b2ecdfd5e95d17a700220550, dir: ., exts: "kt" }
-          - { name: kotlin-leakcanary, repo: square/leakcanary, sha: d130713b7902f622e8c964978a5c82b1a672d063, dir: ., exts: "kt" }
-          - { name: swift-swift-collections, repo: apple/swift-collections, sha: c423e344e9d88520855da70b8e51c38624895e8b, dir: ., exts: "swift" }
-          - { name: scala-cats-effect, repo: typelevel/cats-effect, sha: afba15130295eabd94cfebfbbc02471f5416e7f4, dir: ., exts: "scala" }
-          - { name: scala-scalafmt, repo: scalameta/scalafmt, sha: fb6c037fc0235c288b56117bf7863c6718af3022, dir: ., exts: "scala" }
-          - { name: lua-which-key.nvim, repo: folke/which-key.nvim, sha: 3aab2147e74890957785941f0c1ad87d0a44c15a, dir: ., exts: "lua" }
+          - { name: typescript-swr, repo: vercel/swr, sha: 8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f, dir: ., exts: "ts,tsx" }
+          - { name: javascript-koa, repo: koajs/koa, sha: 87a110705c2e108d30cc87bb8e4468eb34904e45, dir: ., exts: "js" }
+          - { name: rust-anyhow, repo: dtolnay/anyhow, sha: cc48547d550d5af399e0eab1a09e4f302ed86f5e, dir: ., exts: "rs" }
+          - { name: python-black, repo: psf/black, sha: 5e66582788b1b7f418060f8b1ed60b8c10019237, dir: ., exts: "py" }
+          - { name: go-logrus, repo: sirupsen/logrus, sha: 4d34fabd0cbaa2c5a8b0d2cb21ad7adc7ffc23f8, dir: ., exts: "go" }
+          - { name: go-cli, repo: urfave/cli, sha: 7756aea9065cf8fbf46957908e5a1eba42356317, dir: ., exts: "go" }
+          - { name: java-RxJava, repo: ReactiveX/RxJava, sha: 19138f99b45851f534cad7b3dfb370c26b053c45, dir: ., exts: "java" }
+          - { name: java-jsoup, repo: jhy/jsoup, sha: d90d57521d931db7bf7ee464a4c0a1a9293db088, dir: ., exts: "java" }
+          - { name: c-zlib, repo: madler/zlib, sha: 3a4e51569cbdf19726935cd308e69d395d051935, dir: ., exts: "c,h" }
+          - { name: c-lz4, repo: lz4/lz4, sha: e77959bd33ba139156219bbe939206564062a5b3, dir: ., exts: "c,h" }
+          - { name: cpp-glog, repo: google/glog, sha: 53d58e4531c7c90f71ddab503d915e027432447a, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-CsvHelper, repo: JoshClose/CsvHelper, sha: 85f60c5ea6c117c9473788aeb79217231921a717, dir: ., exts: "cs" }
+          - { name: ruby-grape, repo: ruby-grape/grape, sha: 30746567120b7997e36fe9518f9846288d2bbb3d, dir: ., exts: "rb" }
+          - { name: php-Carbon, repo: briannesbitt/Carbon, sha: 34010a22ab90e7d8d909d96562591994fbc0d523, dir: ., exts: "php" }
+          - { name: php-phpdotenv, repo: vlucas/phpdotenv, sha: ba37876e98122ca15151247ce1187d20ee8bf4e0, dir: ., exts: "php" }
+          - { name: kotlin-dokka, repo: Kotlin/dokka, sha: 256747aac00dd3d3a4465723a84ce47a6e05c33a, dir: ., exts: "kt" }
+          - { name: swift-hummingbird, repo: hummingbird-project/hummingbird, sha: 036fe3db752b5b48fa207b36f7834d27275605db, dir: ., exts: "swift" }
+          - { name: scala-skunk, repo: typelevel/skunk, sha: 1045d3b2317ed21d7554c92676cc77edb3d1cd18, dir: ., exts: "scala" }
+          - { name: lua-neo-tree.nvim, repo: nvim-neo-tree/neo-tree.nvim, sha: 0375b1b63cf86310840abe85cd55aa2a4317bba3, dir: ., exts: "lua" }
+          - { name: lua-luarocks, repo: luarocks/luarocks, sha: 85bfe36c812465b2f377877939d884a4db829a25, dir: ., exts: "lua" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
