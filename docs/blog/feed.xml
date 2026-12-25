@@ -1,12 +1,19 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>https://techdev009.github.io/fast-code-graph/blog/</id>
   <title>Fast Code Graph releases</title>
-  <updated>2026-12-25T15:25:47Z</updated>
+  <updated>2026-12-25T16:31:02Z</updated>
   <link rel="self" href="https://techdev009.github.io/fast-code-graph/blog/feed.xml" />
   <link href="https://techdev009.github.io/fast-code-graph/blog/" />
   <author>
     <name>Fast Code Graph</name>
   </author>
+  <entry>
+    <title>v0.14.0 - What's new in FCG v0.14.0</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.14.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.14.0.html" />
+    <updated>2026-12-25T16:31:02Z</updated>
+    <summary>fcg lsp serve can check a whole workspace for editor clients: lsp/workspaceOpen starts the language servers and checks files in the background, lsp/workspaceDiagnostics pages...</summary>
+  </entry>
   <entry>
     <title>v0.13.0 - What's new in FCG v0.13.0</title>
     <id>https://techdev009.github.io/fast-code-graph/blog/v0.13.0.html</id>
