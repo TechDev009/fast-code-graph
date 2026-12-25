@@ -94,22 +94,22 @@
       <rect x="196" y="51" width="232" height="10" rx="3" fill="#1c1c1f"/>
       <rect x="196" y="51" width="226.0" height="10" rx="3" fill="#52525b"/>
       <text x="508" y="61" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">97.4%</text>
-      <text x="24" y="85" fill="#bdbdc3">CodeGraph explore</text>
+      <text x="24" y="85" fill="#bdbdc3">Narsil (11/19)</text>
       <rect x="196" y="75" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="75" width="170.3" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="85" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">73.4%</text>
-      <text x="24" y="109" font-weight="600" fill="#ff814d">fcg explore</text>
+      <rect x="196" y="75" width="208.0" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="85" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">89.6%</text>
+      <text x="24" y="109" fill="#bdbdc3">codebase-memory (18/19)</text>
       <rect x="196" y="99" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="99" width="156.8" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="109" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">67.6%</text>
-      <text x="24" y="133" fill="#bdbdc3">Narsil (11/19)</text>
+      <rect x="196" y="99" width="207.9" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="109" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">89.6%</text>
+      <text x="24" y="133" fill="#bdbdc3">CodeGraph explore</text>
       <rect x="196" y="123" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="123" width="208.0" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="133" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">89.6%</text>
-      <text x="24" y="157" fill="#bdbdc3">codebase-memory (18/19)</text>
+      <rect x="196" y="123" width="170.3" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="133" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">73.4%</text>
+      <text x="24" y="157" font-weight="600" fill="#ff814d">fcg explore</text>
       <rect x="196" y="147" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="147" width="207.9" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="157" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">89.6%</text>
+      <rect x="196" y="147" width="156.8" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="157" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">67.6%</text>
     </g>
   </g>
 
