@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fast Code Graph - Local code intelligence for AI agents</title>
-  <meta name="description" content="Fast Code Graph indexed 20 repositories in 15.54 seconds. Give your AI agent a local code graph to trace calls, find definitions, and review changes.">
+  <meta name="description" content="Fast Code Graph indexed 19 repositories in 8.67 seconds. Give your AI agent a local code graph to trace calls, find definitions, and review changes.">
   <meta name="theme-color" content="#09090a">
   <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/">
   <meta property="og:url" content="https://techdev009.github.io/fast-code-graph/">
   <meta property="og:title" content="Fast Code Graph">
-  <meta property="og:description" content="FCG indexed 20 repositories in 15.54 seconds. Compare speed, memory, and caller accuracy across five local code intelligence tools.">
+  <meta property="og:description" content="FCG indexed 19 repositories in 8.67 seconds. Compare speed, memory, and caller accuracy across five local code intelligence tools.">
   <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/social-preview.png">
-  <meta property="og:image:alt" content="Fast Code Graph indexed 20 repositories in 15.54 seconds in its 15-language benchmark.">
+  <meta property="og:image:alt" content="Fast Code Graph indexed 19 repositories in 8.67 seconds in its 15-language benchmark.">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
@@ -77,7 +77,7 @@
         <div class="intro">
           <a class="release" href="blog/v0.13.0.html"><span>v0.13.0</span> Release notes <svg><use href="#arrow"/></svg></a>
           <h1 id="headline">Code intelligence<br>at full speed<span>.</span></h1>
-          <p>Fast Code Graph maps your codebase locally for AI agents. In our benchmark, it indexed <strong>20&nbsp;repositories in 15.54&nbsp;seconds.</strong></p>
+          <p>Fast Code Graph maps your codebase locally for AI agents. In our benchmark, it indexed <strong>19&nbsp;repositories in 8.67&nbsp;seconds.</strong></p>
           <div class="actions">
             <a class="primary" href="#install">Install FCG <svg><use href="#arrow"/></svg></a>
             <div class="command">
@@ -93,19 +93,19 @@
       <dl class="metrics">
         <div>
           <dt><svg><use href="#timer"/></svg> Indexing time</dt>
-          <dd>15.54<small>s</small><span>Across 20 repositories</span></dd>
+          <dd>8.67<small>s</small><span>Across 19 repositories</span></dd>
         </div>
         <div>
           <dt><svg><use href="#speed"/></svg> Indexing speed</dt>
-          <dd>7.44<small>×</small><span>Compared with CodeGraph</span></dd>
+          <dd>8.79<small>×</small><span>Compared with CodeGraph</span></dd>
         </div>
         <div>
           <dt><svg><use href="#target"/></svg> Caller precision</dt>
-          <dd>97.0<small>%</small><span>With fcg impact</span></dd>
+          <dd>98.8<small>%</small><span>With fcg impact</span></dd>
         </div>
         <div>
           <dt><svg><use href="#chip"/></svg> Peak memory</dt>
-          <dd>107<small> MB</small><span>Average per repository</span></dd>
+          <dd>54<small> MB</small><span>Average per repository</span></dd>
         </div>
       </dl>
     </section>
@@ -113,7 +113,7 @@
     <section class="wrap block" id="benchmarks">
       <p class="kicker">Benchmarks</p>
       <h2>Fastest index. Lowest peak memory.</h2>
-      <p class="lede">We ran five tools offline on 20 repositories and queried 763 functions across 15 languages. FCG finished indexing in 15.54 seconds and averaged 107 MB of peak memory per repository.</p>
+      <p class="lede">We ran five tools offline on 19 repositories and queried 645 functions across 15 languages. FCG finished indexing in 8.67 seconds and averaged 54 MB of peak memory per repository.</p>
       <div class="comparison panel" data-switcher>
         <div class="matchup" hidden>
           <label class="rival"><span id="subject">FCG</span> <span>vs</span>
@@ -129,8 +129,8 @@
             </span>
           </label>
           <p aria-live="polite" aria-atomic="true">
-            <span><strong id="factor">7.44×</strong> <span id="measure">the indexing speed</span></span>
-            <span><strong id="savings">85%</strong> <span id="cost">less peak memory</span></span>
+            <span><strong id="factor">8.79×</strong> <span id="measure">the indexing speed</span></span>
+            <span><strong id="savings">91%</strong> <span id="cost">less peak memory</span></span>
           </p>
         </div>
         <div class="tabs" role="group" aria-label="Compare benchmark metrics" hidden>
@@ -143,89 +143,89 @@
         </div>
         <div class="benchmark-panels">
           <figure id="time">
-            <figcaption><h3>Total indexing time</h3><p>Time to index all 20 repositories from scratch, using the median of three runs. Lower is better.</p></figcaption>
+            <figcaption><h3>Total indexing time</h3><p>Time to index all 19 repositories from scratch, using the median of three runs. Lower is better.</p></figcaption>
             <ol class="bars">
-              <li class="bar us"><span class="who">FCG</span><span class="track"><span class="fill" style="width:9.0%"></span></span><span class="val">15.54 s</span></li>
-              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:9.3%"></span></span><span class="val">16.05 s</span></li>
-              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:58.8%"></span></span><span class="val">101.37 s</span></li>
-              <li class="bar"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:67.2%"></span></span><span class="val">115.69 s</span></li>
-              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">172.27 s</span></li>
+              <li class="bar us"><span class="who">FCG</span><span class="track"><span class="fill" style="width:7.7%"></span></span><span class="val">8.67 s</span></li>
+              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:9.5%"></span></span><span class="val">10.75 s</span></li>
+              <li class="bar"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:67.7%"></span></span><span class="val">76.21 s</span></li>
+              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:72.3%"></span></span><span class="val">81.49 s</span></li>
+              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">112.63 s</span></li>
             </ol>
           </figure>
           <figure id="memory">
             <figcaption><h3>Peak memory</h3><p>Average peak resident memory per repository. Lower is better.</p></figcaption>
             <ol class="bars">
-              <li class="bar us"><span class="who">FCG</span><span class="track"><span class="fill" style="width:14.7%"></span></span><span class="val">107 MB</span></li>
-              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:18.8%"></span></span><span class="val">136 MB</span></li>
-              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:33.4%"></span></span><span class="val">243 MB</span></li>
-              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:34.3%"></span></span><span class="val">249 MB</span></li>
-              <li class="bar"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">725 MB</span></li>
+              <li class="bar us"><span class="who">FCG</span><span class="track"><span class="fill" style="width:9.4%"></span></span><span class="val">54 MB</span></li>
+              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:18.6%"></span></span><span class="val">106 MB</span></li>
+              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:37.4%"></span></span><span class="val">214 MB</span></li>
+              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:47.5%"></span></span><span class="val">272 MB</span></li>
+              <li class="bar"><span class="who">CodeGraph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">572 MB</span></li>
             </ol>
           </figure>
           <figure id="precision">
             <figcaption><h3>Caller precision</h3><p>Of the files returned, how many actually call the function? Higher is better.</p></figcaption>
             <ol class="bars">
-              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:97.0%"></span></span><span class="val">97.0%</span></li>
-              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:96.3%"></span></span><span class="val">96.3%</span></li>
-              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:93.2%"></span></span><span class="val">93.2%</span></li>
-              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:68.7%"></span></span><span class="val">68.7%</span></li>
-              <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:63.3%"></span></span><span class="val">63.3%</span></li>
-              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:94.7%"></span></span><span class="val">94.7% <small>11 of 20</small></span></li>
-              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:93.0%"></span></span><span class="val">93.0% <small>19 of 20</small></span></li>
+              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:98.8%"></span></span><span class="val">98.8%</span></li>
+              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:98.2%"></span></span><span class="val">98.2%</span></li>
+              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:97.4%"></span></span><span class="val">97.4%</span></li>
+              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:73.4%"></span></span><span class="val">73.4%</span></li>
+              <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:67.6%"></span></span><span class="val">67.6%</span></li>
+              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:89.6%"></span></span><span class="val">89.6% <small>11 of 19</small></span></li>
+              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:89.6%"></span></span><span class="val">89.6% <small>18 of 19</small></span></li>
             </ol>
           </figure>
           <figure id="recall">
             <figcaption><h3>Caller recall</h3><p>Of the files that call the function, how many did the tool find? Higher is better.</p></figcaption>
             <ol class="bars">
-              <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:84.9%"></span></span><span class="val">84.9%</span></li>
-              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:80.8%"></span></span><span class="val">80.8%</span></li>
-              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:80.3%"></span></span><span class="val">80.3%</span></li>
-              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:79.3%"></span></span><span class="val">79.3%</span></li>
-              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:79.1%"></span></span><span class="val">79.1%</span></li>
-              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:63.5%"></span></span><span class="val">63.5%</span></li>
-              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:29.6%"></span></span><span class="val">29.6%</span></li>
+              <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:90.1%"></span></span><span class="val">90.1%</span></li>
+              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:87.5%"></span></span><span class="val">87.5%</span></li>
+              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:80.1%"></span></span><span class="val">80.1%</span></li>
+              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:79.4%"></span></span><span class="val">79.4%</span></li>
+              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:66.9%"></span></span><span class="val">66.9%</span></li>
+              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:57.6%"></span></span><span class="val">57.6%</span></li>
+              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:25.2%"></span></span><span class="val">25.2%</span></li>
             </ol>
           </figure>
           <figure id="tokens">
             <figcaption><h3>Tokens per answer</h3><p>How much context the agent reads for each query. Lower is better.</p></figcaption>
             <ol class="bars">
-              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:4.3%"></span></span><span class="val">36</span></li>
-              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:6.7%"></span></span><span class="val">57</span></li>
-              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:6.9%"></span></span><span class="val">58</span></li>
-              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:13.5%"></span></span><span class="val">115</span></li>
-              <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:37.3%"></span></span><span class="val">316</span></li>
-              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:46.3%"></span></span><span class="val">393</span></li>
-              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">849</span></li>
+              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:4.8%"></span></span><span class="val">33</span></li>
+              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:7.4%"></span></span><span class="val">51</span></li>
+              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:7.7%"></span></span><span class="val">53</span></li>
+              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:15.2%"></span></span><span class="val">104</span></li>
+              <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:44.0%"></span></span><span class="val">302</span></li>
+              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:54.0%"></span></span><span class="val">371</span></li>
+              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:100.0%"></span></span><span class="val">686</span></li>
             </ol>
           </figure>
           <figure id="source">
             <figcaption><h3>Source retrieval</h3><p>How often the answer includes the requested function body. Higher is better.</p></figcaption>
             <ol class="bars">
-              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:97.3%"></span></span><span class="val">97.3%</span></li>
-              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:94.3%"></span></span><span class="val">94.3%</span></li>
-              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:93.1%"></span></span><span class="val">93.1%</span></li>
+              <li class="bar"><span class="who">CodeGraph explore</span><span class="track"><span class="fill" style="width:96.6%"></span></span><span class="val">96.6%</span></li>
+              <li class="bar us"><span class="who">fcg impact</span><span class="track"><span class="fill" style="width:93.7%"></span></span><span class="val">93.7%</span></li>
               <li class="bar us"><span class="who">fcg explore</span><span class="track"><span class="fill" style="width:93.1%"></span></span><span class="val">93.1%</span></li>
-              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:88.1%"></span></span><span class="val">88.1%</span></li>
-              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:83.0%"></span></span><span class="val">83.0%</span></li>
-              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:80.4%"></span></span><span class="val">80.4%</span></li>
+              <li class="bar"><span class="who">CodeGraph callers</span><span class="track"><span class="fill" style="width:93.0%"></span></span><span class="val">93.0%</span></li>
+              <li class="bar"><span class="who">Narsil</span><span class="track"><span class="fill" style="width:81.6%"></span></span><span class="val">81.6%</span></li>
+              <li class="bar"><span class="who">code-review-graph</span><span class="track"><span class="fill" style="width:78.6%"></span></span><span class="val">78.6%</span></li>
+              <li class="bar"><span class="who">codebase-memory-mcp</span><span class="track"><span class="fill" style="width:75.0%"></span></span><span class="val">75.0%</span></li>
             </ol>
           </figure>
         </div>
       </div>
     <details>
       <summary>Where other tools do better</summary>
-      <p>Each count shows how many of the 20 repositories gave a tool a better result than <code>fcg impact</code>.</p>
+      <p>Each count shows how many of the 19 repositories gave a tool a better result than <code>fcg impact</code>.</p>
       <dl class="tradeoffs">
-        <dt>Higher recall</dt><dd>CodeGraph explore (11), CodeGraph callers (11), code-review-graph (10), codebase-memory-mcp (7), Narsil (3)</dd>
-        <dt>Higher precision</dt><dd>codebase-memory-mcp (7), code-review-graph (5), Narsil (4), CodeGraph callers (3)</dd>
-        <dt>More accurate source retrieval</dt><dd>CodeGraph explore (12), Narsil (9), CodeGraph callers (9), codebase-memory-mcp (5), code-review-graph (1)</dd>
-        <dt>Faster indexing</dt><dd>Narsil (7)</dd>
-        <dt>Shorter caller answers</dt><dd>Narsil (14), CodeGraph callers (12), codebase-memory-mcp (1)</dd>
-        <dt>Less memory</dt><dd>Narsil (3), code-review-graph (1)</dd>
-        <dt>Smaller index on disk</dt><dd>Narsil (20), CodeGraph explore (2), CodeGraph callers (2)</dd>
-        <dt>Smaller tool schema</dt><dd>CodeGraph explore (20)</dd>
+        <dt>Higher recall</dt><dd>CodeGraph explore (7), CodeGraph callers (5), code-review-graph (5), codebase-memory-mcp (3), Narsil (1)</dd>
+        <dt>Higher precision</dt><dd>code-review-graph (2), Narsil (2), CodeGraph callers (1), codebase-memory-mcp (1)</dd>
+        <dt>More accurate source retrieval</dt><dd>CodeGraph explore (10), CodeGraph callers (8), Narsil (6), codebase-memory-mcp (5), code-review-graph (4)</dd>
+        <dt>Faster indexing</dt><dd>Narsil (3)</dd>
+        <dt>Shorter caller answers</dt><dd>Narsil (15), CodeGraph callers (10)</dd>
+        <dt>Less memory</dt><dd>Narsil (1)</dd>
+        <dt>Smaller index on disk</dt><dd>Narsil (19)</dd>
+        <dt>Smaller tool schema</dt><dd>CodeGraph explore (19)</dd>
       </dl>
-      <p>FCG's caller recall trailed CodeGraph callers by at least 10 percentage points on Lua (42% vs. 84%), Swift (70% vs. 94%), TypeScript (75% vs. 92%), and Scala (70% vs. 83%).</p>
+      <p>FCG's caller recall trailed CodeGraph callers by at least 10 percentage points on Python (76% vs. 91%).</p>
     </details>
     <details>
       <summary>Results by language and repository</summary>
@@ -233,130 +233,129 @@
       <h3>Caller recall by language</h3>
       <div class="table" tabindex="0" role="region" aria-label="Caller recall by language"><table><thead>
         <tr><th scope="col">Language (repos)</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody>
-        <tr><th scope="row">C (1)</th><td>86%</td><td>91%</td><td>88%</td><td>90%</td><td>96%</td><td>27%</td><td>97%</td></tr>
-        <tr><th scope="row">C# (1)</th><td>81%</td><td>64%</td><td>89%</td><td>65%</td><td>37%</td><td>49%</td><td>6%</td></tr>
-        <tr><th scope="row">C++ (1)</th><td>92%</td><td>100%</td><td>92%</td><td>100%</td><td>16%</td><td>29%</td><td>37%</td></tr>
-        <tr><th scope="row">Go (1)</th><td>91%</td><td>98%</td><td>95%</td><td>97%</td><td>100%</td><td>0%</td><td>68%</td></tr>
-        <tr><th scope="row">Java (2)</th><td>85%</td><td>76%</td><td>89%</td><td>78%</td><td>80%</td><td>86%</td><td>0%</td></tr>
-        <tr><th scope="row">JavaScript (2)</th><td>80%</td><td>73%</td><td>85%</td><td>71%</td><td>82%</td><td>60%</td><td>42%</td></tr>
-        <tr><th scope="row">Kotlin (2)</th><td>90%</td><td>92%</td><td>94%</td><td>93%</td><td>92%</td><td>94%</td><td>0%</td></tr>
-        <tr><th scope="row">Lua (1)</th><td>42%</td><td>84%</td><td>56%</td><td>88%</td><td>95%</td><td>0%</td><td>0%</td></tr>
-        <tr><th scope="row">PHP (1)</th><td>59%</td><td>59%</td><td>82%</td><td>78%</td><td>98%</td><td>69%</td><td>0%</td></tr>
-        <tr><th scope="row">Python (2)</th><td>89%</td><td>89%</td><td>92%</td><td>90%</td><td>87%</td><td>78%</td><td>53%</td></tr>
-        <tr><th scope="row">Ruby (2)</th><td>73%</td><td>38%</td><td>75%</td><td>40%</td><td>65%</td><td>85%</td><td>0%</td></tr>
-        <tr><th scope="row">Rust (1)</th><td>82%</td><td>84%</td><td>87%</td><td>85%</td><td>79%</td><td>81%</td><td>91%</td></tr>
-        <tr><th scope="row">Scala (1)</th><td>70%</td><td>83%</td><td>76%</td><td>84%</td><td>100%</td><td>82%</td><td>93%</td></tr>
-        <tr><th scope="row">Swift (1)</th><td>70%</td><td>94%</td><td>78%</td><td>94%</td><td>96%</td><td>59%</td><td>0%</td></tr>
-        <tr><th scope="row">TypeScript (1)</th><td>75%</td><td>92%</td><td>86%</td><td>82%</td><td>86%</td><td>69%</td><td>9%</td></tr></tbody>
+        <tr><th scope="row">C (1)</th><td>100%</td><td>100%</td><td>100%</td><td>100%</td><td>100%</td><td>12%</td><td>100%</td></tr>
+        <tr><th scope="row">C++ (2)</th><td>91%</td><td>86%</td><td>91%</td><td>87%</td><td>16%</td><td>62%</td><td>48%</td></tr>
+        <tr><th scope="row">C# (2)</th><td>87%</td><td>72%</td><td>89%</td><td>72%</td><td>40%</td><td>58%</td><td>10%</td></tr>
+        <tr><th scope="row">Go (1)</th><td>100%</td><td>100%</td><td>100%</td><td>100%</td><td>100%</td><td>6%</td><td>31%</td></tr>
+        <tr><th scope="row">Java (2)</th><td>97%</td><td>90%</td><td>96%</td><td>88%</td><td>83%</td><td>84%</td><td>0%</td></tr>
+        <tr><th scope="row">JavaScript (1)</th><td>61%</td><td>59%</td><td>72%</td><td>62%</td><td>43%</td><td>6%</td><td>0%</td></tr>
+        <tr><th scope="row">Kotlin (1)</th><td>94%</td><td>78%</td><td>100%</td><td>91%</td><td>84%</td><td>88%</td><td>0%</td></tr>
+        <tr><th scope="row">Lua (1)</th><td>96%</td><td>89%</td><td>100%</td><td>89%</td><td>20%</td><td>0%</td><td>0%</td></tr>
+        <tr><th scope="row">PHP (1)</th><td>88%</td><td>88%</td><td>92%</td><td>90%</td><td>96%</td><td>88%</td><td>0%</td></tr>
+        <tr><th scope="row">Python (1)</th><td>76%</td><td>91%</td><td>87%</td><td>89%</td><td>76%</td><td>90%</td><td>45%</td></tr>
+        <tr><th scope="row">Ruby (2)</th><td>83%</td><td>34%</td><td>83%</td><td>32%</td><td>83%</td><td>61%</td><td>0%</td></tr>
+        <tr><th scope="row">Rust (1)</th><td>70%</td><td>75%</td><td>70%</td><td>75%</td><td>25%</td><td>35%</td><td>75%</td></tr>
+        <tr><th scope="row">Scala (1)</th><td>91%</td><td>84%</td><td>91%</td><td>84%</td><td>100%</td><td>96%</td><td>85%</td></tr>
+        <tr><th scope="row">Swift (1)</th><td>84%</td><td>89%</td><td>89%</td><td>91%</td><td>94%</td><td>68%</td><td>0%</td></tr>
+        <tr><th scope="row">TypeScript (1)</th><td>86%</td><td>94%</td><td>92%</td><td>94%</td><td>89%</td><td>77%</td><td>29%</td></tr></tbody>
       </table></div>
       <h3>Caller precision by language</h3>
       <div class="table" tabindex="0" role="region" aria-label="Caller precision by language"><table><thead>
         <tr><th scope="col">Language (repos)</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody>
-        <tr><th scope="row">C (1)</th><td>100%</td><td>95%</td><td>68%</td><td>76%</td><td>100%</td><td>30%</td><td>100%</td></tr>
-        <tr><th scope="row">C# (1)</th><td>100%</td><td>100%</td><td>59%</td><td>67%</td><td>100%</td><td>100%</td><td>88%</td></tr>
-        <tr><th scope="row">C++ (1)</th><td>100%</td><td>94%</td><td>68%</td><td>71%</td><td>28%</td><td>80%</td><td>100%</td></tr>
-        <tr><th scope="row">Go (1)</th><td>93%</td><td>92%</td><td>61%</td><td>66%</td><td>91%</td><td>100%</td><td>92%</td></tr>
-        <tr><th scope="row">Java (2)</th><td>100%</td><td>100%</td><td>71%</td><td>80%</td><td>100%</td><td>100%</td><td>n/a</td></tr>
-        <tr><th scope="row">JavaScript (2)</th><td>90%</td><td>89%</td><td>54%</td><td>56%</td><td>90%</td><td>94%</td><td>82%</td></tr>
-        <tr><th scope="row">Kotlin (2)</th><td>99%</td><td>98%</td><td>51%</td><td>63%</td><td>98%</td><td>98%</td><td>n/a</td></tr>
-        <tr><th scope="row">Lua (1)</th><td>100%</td><td>96%</td><td>52%</td><td>87%</td><td>97%</td><td>n/a</td><td>n/a</td></tr>
-        <tr><th scope="row">PHP (1)</th><td>100%</td><td>100%</td><td>78%</td><td>77%</td><td>100%</td><td>100%</td><td>n/a</td></tr>
-        <tr><th scope="row">Python (2)</th><td>98%</td><td>97%</td><td>70%</td><td>79%</td><td>100%</td><td>100%</td><td>100%</td></tr>
-        <tr><th scope="row">Ruby (2)</th><td>98%</td><td>98%</td><td>65%</td><td>58%</td><td>94%</td><td>96%</td><td>n/a</td></tr>
-        <tr><th scope="row">Rust (1)</th><td>99%</td><td>100%</td><td>70%</td><td>73%</td><td>100%</td><td>100%</td><td>100%</td></tr>
-        <tr><th scope="row">Scala (1)</th><td>97%</td><td>98%</td><td>60%</td><td>62%</td><td>98%</td><td>98%</td><td>98%</td></tr>
-        <tr><th scope="row">Swift (1)</th><td>100%</td><td>100%</td><td>67%</td><td>64%</td><td>100%</td><td>100%</td><td>n/a</td></tr>
-        <tr><th scope="row">TypeScript (1)</th><td>80%</td><td>85%</td><td>59%</td><td>59%</td><td>85%</td><td>83%</td><td>100%</td></tr></tbody>
+        <tr><th scope="row">C (1)</th><td>100%</td><td>100%</td><td>75%</td><td>85%</td><td>100%</td><td>7%</td><td>100%</td></tr>
+        <tr><th scope="row">C++ (2)</th><td>91%</td><td>90%</td><td>70%</td><td>79%</td><td>97%</td><td>91%</td><td>94%</td></tr>
+        <tr><th scope="row">C# (2)</th><td>100%</td><td>100%</td><td>58%</td><td>63%</td><td>100%</td><td>100%</td><td>100%</td></tr>
+        <tr><th scope="row">Go (1)</th><td>100%</td><td>100%</td><td>70%</td><td>77%</td><td>100%</td><td>69%</td><td>100%</td></tr>
+        <tr><th scope="row">Java (2)</th><td>100%</td><td>98%</td><td>66%</td><td>74%</td><td>97%</td><td>100%</td><td>n/a</td></tr>
+        <tr><th scope="row">JavaScript (1)</th><td>100%</td><td>100%</td><td>70%</td><td>81%</td><td>89%</td><td>75%</td><td>0%</td></tr>
+        <tr><th scope="row">Kotlin (1)</th><td>100%</td><td>100%</td><td>85%</td><td>68%</td><td>100%</td><td>100%</td><td>n/a</td></tr>
+        <tr><th scope="row">Lua (1)</th><td>100%</td><td>99%</td><td>70%</td><td>76%</td><td>100%</td><td>n/a</td><td>n/a</td></tr>
+        <tr><th scope="row">PHP (1)</th><td>100%</td><td>100%</td><td>68%</td><td>83%</td><td>100%</td><td>100%</td><td>n/a</td></tr>
+        <tr><th scope="row">Python (1)</th><td>100%</td><td>100%</td><td>68%</td><td>84%</td><td>100%</td><td>98%</td><td>100%</td></tr>
+        <tr><th scope="row">Ruby (2)</th><td>99%</td><td>94%</td><td>65%</td><td>69%</td><td>97%</td><td>98%</td><td>n/a</td></tr>
+        <tr><th scope="row">Rust (1)</th><td>100%</td><td>100%</td><td>62%</td><td>78%</td><td>100%</td><td>100%</td><td>100%</td></tr>
+        <tr><th scope="row">Scala (1)</th><td>99%</td><td>100%</td><td>65%</td><td>63%</td><td>97%</td><td>98%</td><td>99%</td></tr>
+        <tr><th scope="row">Swift (1)</th><td>99%</td><td>97%</td><td>58%</td><td>62%</td><td>99%</td><td>88%</td><td>n/a</td></tr>
+        <tr><th scope="row">TypeScript (1)</th><td>100%</td><td>92%</td><td>75%</td><td>70%</td><td>97%</td><td>100%</td><td>100%</td></tr></tbody>
       </table></div>
       <h3>Caller recall by repository</h3>
       <div class="table" tabindex="0" role="region" aria-label="Caller recall by repository"><table><thead>
         <tr><th scope="col">Repository</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody>
-        <tr><th scope="row">curl (C)</th><td>86.3%</td><td>91.3%</td><td>88.2%</td><td>90.0%</td><td>95.5%</td><td>27.0%</td><td>97.4%</td></tr>
-        <tr><th scope="row">AutoFixture (C#)</th><td>81.0%</td><td>64.4%</td><td>88.7%</td><td>65.3%</td><td>37.0%</td><td>49.2%</td><td>6.1%</td></tr>
-        <tr><th scope="row">re2 (C++)</th><td>91.5%</td><td>100.0%</td><td>91.5%</td><td>100.0%</td><td>16.5%</td><td>29.3%</td><td>36.7%</td></tr>
-        <tr><th scope="row">zap (Go)</th><td>91.0%</td><td>97.6%</td><td>95.4%</td><td>97.2%</td><td>100.0%</td><td>0.5%</td><td>67.8%</td></tr>
-        <tr><th scope="row">gson (Java)</th><td>84.9%</td><td>76.1%</td><td>91.1%</td><td>80.0%</td><td>78.0%</td><td>83.3%</td><td>0.0%</td></tr>
-        <tr><th scope="row">retrofit (Java)</th><td>84.4%</td><td>75.5%</td><td>87.2%</td><td>76.8%</td><td>81.0%</td><td>87.7%</td><td>0.0%</td></tr>
-        <tr><th scope="row">moment (JavaScript)</th><td>68.2%</td><td>67.1%</td><td>74.3%</td><td>60.9%</td><td>71.4%</td><td>67.1%</td><td>46.7%</td></tr>
-        <tr><th scope="row">pdf.js (JavaScript)</th><td>92.5%</td><td>78.8%</td><td>96.2%</td><td>81.2%</td><td>92.5%</td><td>52.5%</td><td>37.1%</td></tr>
-        <tr><th scope="row">ktor (Kotlin)</th><td>85.4%</td><td>91.8%</td><td>92.5%</td><td>92.7%</td><td>90.6%</td><td>91.2%</td><td>0.0%</td></tr>
-        <tr><th scope="row">okio (Kotlin)</th><td>95.0%</td><td>92.5%</td><td>95.8%</td><td>92.5%</td><td>93.4%</td><td>97.5%</td><td>0.0%</td></tr>
-        <tr><th scope="row">snacks.nvim (Lua)</th><td>42.1%</td><td>83.8%</td><td>56.3%</td><td>88.2%</td><td>95.0%</td><td>0.0%</td><td>0.0%</td></tr>
-        <tr><th scope="row">flysystem (PHP)</th><td>59.2%</td><td>59.4%</td><td>82.0%</td><td>77.7%</td><td>98.1%</td><td>69.0%</td><td>0.0%</td></tr>
-        <tr><th scope="row">aiohttp (Python)</th><td>90.8%</td><td>87.0%</td><td>91.1%</td><td>88.6%</td><td>82.9%</td><td>73.9%</td><td>26.1%</td></tr>
-        <tr><th scope="row">fastapi (Python)</th><td>87.6%</td><td>90.1%</td><td>92.1%</td><td>90.4%</td><td>91.9%</td><td>82.3%</td><td>80.0%</td></tr>
-        <tr><th scope="row">devise (Ruby)</th><td>74.0%</td><td>40.1%</td><td>76.9%</td><td>42.0%</td><td>67.4%</td><td>86.2%</td><td>0.0%</td></tr>
-        <tr><th scope="row">jekyll (Ruby)</th><td>71.2%</td><td>36.7%</td><td>72.5%</td><td>37.9%</td><td>62.4%</td><td>83.9%</td><td>0.0%</td></tr>
-        <tr><th scope="row">bat (Rust)</th><td>82.0%</td><td>83.8%</td><td>87.0%</td><td>85.0%</td><td>79.2%</td><td>80.6%</td><td>91.2%</td></tr>
-        <tr><th scope="row">fs2 (Scala)</th><td>70.1%</td><td>83.1%</td><td>75.5%</td><td>83.5%</td><td>100.0%</td><td>82.1%</td><td>93.1%</td></tr>
-        <tr><th scope="row">RxSwift (Swift)</th><td>69.6%</td><td>94.4%</td><td>78.2%</td><td>93.9%</td><td>96.1%</td><td>58.7%</td><td>0.0%</td></tr>
-        <tr><th scope="row">typeorm (TypeScript)</th><td>74.7%</td><td>91.8%</td><td>86.1%</td><td>81.9%</td><td>86.5%</td><td>68.9%</td><td>8.8%</td></tr></tbody>
+        <tr><th scope="row">nghttp2 (C)</th><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>11.8%</td><td>100.0%</td></tr>
+        <tr><th scope="row">argparse (C++)</th><td>100.0%</td><td>82.7%</td><td>100.0%</td><td>82.7%</td><td>8.2%</td><td>100.0%</td><td>48.2%</td></tr>
+        <tr><th scope="row">cereal (C++)</th><td>82.5%</td><td>89.2%</td><td>82.5%</td><td>90.4%</td><td>23.3%</td><td>24.2%</td><td>47.5%</td></tr>
+        <tr><th scope="row">NLog (C#)</th><td>91.9%</td><td>86.6%</td><td>92.6%</td><td>86.7%</td><td>49.9%</td><td>66.7%</td><td>11.0%</td></tr>
+        <tr><th scope="row">fluentassertions (C#)</th><td>81.2%</td><td>57.5%</td><td>85.6%</td><td>57.5%</td><td>30.3%</td><td>48.4%</td><td>8.0%</td></tr>
+        <tr><th scope="row">validator (Go)</th><td>100.0%</td><td>100.0%</td><td>100.0%</td><td>99.8%</td><td>100.0%</td><td>5.8%</td><td>30.8%</td></tr>
+        <tr><th scope="row">jackson-core (Java)</th><td>97.6%</td><td>90.7%</td><td>97.6%</td><td>90.7%</td><td>88.1%</td><td>98.6%</td><td>0.0%</td></tr>
+        <tr><th scope="row">resilience4j (Java)</th><td>96.6%</td><td>88.3%</td><td>94.4%</td><td>86.2%</td><td>78.8%</td><td>69.1%</td><td>0.0%</td></tr>
+        <tr><th scope="row">joi (JavaScript)</th><td>61.3%</td><td>58.6%</td><td>71.8%</td><td>61.8%</td><td>43.0%</td><td>5.8%</td><td>0.0%</td></tr>
+        <tr><th scope="row">turbine (Kotlin)</th><td>93.8%</td><td>78.1%</td><td>100.0%</td><td>90.6%</td><td>84.4%</td><td>87.5%</td><td>0.0%</td></tr>
+        <tr><th scope="row">oil.nvim (Lua)</th><td>96.4%</td><td>88.9%</td><td>99.6%</td><td>88.9%</td><td>20.0%</td><td>0.0%</td><td>0.0%</td></tr>
+        <tr><th scope="row">utils (PHP)</th><td>88.0%</td><td>88.0%</td><td>92.0%</td><td>90.0%</td><td>96.0%</td><td>88.0%</td><td>0.0%</td></tr>
+        <tr><th scope="row">loguru (Python)</th><td>76.2%</td><td>91.4%</td><td>86.7%</td><td>89.2%</td><td>75.7%</td><td>89.9%</td><td>44.8%</td></tr>
+        <tr><th scope="row">factory_bot (Ruby)</th><td>92.3%</td><td>32.3%</td><td>92.3%</td><td>29.1%</td><td>86.9%</td><td>66.9%</td><td>0.0%</td></tr>
+        <tr><th scope="row">thor (Ruby)</th><td>73.3%</td><td>35.2%</td><td>73.8%</td><td>35.6%</td><td>78.8%</td><td>55.0%</td><td>0.0%</td></tr>
+        <tr><th scope="row">log (Rust)</th><td>70.0%</td><td>75.0%</td><td>70.0%</td><td>75.0%</td><td>25.0%</td><td>35.0%</td><td>75.0%</td></tr>
+        <tr><th scope="row">scalaz (Scala)</th><td>91.2%</td><td>83.8%</td><td>91.2%</td><td>83.8%</td><td>100.0%</td><td>96.2%</td><td>85.4%</td></tr>
+        <tr><th scope="row">GRDB.swift (Swift)</th><td>83.9%</td><td>89.1%</td><td>89.4%</td><td>90.8%</td><td>93.9%</td><td>67.9%</td><td>0.0%</td></tr>
+        <tr><th scope="row">rxjs (TypeScript)</th><td>86.5%</td><td>94.0%</td><td>91.9%</td><td>93.8%</td><td>88.8%</td><td>76.8%</td><td>28.9%</td></tr></tbody>
       </table></div>
       <h3>Caller precision by repository</h3>
       <div class="table" tabindex="0" role="region" aria-label="Caller precision by repository"><table><thead>
         <tr><th scope="col">Repository</th><th scope="col">fcg impact</th><th scope="col">CodeGraph callers</th><th scope="col">fcg explore</th><th scope="col">CodeGraph explore</th><th scope="col">code-review-graph</th><th scope="col">codebase-memory-mcp</th><th scope="col">Narsil</th></tr></thead><tbody>
-        <tr><th scope="row">curl (C)</th><td>100.0%</td><td>95.4%</td><td>67.6%</td><td>75.8%</td><td>100.0%</td><td>29.8%</td><td>100.0%</td></tr>
-        <tr><th scope="row">AutoFixture (C#)</th><td>100.0%</td><td>100.0%</td><td>58.8%</td><td>66.9%</td><td>100.0%</td><td>100.0%</td><td>87.5%</td></tr>
-        <tr><th scope="row">re2 (C++)</th><td>100.0%</td><td>93.5%</td><td>67.7%</td><td>70.8%</td><td>27.6%</td><td>80.5%</td><td>100.0%</td></tr>
-        <tr><th scope="row">zap (Go)</th><td>93.1%</td><td>92.2%</td><td>60.9%</td><td>65.7%</td><td>91.2%</td><td>100.0%</td><td>91.5%</td></tr>
-        <tr><th scope="row">gson (Java)</th><td>100.0%</td><td>100.0%</td><td>72.9%</td><td>81.2%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
-        <tr><th scope="row">retrofit (Java)</th><td>100.0%</td><td>100.0%</td><td>69.2%</td><td>79.2%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
-        <tr><th scope="row">moment (JavaScript)</th><td>92.9%</td><td>92.9%</td><td>52.1%</td><td>44.2%</td><td>93.8%</td><td>100.0%</td><td>83.3%</td></tr>
-        <tr><th scope="row">pdf.js (JavaScript)</th><td>86.9%</td><td>85.7%</td><td>56.5%</td><td>68.6%</td><td>86.7%</td><td>88.6%</td><td>81.4%</td></tr>
-        <tr><th scope="row">ktor (Kotlin)</th><td>97.4%</td><td>96.3%</td><td>49.1%</td><td>61.4%</td><td>96.7%</td><td>96.2%</td><td>n/a</td></tr>
-        <tr><th scope="row">okio (Kotlin)</th><td>100.0%</td><td>100.0%</td><td>53.7%</td><td>64.3%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
-        <tr><th scope="row">snacks.nvim (Lua)</th><td>100.0%</td><td>96.5%</td><td>52.3%</td><td>86.6%</td><td>97.4%</td><td>n/a</td><td>n/a</td></tr>
-        <tr><th scope="row">flysystem (PHP)</th><td>100.0%</td><td>100.0%</td><td>77.8%</td><td>76.9%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
-        <tr><th scope="row">aiohttp (Python)</th><td>97.0%</td><td>94.9%</td><td>70.8%</td><td>79.0%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr>
-        <tr><th scope="row">fastapi (Python)</th><td>100.0%</td><td>100.0%</td><td>68.8%</td><td>79.2%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr>
-        <tr><th scope="row">devise (Ruby)</th><td>97.5%</td><td>97.1%</td><td>65.8%</td><td>54.2%</td><td>90.7%</td><td>92.7%</td><td>n/a</td></tr>
-        <tr><th scope="row">jekyll (Ruby)</th><td>99.1%</td><td>98.4%</td><td>64.8%</td><td>61.0%</td><td>97.2%</td><td>98.5%</td><td>n/a</td></tr>
-        <tr><th scope="row">bat (Rust)</th><td>99.4%</td><td>99.5%</td><td>69.9%</td><td>73.2%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr>
-        <tr><th scope="row">fs2 (Scala)</th><td>97.4%</td><td>97.9%</td><td>60.5%</td><td>62.5%</td><td>97.5%</td><td>97.5%</td><td>97.8%</td></tr>
-        <tr><th scope="row">RxSwift (Swift)</th><td>100.0%</td><td>100.0%</td><td>67.4%</td><td>64.4%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
-        <tr><th scope="row">typeorm (TypeScript)</th><td>80.2%</td><td>85.4%</td><td>59.0%</td><td>59.2%</td><td>85.1%</td><td>82.9%</td><td>100.0%</td></tr></tbody>
+        <tr><th scope="row">nghttp2 (C)</th><td>100.0%</td><td>100.0%</td><td>75.4%</td><td>85.3%</td><td>100.0%</td><td>7.3%</td><td>100.0%</td></tr>
+        <tr><th scope="row">argparse (C++)</th><td>81.8%</td><td>79.7%</td><td>81.8%</td><td>79.7%</td><td>100.0%</td><td>81.8%</td><td>87.5%</td></tr>
+        <tr><th scope="row">cereal (C++)</th><td>100.0%</td><td>100.0%</td><td>58.4%</td><td>77.6%</td><td>94.2%</td><td>100.0%</td><td>100.0%</td></tr>
+        <tr><th scope="row">NLog (C#)</th><td>100.0%</td><td>100.0%</td><td>54.8%</td><td>58.6%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr>
+        <tr><th scope="row">fluentassertions (C#)</th><td>100.0%</td><td>100.0%</td><td>62.0%</td><td>66.5%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr>
+        <tr><th scope="row">validator (Go)</th><td>100.0%</td><td>100.0%</td><td>70.0%</td><td>76.8%</td><td>100.0%</td><td>68.8%</td><td>100.0%</td></tr>
+        <tr><th scope="row">jackson-core (Java)</th><td>100.0%</td><td>98.7%</td><td>65.3%</td><td>73.2%</td><td>98.0%</td><td>100.0%</td><td>n/a</td></tr>
+        <tr><th scope="row">resilience4j (Java)</th><td>100.0%</td><td>96.3%</td><td>65.8%</td><td>75.7%</td><td>96.0%</td><td>100.0%</td><td>n/a</td></tr>
+        <tr><th scope="row">joi (JavaScript)</th><td>100.0%</td><td>100.0%</td><td>69.5%</td><td>81.1%</td><td>89.4%</td><td>75.0%</td><td>0.0%</td></tr>
+        <tr><th scope="row">turbine (Kotlin)</th><td>100.0%</td><td>100.0%</td><td>85.4%</td><td>67.8%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
+        <tr><th scope="row">oil.nvim (Lua)</th><td>100.0%</td><td>99.3%</td><td>70.4%</td><td>75.9%</td><td>100.0%</td><td>n/a</td><td>n/a</td></tr>
+        <tr><th scope="row">utils (PHP)</th><td>100.0%</td><td>100.0%</td><td>67.8%</td><td>83.0%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
+        <tr><th scope="row">loguru (Python)</th><td>100.0%</td><td>100.0%</td><td>67.8%</td><td>84.1%</td><td>100.0%</td><td>98.1%</td><td>100.0%</td></tr>
+        <tr><th scope="row">factory_bot (Ruby)</th><td>100.0%</td><td>95.1%</td><td>65.1%</td><td>64.4%</td><td>100.0%</td><td>100.0%</td><td>n/a</td></tr>
+        <tr><th scope="row">thor (Ruby)</th><td>97.7%</td><td>93.1%</td><td>65.2%</td><td>73.4%</td><td>94.3%</td><td>96.5%</td><td>n/a</td></tr>
+        <tr><th scope="row">log (Rust)</th><td>100.0%</td><td>100.0%</td><td>61.9%</td><td>77.8%</td><td>100.0%</td><td>100.0%</td><td>100.0%</td></tr>
+        <tr><th scope="row">scalaz (Scala)</th><td>98.6%</td><td>100.0%</td><td>65.2%</td><td>62.8%</td><td>97.2%</td><td>97.9%</td><td>98.6%</td></tr>
+        <tr><th scope="row">GRDB.swift (Swift)</th><td>98.7%</td><td>96.9%</td><td>57.6%</td><td>61.7%</td><td>99.2%</td><td>87.8%</td><td>n/a</td></tr>
+        <tr><th scope="row">rxjs (TypeScript)</th><td>99.5%</td><td>92.1%</td><td>74.8%</td><td>69.6%</td><td>97.4%</td><td>100.0%</td><td>100.0%</td></tr></tbody>
       </table></div>
     </details>
     <details>
       <summary>Repository list and file counts</summary>
       <ul class="repos">
-        <li><a href="https://github.com/curl/curl">curl</a><span>C, 1,136 files</span></li>
-        <li><a href="https://github.com/AutoFixture/AutoFixture">AutoFixture</a><span>C#, 1,036 files</span></li>
-        <li><a href="https://github.com/google/re2">re2</a><span>C++, 78 files</span></li>
-        <li><a href="https://github.com/uber-go/zap">zap</a><span>Go, 142 files</span></li>
-        <li><a href="https://github.com/google/gson">gson</a><span>Java, 271 files</span></li>
-        <li><a href="https://github.com/square/retrofit">retrofit</a><span>Java, 307 files</span></li>
-        <li><a href="https://github.com/moment/moment">moment</a><span>JavaScript, 776 files</span></li>
-        <li><a href="https://github.com/mozilla/pdf.js">pdf.js</a><span>JavaScript, 517 files</span></li>
-        <li><a href="https://github.com/ktorio/ktor">ktor</a><span>Kotlin, 2,495 files</span></li>
-        <li><a href="https://github.com/square/okio">okio</a><span>Kotlin, 313 files</span></li>
-        <li><a href="https://github.com/folke/snacks.nvim">snacks.nvim</a><span>Lua, 141 files</span></li>
-        <li><a href="https://github.com/thephpleague/flysystem">flysystem</a><span>PHP, 196 files</span></li>
-        <li><a href="https://github.com/aio-libs/aiohttp">aiohttp</a><span>Python, 174 files</span></li>
-        <li><a href="https://github.com/fastapi/fastapi">fastapi</a><span>Python, 1,246 files</span></li>
-        <li><a href="https://github.com/heartcombo/devise">devise</a><span>Ruby, 197 files</span></li>
-        <li><a href="https://github.com/jekyll/jekyll">jekyll</a><span>Ruby, 162 files</span></li>
-        <li><a href="https://github.com/sharkdp/bat">bat</a><span>Rust, 68 files</span></li>
-        <li><a href="https://github.com/typelevel/fs2">fs2</a><span>Scala, 462 files</span></li>
-        <li><a href="https://github.com/ReactiveX/RxSwift">RxSwift</a><span>Swift, 1,019 files</span></li>
-        <li><a href="https://github.com/typeorm/typeorm">typeorm</a><span>TypeScript, 3,625 files</span></li>
+        <li><a href="https://github.com/nghttp2/nghttp2">nghttp2</a><span>C, 200 files</span></li>
+        <li><a href="https://github.com/p-ranav/argparse">argparse</a><span>C++, 53 files</span></li>
+        <li><a href="https://github.com/USCiLab/cereal">cereal</a><span>C++, 177 files</span></li>
+        <li><a href="https://github.com/NLog/NLog">NLog</a><span>C#, 708 files</span></li>
+        <li><a href="https://github.com/fluentassertions/fluentassertions">fluentassertions</a><span>C#, 811 files</span></li>
+        <li><a href="https://github.com/go-playground/validator">validator</a><span>Go, 86 files</span></li>
+        <li><a href="https://github.com/FasterXML/jackson-core">jackson-core</a><span>Java, 416 files</span></li>
+        <li><a href="https://github.com/resilience4j/resilience4j">resilience4j</a><span>Java, 1,241 files</span></li>
+        <li><a href="https://github.com/hapijs/joi">joi</a><span>JavaScript, 68 files</span></li>
+        <li><a href="https://github.com/cashapp/turbine">turbine</a><span>Kotlin, 18 files</span></li>
+        <li><a href="https://github.com/stevearc/oil.nvim">oil.nvim</a><span>Lua, 59 files</span></li>
+        <li><a href="https://github.com/nette/utils">utils</a><span>PHP, 49 files</span></li>
+        <li><a href="https://github.com/Delgan/loguru">loguru</a><span>Python, 177 files</span></li>
+        <li><a href="https://github.com/thoughtbot/factory_bot">factory_bot</a><span>Ruby, 135 files</span></li>
+        <li><a href="https://github.com/rails/thor">thor</a><span>Ruby, 80 files</span></li>
+        <li><a href="https://github.com/rust-lang/log">log</a><span>Rust, 13 files</span></li>
+        <li><a href="https://github.com/scalaz/scalaz">scalaz</a><span>Scala, 569 files</span></li>
+        <li><a href="https://github.com/groue/GRDB.swift">GRDB.swift</a><span>Swift, 481 files</span></li>
+        <li><a href="https://github.com/ReactiveX/rxjs">rxjs</a><span>TypeScript, 776 files</span></li>
       </ul>
     </details>
     <details>
       <summary>How this was measured</summary>
       <ul class="list">
-        <li>We drew 20 repositories from a pool of eight per language, excluding previous draws and projects used to tune FCG. The commit hash of the last link fixes seeded the draw in <code>bench/ci/wide.py</code>. Socket.IO had only five eligible functions, so we used Moment, the next JavaScript draw.</li>
-        <li>We asked each tool the same questions over MCP on four-core GitHub runners (x86_64 Ubuntu 24.04.5 LTS) with the network disabled. Timings are medians of three runs.</li>
-        <li>We used Universal Ctags to find functions with a single definition and text search to identify calls. We sampled up to 40 functions per repository, 763 in total. Gaps in the reference data affect every tool.</li>
-        <li>Each language has only one or two repositories in this sample. A zero could indicate missing language support or a limitation of the test harness.</li>
-        <li>Explore queries include surrounding code. That extra context can lower caller precision. Narsil's index time starts at server launch and ends when the server reports a complete index.</li>
-        <li>We tested CodeGraph 1.6.7, codebase-memory-mcp 0.13.0, Narsil 1.9.0, and code-review-graph 2.4.0.1. We excluded Serena after slow runs and repeated startup failures in earlier tests.</li>
-        <li>The FCG source matches release 0.11.0. The benchmark binary still reported 0.10.0 because the version changed after the run.</li>
+        <li>19 repositories across 15 languages, drawn at random and not used to tune <code>fcg</code>. 20 were drawn; one PHP repository had too few functions to score. Pool and seed: bench/ci/wide.py; the seed is the hash of the commit that retired the previous draw.</li>
+        <li>Every tool got the same questions over MCP on GitHub runners (x86_64 Ubuntu 24.04.5 LTS, 4 cores) with the network removed. Timings are medians of 3 runs.</li>
+        <li>fcg 0.13.0, CodeGraph 1.6.7, codebase-memory-mcp 0.13.0, narsil-mcp 1.9.0, code-review-graph 2.4.0.1.</li>
+        <li>The answer key is universal-ctags for definitions (a pattern for Swift, Scala and Lua) and a text search for calls, not a compiler: up to 40 functions per repository that are defined once, 645 in all. Its misses count against every tool.</li>
+        <li>Each language is one or two repositories. These are not language-wide results.</li>
+        <li>A zero can mean the tool does not cover the language or that this harness drives it badly; we have not checked which.</li>
+        <li>The explore queries return surrounding code, so they name more files that are not callers.</li>
+        <li>Narsil has no index command: its time runs from server start until it reports the index complete.</li>
+        <li>Blood: On anomalyco/blood (6,178 <code>.blood</code> files, added by hand and not part of the 19), <code>fcg impact</code> found 81% of callers (94% counting weak matches), 100% of the files it named were real, and indexing took 26 s. The other four tools returned no callers: they do not appear to read Blood, so this is not a comparison. Definitions here come from a pattern, not ctags.</li>
       </ul>
     </details>
       <div class="links">
         <a class="text-link" href="https://github.com/TechDev009/fast-code-graph/blob/main/bench/WIDE.md">Raw results <svg><use href="#external"/></svg></a>
-        <a class="text-link" href="https://github.com/TechDev009/fast-code-graph/actions/runs/51383846349">GitHub Actions run <svg><use href="#external"/></svg></a>
+        <a class="text-link" href="https://github.com/TechDev009/fast-code-graph/actions/runs/51807340364">GitHub Actions run <svg><use href="#external"/></svg></a>
       </div>
     </section>
 

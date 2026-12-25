@@ -31,7 +31,7 @@ A local code graph for your coding agent, terminal, and editor &mdash; in one Ru
 <br>
 
 <a href="https://techdev009.github.io/fast-code-graph/">
-  <img src="docs/assets/social-preview.png" alt="Fast Code Graph — 20 repositories indexed in 15.54 seconds across 15 languages" width="100%">
+  <img src="docs/assets/social-preview.png" alt="Fast Code Graph — 19 repositories indexed in 8.67 seconds across 15 languages" width="100%">
 </a>
 
 </div>
@@ -40,9 +40,9 @@ A local code graph for your coding agent, terminal, and editor &mdash; in one Ru
 
 | | | | |
 | :---: | :---: | :---: | :---: |
-| **15.54 s**<br><sub>Index 20 repositories</sub> | **7.44&times;**<br><sub>Faster than CodeGraph</sub> | **97.0%**<br><sub>Caller precision (`fcg impact`)</sub> | **107 MB**<br><sub>Avg peak memory / repo</sub> |
+| **8.67 s**<br><sub>Index 19 repositories</sub> | **8.79&times;**<br><sub>Faster than CodeGraph</sub> | **98.8%**<br><sub>Caller precision (`fcg impact`)</sub> | **54 MB**<br><sub>Avg peak memory / repo</sub> |
 
-<p align="center"><sub>Measured on the <a href="#benchmarks">20-repository, 15-language benchmark</a> (<code>fcg 0.11.0</code> run, network disabled).</sub></p>
+<p align="center"><sub>Measured on the <a href="#benchmarks">19-repository, 15-language benchmark</a> (<code>fcg 0.13.0</code> run, network disabled).</sub></p>
 
 ---
 
@@ -95,21 +95,21 @@ fcg uninstall --all                         # cleanly revert every config & rule
 
 ## Benchmarks
 
-20 repositories across 15 languages, drawn at random and not used to tune `fcg`. 763 functions asked over MCP on 4-core Ubuntu runners with the network removed. `fcg impact` finds virtually as many callers as CodeGraph `callers`, returns fewer wrong files, and indexes **7.44&times; faster** in **85% less peak memory**.
+19 repositories across 15 languages, drawn at random and not used to tune `fcg`. 20 were drawn; one PHP repository had too few functions to score. 645 functions asked over MCP on 4-core Ubuntu runners with the network removed. `fcg impact` finds more callers than CodeGraph `callers` (87.5% against 79.4%), and indexes **8.79&times; faster** in **91% less peak memory**.
 
 <p align="center">
-  <img src="docs/assets/benchmark-card.png" alt="Benchmark across 20 randomly drawn repositories comparing fcg, CodeGraph, code-review-graph, codebase-memory-mcp, and Narsil" width="100%">
+  <img src="docs/assets/benchmark-card.png" alt="Benchmark across 19 randomly drawn repositories comparing fcg, CodeGraph, code-review-graph, codebase-memory-mcp, and Narsil" width="100%">
 </p>
 
-| Query | Callers found | Real | Right source | Tokens / answer | Index all 20 | Peak memory |
+| Query | Callers found | Real | Right source | Tokens / answer | Index all 19 | Peak memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **fcg impact** | 79.1% | **97.0%** | 94.3% | 57 | **15.54 s** | 107 MB |
-| CodeGraph callers | 79.3% | 96.3% | 93.1% | 58 | 115.69 s | 725 MB |
-| **fcg explore** | **84.9%** | 63.3% | 93.1% | 316 | 16.08 s | **106 MB** |
-| CodeGraph explore | 80.3% | 68.7% | **97.3%** | 393 | 120.59 s | 724 MB |
-| code-review-graph | 80.8% | 93.2% | 80.4% | 849 | 172.27 s | 243 MB |
-| codebase-memory-mcp | 63.5% | 93.0% *(19/20)* | 83.0% | 115 | 101.37 s | 249 MB |
-| Narsil | 29.6% | 94.7% *(11/20)* | 88.1% | **36** | 16.05 s | 136 MB |
+| **fcg impact** | 87.5% | **98.8%** | 93.7% | 53 | **8.67 s** | **54 MB** |
+| CodeGraph callers | 79.4% | 97.4% | 93.0% | 51 | 76.21 s | 572 MB |
+| **fcg explore** | **90.1%** | 67.6% | 93.1% | 302 | 8.78 s | 54 MB |
+| CodeGraph explore | 80.1% | 73.4% | **96.6%** | 371 | 78.44 s | 575 MB |
+| code-review-graph | 66.9% | 98.2% | 78.6% | 686 | 112.63 s | 214 MB |
+| codebase-memory-mcp | 57.6% | 89.6% *(18/19)* | 75.0% | 104 | 81.49 s | 272 MB |
+| Narsil | 25.2% | 89.6% *(11/19)* | 81.6% | **33** | 10.75 s | 106 MB |
 
 <details>
 <summary><strong>Callers found, by language</strong> (one or two repositories each)</summary>
@@ -118,21 +118,21 @@ fcg uninstall --all                         # cleanly revert every config & rule
 
 | Language (repos) | fcg impact | CodeGraph callers | fcg explore | CodeGraph explore | code-review-graph | codebase-memory-mcp | Narsil |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| C (1) | 86% | 91% | 88% | 90% | 96% | 27% | 97% |
-| C# (1) | 81% | 64% | 89% | 65% | 37% | 49% | 6% |
-| C++ (1) | 92% | 100% | 92% | 100% | 16% | 29% | 37% |
-| Go (1) | 91% | 98% | 95% | 97% | 100% | 0% | 68% |
-| Java (2) | 85% | 76% | 89% | 78% | 80% | 86% | 0% |
-| JavaScript (2) | 80% | 73% | 85% | 71% | 82% | 60% | 42% |
-| Kotlin (2) | 90% | 92% | 94% | 93% | 92% | 94% | 0% |
-| Lua (1) | 42% | 84% | 56% | 88% | 95% | 0% | 0% |
-| PHP (1) | 59% | 59% | 82% | 78% | 98% | 69% | 0% |
-| Python (2) | 89% | 89% | 92% | 90% | 87% | 78% | 53% |
-| Ruby (2) | 73% | 38% | 75% | 40% | 65% | 85% | 0% |
-| Rust (1) | 82% | 84% | 87% | 85% | 79% | 81% | 91% |
-| Scala (1) | 70% | 83% | 76% | 84% | 100% | 82% | 93% |
-| Swift (1) | 70% | 94% | 78% | 94% | 96% | 59% | 0% |
-| TypeScript (1) | 75% | 92% | 86% | 82% | 86% | 69% | 9% |
+| C (1) | 100% | 100% | 100% | 100% | 100% | 12% | 100% |
+| C++ (2) | 91% | 86% | 91% | 87% | 16% | 62% | 48% |
+| C# (2) | 87% | 72% | 89% | 72% | 40% | 58% | 10% |
+| Go (1) | 100% | 100% | 100% | 100% | 100% | 6% | 31% |
+| Java (2) | 97% | 90% | 96% | 88% | 83% | 84% | 0% |
+| JavaScript (1) | 61% | 59% | 72% | 62% | 43% | 6% | 0% |
+| Kotlin (1) | 94% | 78% | 100% | 91% | 84% | 88% | 0% |
+| Lua (1) | 96% | 89% | 100% | 89% | 20% | 0% | 0% |
+| PHP (1) | 88% | 88% | 92% | 90% | 96% | 88% | 0% |
+| Python (1) | 76% | 91% | 87% | 89% | 76% | 90% | 45% |
+| Ruby (2) | 83% | 34% | 83% | 32% | 83% | 61% | 0% |
+| Rust (1) | 70% | 75% | 70% | 75% | 25% | 35% | 75% |
+| Scala (1) | 91% | 84% | 91% | 84% | 100% | 96% | 85% |
+| Swift (1) | 84% | 89% | 89% | 91% | 94% | 68% | 0% |
+| TypeScript (1) | 86% | 94% | 92% | 94% | 89% | 77% | 29% |
 
 </details>
 
@@ -141,20 +141,22 @@ fcg uninstall --all                         # cleanly revert every config & rule
 
 <br>
 
-- **More callers found:** CodeGraph explore (11), CodeGraph callers (11), code-review-graph (10), codebase-memory-mcp (7), Narsil (3) of 20.
-- **More named files real:** codebase-memory-mcp (7), code-review-graph (5), Narsil (4), CodeGraph callers (3) of 20.
-- **Right source more often:** CodeGraph explore (12), Narsil (9), CodeGraph callers (9), codebase-memory-mcp (5), code-review-graph (1) of 20.
-- **Faster indexing:** Narsil (7) of 20.
-- **Shorter caller answers:** Narsil (14), CodeGraph callers (12), codebase-memory-mcp (1) of 20.
-- **Less memory:** Narsil (3), code-review-graph (1) of 20.
-- **Smaller index on disk:** Narsil (20), CodeGraph explore (2), CodeGraph callers (2) of 20.
-- **Smaller tool schema:** CodeGraph explore (20) of 20.
-- `fcg impact` trails CodeGraph callers by 10+ points on Lua (42% vs. 84%), Swift (70% vs. 94%), TypeScript (75% vs. 92%), and Scala (70% vs. 83%).
+- **More callers found:** CodeGraph explore (7), CodeGraph callers (5), code-review-graph (5), codebase-memory-mcp (3), Narsil (1) of 19.
+- **More named files real:** code-review-graph (2), Narsil (2), CodeGraph callers (1), codebase-memory-mcp (1) of 19.
+- **Right source more often:** CodeGraph explore (10), CodeGraph callers (8), Narsil (6), codebase-memory-mcp (5), code-review-graph (4) of 19.
+- **Faster indexing:** Narsil (3) of 19.
+- **Shorter caller answers:** Narsil (15), CodeGraph callers (10) of 19.
+- **Less memory:** Narsil (1) of 19.
+- **Smaller index on disk:** Narsil (19) of 19.
+- **Smaller tool schema:** CodeGraph explore (19) of 19.
+- `fcg impact` trails CodeGraph callers by 10+ points on Python (76% vs. 91%).
 
 </details>
 
-<sub>Full per-repository numbers and methodology: [bench/WIDE.md](bench/WIDE.md) &middot; [GitHub Actions run](https://github.com/TechDev009/fast-code-graph/actions/runs/51383846349) &middot; Interactive charts: [techdev009.github.io/fast-code-graph/#benchmarks](https://techdev009.github.io/fast-code-graph/#benchmarks).<br>
-Repositories: [curl](https://github.com/curl/curl), [AutoFixture](https://github.com/AutoFixture/AutoFixture), [re2](https://github.com/google/re2), [zap](https://github.com/uber-go/zap), [gson](https://github.com/google/gson), [retrofit](https://github.com/square/retrofit), [moment](https://github.com/moment/moment), [pdf.js](https://github.com/mozilla/pdf.js), [ktor](https://github.com/ktorio/ktor), [okio](https://github.com/square/okio), [snacks.nvim](https://github.com/folke/snacks.nvim), [flysystem](https://github.com/thephpleague/flysystem), [aiohttp](https://github.com/aio-libs/aiohttp), [fastapi](https://github.com/fastapi/fastapi), [devise](https://github.com/heartcombo/devise), [jekyll](https://github.com/jekyll/jekyll), [bat](https://github.com/sharkdp/bat), [fs2](https://github.com/typelevel/fs2), [RxSwift](https://github.com/ReactiveX/RxSwift), [typeorm](https://github.com/typeorm/typeorm).</sub>
+**Blood.** On [anomalyco/blood](https://github.com/anomalyco/blood) (6,178 `.blood` files, added by hand and not part of the 19), `fcg impact` found 81% of callers (94% counting weak matches), 100% of the files it named were real, and indexing took 26 s. The other four tools returned no callers: they do not appear to read Blood, so this is not a comparison. Definitions here come from a pattern, not ctags ([raw results](bench/blood.json)).
+
+<sub>Full per-repository numbers and methodology: [bench/WIDE.md](bench/WIDE.md) &middot; [GitHub Actions run](https://github.com/TechDev009/fast-code-graph/actions/runs/51807340364) &middot; Interactive charts: [techdev009.github.io/fast-code-graph/#benchmarks](https://techdev009.github.io/fast-code-graph/#benchmarks).<br>
+Repositories: [nghttp2](https://github.com/nghttp2/nghttp2), [argparse](https://github.com/p-ranav/argparse), [cereal](https://github.com/USCiLab/cereal), [NLog](https://github.com/NLog/NLog), [fluentassertions](https://github.com/fluentassertions/fluentassertions), [validator](https://github.com/go-playground/validator), [jackson-core](https://github.com/FasterXML/jackson-core), [resilience4j](https://github.com/resilience4j/resilience4j), [joi](https://github.com/hapijs/joi), [turbine](https://github.com/cashapp/turbine), [oil.nvim](https://github.com/stevearc/oil.nvim), [utils](https://github.com/nette/utils), [loguru](https://github.com/Delgan/loguru), [factory_bot](https://github.com/thoughtbot/factory_bot), [thor](https://github.com/rails/thor), [log](https://github.com/rust-lang/log), [scalaz](https://github.com/scalaz/scalaz), [GRDB.swift](https://github.com/groue/GRDB.swift), [rxjs](https://github.com/ReactiveX/rxjs).</sub>
 
 ---
 

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="2400" height="1320" role="img" aria-label="Fast Code Graph benchmark across 20 repositories and 15 languages">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="2400" height="1320" role="img" aria-label="Fast Code Graph benchmark across 19 repositories and 15 languages">
   <defs>
     <radialGradient id="ember" cx="92%" cy="6%" r="55%">
       <stop offset="0%" stop-color="#ff6127" stop-opacity="0.16"/>
@@ -27,11 +27,11 @@
     </g>
     <text x="58" y="29" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="28" font-weight="700" fill="#faf9f7" letter-spacing="-0.8">fcg</text>
     <text x="108" y="29" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="28" font-weight="400" fill="#97979e" letter-spacing="-0.6">vs. four local code-intelligence tools</text>
-    <text x="0" y="60" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" fill="#97979e">20 randomly drawn repositories across 15 languages · 763 functions asked · network removed</text>
+    <text x="0" y="60" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14.5" fill="#97979e">19 randomly drawn repositories across 15 languages · 645 functions asked · network removed</text>
     <!-- Release pill -->
     <rect x="962" y="4" width="134" height="30" rx="15" fill="#111113" stroke="#343437"/>
     <circle cx="979" cy="19" r="3.5" fill="#ff6127"/>
-    <text x="990" y="23.5" font-family="Menlo, Monaco, monospace" font-size="12" font-weight="600" fill="#faf9f7">fcg 0.11.0 run</text>
+    <text x="990" y="23.5" font-family="Menlo, Monaco, monospace" font-size="12" font-weight="600" fill="#faf9f7">fcg 0.13.0 run</text>
   </g>
 
   <line x1="52" y1="126" x2="1148" y2="126" stroke="#222226"/>
@@ -44,47 +44,34 @@
 
     <!-- Rows: label x=24, track x=196 w=244, val x=508 -->
     <g transform="translate(0, 58)" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13">
-      <!-- fcg explore 84.9% -->
       <text x="24" y="13" font-weight="600" fill="#ff814d">fcg explore</text>
       <rect x="196" y="3" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="3" width="197.0" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="13" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">84.9%</text>
-
-      <!-- code-review-graph 80.8% -->
-      <text x="24" y="37" fill="#bdbdc3">code-review-graph</text>
+      <rect x="196" y="3" width="209.0" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="13" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">90.1%</text>
+      <text x="24" y="37" font-weight="600" fill="#ff814d">fcg impact</text>
       <rect x="196" y="27" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="27" width="187.5" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="37" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">80.8%</text>
-
-      <!-- CodeGraph explore 80.3% -->
+      <rect x="196" y="27" width="203.0" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="37" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">87.5%</text>
       <text x="24" y="61" fill="#bdbdc3">CodeGraph explore</text>
       <rect x="196" y="51" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="51" width="186.3" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="61" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">80.3%</text>
-
-      <!-- CodeGraph callers 79.3% -->
+      <rect x="196" y="51" width="185.9" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="61" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">80.1%</text>
       <text x="24" y="85" fill="#bdbdc3">CodeGraph callers</text>
       <rect x="196" y="75" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="75" width="184.0" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="85" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">79.3%</text>
-
-      <!-- fcg impact 79.1% -->
-      <text x="24" y="109" font-weight="600" fill="#ff814d">fcg impact</text>
+      <rect x="196" y="75" width="184.3" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="85" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">79.4%</text>
+      <text x="24" y="109" fill="#bdbdc3">code-review-graph</text>
       <rect x="196" y="99" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="99" width="183.5" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="109" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">79.1%</text>
-
-      <!-- codebase-memory-mcp 63.5% -->
+      <rect x="196" y="99" width="155.2" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="109" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">66.9%</text>
       <text x="24" y="133" fill="#bdbdc3">codebase-memory-mcp</text>
       <rect x="196" y="123" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="123" width="147.3" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="133" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">63.5%</text>
-
-      <!-- Narsil 29.6% -->
+      <rect x="196" y="123" width="133.5" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="133" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">57.6%</text>
       <text x="24" y="157" fill="#bdbdc3">Narsil</text>
       <rect x="196" y="147" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="147" width="68.7" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="157" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">29.6%</text>
+      <rect x="196" y="147" width="58.6" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="157" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">25.2%</text>
     </g>
   </g>
 
@@ -95,82 +82,64 @@
     <text x="508" y="34" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="11.5" fill="#97979e">higher is better</text>
 
     <g transform="translate(0, 58)" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13">
-      <!-- fcg impact 97.0% -->
       <text x="24" y="13" font-weight="600" fill="#ff814d">fcg impact</text>
       <rect x="196" y="3" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="3" width="225.0" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="13" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">97.0%</text>
-
-      <!-- CodeGraph callers 96.3% -->
-      <text x="24" y="37" fill="#bdbdc3">CodeGraph callers</text>
+      <rect x="196" y="3" width="229.1" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="13" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">98.8%</text>
+      <text x="24" y="37" fill="#bdbdc3">code-review-graph</text>
       <rect x="196" y="27" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="27" width="223.4" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="37" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">96.3%</text>
-
-      <!-- code-review-graph 93.2% -->
-      <text x="24" y="61" fill="#bdbdc3">code-review-graph</text>
+      <rect x="196" y="27" width="227.8" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="37" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">98.2%</text>
+      <text x="24" y="61" fill="#bdbdc3">CodeGraph callers</text>
       <rect x="196" y="51" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="51" width="216.2" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="61" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">93.2%</text>
-
-      <!-- CodeGraph explore 68.7% -->
+      <rect x="196" y="51" width="226.0" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="61" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">97.4%</text>
       <text x="24" y="85" fill="#bdbdc3">CodeGraph explore</text>
       <rect x="196" y="75" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="75" width="159.4" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="85" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">68.7%</text>
-
-      <!-- fcg explore 63.3% -->
+      <rect x="196" y="75" width="170.3" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="85" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">73.4%</text>
       <text x="24" y="109" font-weight="600" fill="#ff814d">fcg explore</text>
       <rect x="196" y="99" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="99" width="146.9" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="109" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">63.3%</text>
-
-      <!-- Narsil 94.7% (11/20) -->
-      <text x="24" y="133" fill="#97979e">Narsil (11/20 repos)</text>
+      <rect x="196" y="99" width="156.8" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="109" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">67.6%</text>
+      <text x="24" y="133" fill="#bdbdc3">Narsil (11/19)</text>
       <rect x="196" y="123" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="123" width="219.7" height="10" rx="3" fill="#3f3f46"/>
-      <text x="508" y="133" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#97979e">94.7%</text>
-
-      <!-- codebase-memory-mcp 93.0% (19/20) -->
-      <text x="24" y="157" fill="#97979e">codebase-memory (19/20)</text>
+      <rect x="196" y="123" width="208.0" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="133" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">89.6%</text>
+      <text x="24" y="157" fill="#bdbdc3">codebase-memory (18/19)</text>
       <rect x="196" y="147" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="147" width="215.8" height="10" rx="3" fill="#3f3f46"/>
-      <text x="508" y="157" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#97979e">93.0%</text>
+      <rect x="196" y="147" width="207.9" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="157" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">89.6%</text>
     </g>
   </g>
 
   <!-- Panel 3: Time to index all 20 (Bottom-Left) -->
   <g transform="translate(52, 400)">
     <rect width="532" height="196" rx="14" fill="#111113" stroke="#29292c"/>
-    <text x="24" y="34" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="17" font-weight="600" fill="#faf9f7" letter-spacing="-0.3">Index time (all 20 repos)</text>
+    <text x="24" y="34" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="17" font-weight="600" fill="#faf9f7" letter-spacing="-0.3">Index time (all 19 repos)</text>
     <text x="508" y="34" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="11.5" fill="#97979e">lower is better</text>
 
     <g transform="translate(0, 58)" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13">
-      <!-- max = 172.27, track = 232 -->
       <text x="24" y="14" font-weight="600" fill="#ff814d">fcg</text>
       <rect x="196" y="4" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="4" width="20.9" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="14" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">15.54 s</text>
-
+      <rect x="196" y="4" width="17.9" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="14" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">8.67 s</text>
       <text x="24" y="39" fill="#bdbdc3">Narsil</text>
       <rect x="196" y="29" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="29" width="21.6" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="39" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">16.05 s</text>
-
-      <text x="24" y="64" fill="#bdbdc3">codebase-memory-mcp</text>
+      <rect x="196" y="29" width="22.1" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="39" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">10.75 s</text>
+      <text x="24" y="64" fill="#bdbdc3">CodeGraph</text>
       <rect x="196" y="54" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="54" width="136.5" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="64" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">101.37 s</text>
-
-      <text x="24" y="89" fill="#bdbdc3">CodeGraph</text>
+      <rect x="196" y="54" width="157.0" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="64" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">76.21 s</text>
+      <text x="24" y="89" fill="#bdbdc3">codebase-memory-mcp</text>
       <rect x="196" y="79" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="79" width="155.8" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="89" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">115.69 s</text>
-
+      <rect x="196" y="79" width="167.8" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="89" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">81.49 s</text>
       <text x="24" y="114" fill="#bdbdc3">code-review-graph</text>
       <rect x="196" y="104" width="232" height="10" rx="3" fill="#1c1c1f"/>
       <rect x="196" y="104" width="232.0" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="114" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">172.27 s</text>
+      <text x="508" y="114" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">112.63 s</text>
     </g>
   </g>
 
@@ -181,31 +150,26 @@
     <text x="508" y="34" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="11.5" fill="#97979e">lower is better</text>
 
     <g transform="translate(0, 58)" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="13">
-      <!-- max = 725, track = 232 -->
       <text x="24" y="14" font-weight="600" fill="#ff814d">fcg</text>
       <rect x="196" y="4" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="4" width="34.2" height="10" rx="3" fill="url(#accentBar)"/>
-      <text x="508" y="14" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">107 MB</text>
-
+      <rect x="196" y="4" width="21.9" height="10" rx="3" fill="url(#accentBar)"/>
+      <text x="508" y="14" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" font-weight="700" fill="#ff814d">54 MB</text>
       <text x="24" y="39" fill="#bdbdc3">Narsil</text>
       <rect x="196" y="29" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="29" width="43.5" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="39" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">136 MB</text>
-
+      <rect x="196" y="29" width="43.2" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="39" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">106 MB</text>
       <text x="24" y="64" fill="#bdbdc3">code-review-graph</text>
       <rect x="196" y="54" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="54" width="77.8" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="64" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">243 MB</text>
-
+      <rect x="196" y="54" width="86.9" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="64" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">214 MB</text>
       <text x="24" y="89" fill="#bdbdc3">codebase-memory-mcp</text>
       <rect x="196" y="79" width="232" height="10" rx="3" fill="#1c1c1f"/>
-      <rect x="196" y="79" width="79.7" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="89" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">249 MB</text>
-
+      <rect x="196" y="79" width="110.2" height="10" rx="3" fill="#52525b"/>
+      <text x="508" y="89" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">272 MB</text>
       <text x="24" y="114" fill="#bdbdc3">CodeGraph</text>
       <rect x="196" y="104" width="232" height="10" rx="3" fill="#1c1c1f"/>
       <rect x="196" y="104" width="232.0" height="10" rx="3" fill="#52525b"/>
-      <text x="508" y="114" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">725 MB</text>
+      <text x="508" y="114" text-anchor="end" font-family="Menlo, Monaco, monospace" font-size="12.5" fill="#d4d4d8">572 MB</text>
     </g>
   </g>
 
