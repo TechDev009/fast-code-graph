@@ -1,4 +1,6 @@
 mod pool;
+mod typescript;
+pub(crate) mod workspace;
 
 use pool::{BrokerInner, PoolKey};
 
@@ -74,6 +76,8 @@ struct PreparedQuery {
 /// hard per-request deadlines, and a crash circuit-breaker.
 pub struct LspBroker {
     inner: Mutex<BrokerInner>,
+    starting: Mutex<()>,
+    overlays: Mutex<HashMap<PathBuf, String>>,
 }
 
 impl Default for LspBroker {
@@ -86,6 +90,8 @@ impl LspBroker {
     /// Creates a new broker with the supplied configuration.
     pub fn new(config: LspBrokerConfig) -> Self {
         Self {
+            starting: Mutex::new(()),
+            overlays: Mutex::new(HashMap::new()),
             inner: Mutex::new(BrokerInner {
                 servers: HashMap::new(),
                 crashes: HashMap::new(),
@@ -291,7 +297,9 @@ impl LspBroker {
         text_override: Option<&str>,
     ) -> Result<(Vec<LspDiagnostic>, bool), LspError> {
         let q = self.prepare_file_query_with_text(root, file, true, text_override)?;
-        let (items, answered): (Vec<Value>, bool) = if q.client.supports_pull_diagnostics() {
+        let (items, answered): (Vec<Value>, bool) = if q.client.typescript_sync {
+            (typescript::diagnostics(&q.client, &q.canonical_file)?, true)
+        } else if q.client.supports_pull_diagnostics() {
             (self.pull_diagnostic_items(&q)?, true)
         } else if q.doc_changed || q.prev_diag_gen == 0 {
             q.client.wait_for_diagnostics_after_checked(
@@ -603,6 +611,16 @@ impl LspBroker {
             };
             (t, inner.config.readiness_timeout)
         };
+        let overlay = if text_override.is_none() {
+            self.overlays
+                .lock()
+                .map_err(|_| LspError::LockPoisoned)?
+                .get(&canonical_file)
+                .cloned()
+        } else {
+            None
+        };
+        let text_override = text_override.or(overlay.as_deref());
         let prev_diag_gen = client.diagnostics_generation(&canonical_file);
         let (uri, doc_changed) = client.ensure_document_synced_with_content(
             &canonical_file,

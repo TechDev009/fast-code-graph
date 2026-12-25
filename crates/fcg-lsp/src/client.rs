@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -24,6 +23,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Startup window for the server's first progress notification to reach the reader thread.
 const INITIAL_PROGRESS_GRACE: Duration = Duration::from_millis(100);
 
+mod documents;
+
 #[derive(Debug, Clone)]
 struct OpenDocState {
     version: i32,
@@ -45,6 +46,10 @@ pub struct LspClient {
     closed: Arc<AtomicBool>,
     server_version: Option<String>,
     supports_pull_diagnostics: bool,
+    pub(crate) typescript_sync: bool,
+    pub(crate) workspace_pull: bool,
+    pub(crate) saves: bool,
+    sync_lock: Mutex<()>,
     last_used: Mutex<Instant>,
     _reader_thread: Option<JoinHandle<()>>,
 }
@@ -95,6 +100,10 @@ impl LspClient {
             closed,
             server_version: None,
             supports_pull_diagnostics: false,
+            typescript_sync: false,
+            workspace_pull: false,
+            saves: false,
+            sync_lock: Mutex::new(()),
             last_used: Mutex::new(Instant::now()),
             _reader_thread: Some(reader_thread),
         };
@@ -132,12 +141,12 @@ impl LspClient {
                 },
                 "workspace": {
                     "applyEdit": false,
-                    "workspaceFolders": true
+                    "workspaceFolders": true, "diagnostics": {"refreshSupport": false}
                 },
                 "textDocument": {
                     "synchronization": {
                         "dynamicRegistration": false,
-                        "didSave": false
+                        "didSave": true
                     },
                     "hover": {
                         "contentFormat": ["markdown", "plaintext"]
@@ -187,7 +196,7 @@ impl LspClient {
                         },
                         "isPreferredSupport": true
                     },
-                    "publishDiagnostics": {},
+                    "publishDiagnostics": {"versionSupport": true},
                     "diagnostic": {}
                 }
             }
@@ -225,6 +234,20 @@ impl LspClient {
             .pointer("/serverInfo/version")
             .and_then(Value::as_str)
             .map(sanitize_text);
+        self.typescript_sync = result
+            .pointer("/capabilities/executeCommandProvider/commands")
+            .and_then(Value::as_array)
+            .is_some_and(|commands| {
+                commands
+                    .iter()
+                    .any(|cmd| cmd == "typescript.tsserverRequest")
+            });
+        self.workspace_pull = result
+            .pointer("/capabilities/diagnosticProvider/workspaceDiagnostics")
+            == Some(&Value::Bool(true));
+        self.saves = result
+            .pointer("/capabilities/textDocumentSync/save")
+            .is_some_and(|v| v.is_object() || v.as_bool() == Some(true));
         self.supports_pull_diagnostics = result
             .pointer("/capabilities/diagnosticProvider")
             .is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
@@ -402,93 +425,6 @@ impl LspClient {
             self.diagnostics.1.notify_all();
         }
         result
-    }
-
-    /// Ensures `canonical_path` is opened and up-to-date on the language server, preferring
-    /// an optional in-memory `text_override` buffer (never written to disk) when provided.
-    /// Returns `(uri, doc_changed)` where `doc_changed` is `true` if `didOpen`/`didChange` was sent.
-    pub fn ensure_document_synced_with_content(
-        &self,
-        canonical_path: &Path,
-        language_id: &str,
-        text_override: Option<&str>,
-    ) -> Result<(String, bool), LspError> {
-        let uri = path_to_file_uri(canonical_path)?;
-        let owned_text;
-        let text: &str = match text_override {
-            Some(buf) => {
-                if buf.len() as u64 > MAX_DOCUMENT_BYTES {
-                    return Err(LspError::FrameTooLarge {
-                        limit: MAX_DOCUMENT_BYTES as usize,
-                    });
-                }
-                buf
-            }
-            None => {
-                let file = std::fs::File::open(canonical_path)?;
-                let mut buf = Vec::new();
-                file.take(MAX_DOCUMENT_BYTES + 1).read_to_end(&mut buf)?;
-                if buf.len() as u64 > MAX_DOCUMENT_BYTES {
-                    return Err(LspError::FrameTooLarge {
-                        limit: MAX_DOCUMENT_BYTES as usize,
-                    });
-                }
-                owned_text = String::from_utf8(buf)
-                    .map_err(|_| LspError::InvalidPath("file is not valid UTF-8".into()))?;
-                &owned_text
-            }
-        };
-        let hash = *blake3::hash(text.as_bytes()).as_bytes();
-
-        let action = {
-            let mut docs = self.open_docs.lock().map_err(|_| LspError::LockPoisoned)?;
-            match docs.get_mut(canonical_path) {
-                None => {
-                    docs.insert(
-                        canonical_path.to_path_buf(),
-                        OpenDocState { version: 1, hash },
-                    );
-                    Some((true, 1))
-                }
-                Some(state) if state.hash != hash => {
-                    state.version = state.version.saturating_add(1);
-                    state.hash = hash;
-                    Some((false, state.version))
-                }
-                Some(_) => None,
-            }
-        };
-
-        let mut changed = false;
-        if let Some((is_open, version)) = action {
-            changed = true;
-            if is_open {
-                self.notify(
-                    "textDocument/didOpen",
-                    json!({
-                        "textDocument": {
-                            "uri": uri,
-                            "languageId": language_id,
-                            "version": version,
-                            "text": text
-                        }
-                    }),
-                )?;
-            } else {
-                self.notify(
-                    "textDocument/didChange",
-                    json!({
-                        "textDocument": {
-                            "uri": uri,
-                            "version": version
-                        },
-                        "contentChanges": [{ "text": text }]
-                    }),
-                )?;
-            }
-        }
-
-        Ok((uri, changed))
     }
 
     /// Returns the monotonic `publishDiagnostics` generation counter for `canonical_path`.

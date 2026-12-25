@@ -72,6 +72,21 @@ fcg is installed separately and stays optional. Runrail says when it is missing.
 
 <sub>Runrail Desktop's IDE mode, shown with its sample project.</sub>
 
+### Workspace diagnostics for editor clients
+
+Start one `fcg lsp serve PATH` process per checkout. Send JSON-RPC requests as one line each on stdin. The first request can run before any file is open.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"lsp/workspaceOpen","params":{"notifications":true}}
+```
+
+Use the returned `session` on subsequent calls. Opening the workspace starts eligible language servers and checks supported files in the background. The default pool holds up to four servers. Set `maxServers` (1-12), `keepAlive` (default true), or `backgroundDiagnostics` (default true) when opening.
+
+- On `lsp/diagnosticsChanged`, `lsp/indexingProgress` or `lsp/workspaceDiagnosticsComplete`, request `lsp/workspaceDiagnostics` with `since` set to the last **page** generation. Start at zero for a full snapshot. Keep reading while `more` is true. Without notifications, poll the same endpoint.
+- Replace each file's previous results, including empty lists. Remove `deleted` rows. Check `fresh`, `status`, `skipped`, `reasons` and `truncated` before treating the workspace as clean. Some servers publish unversioned results marked `partial`. Discovery stops at 20,000 files and reports at most 150 diagnostics per file.
+- Send `lsp/didOpen` and `lsp/didChange` with a canonical relative `path`, increasing integer `documentVersion` and full unsaved `text`. Use `fromDisk: true` for clean buffers. Send `lsp/didSave` after writing and `lsp/didClose` on close, each with a newer version. Ignore results for earlier versions.
+- Use `lsp/filesChanged` to request an immediate disk scan. The worker also checks periodically. Send `lsp/workspaceClose` to release the session and its language servers.
+
 ## What it does
 
 ### Four tools for your agent
