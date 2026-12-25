@@ -4,6 +4,20 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-25
+
+### Added
+
+- `fcg lsp serve` can check a whole workspace for editor clients: `lsp/workspaceOpen` starts the language servers and
+  checks files in the background, `lsp/workspaceDiagnostics` pages the results, `lsp/didOpen`, `lsp/didChange`,
+  `lsp/didSave` and `lsp/didClose` carry unsaved text, and `lsp/filesChanged` requests a disk scan.
+
+### Fixed
+
+- TypeScript diagnostics are read from the server's syntax and semantic queries, so errors for the previous text are no
+  longer reported after a fix.
+- Two requests that needed the same language server at once could each start one.
+
 ## [0.13.0] - 2026-12-25
 
 ### Added
