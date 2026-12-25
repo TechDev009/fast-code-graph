@@ -18,10 +18,16 @@ impl WorkspaceResolver {
             let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
                 continue;
             };
+            let pkg_dir = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
+            if let Some(main) = json.get("main").and_then(serde_json::Value::as_str) {
+                self.ts_dir_mains.insert(
+                    pkg_dir.to_string_lossy().into_owned(),
+                    self.written_or_source(normalize_joined_path(pkg_dir, main)),
+                );
+            }
             let Some(pkg_name) = json.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let pkg_dir = Path::new(rel).parent().unwrap_or_else(|| Path::new(""));
 
             // Prefer `src/index.ts` when present, else `exports` / `main` / `module`.
             let default_src = normalize_joined_path(pkg_dir, "src/index.ts");
@@ -33,7 +39,7 @@ impl WorkspaceResolver {
                 .or_else(|| json.get("main"))
                 .and_then(serde_json::Value::as_str)
             {
-                let mapped = map_dist_to_src(&normalize_joined_path(pkg_dir, main));
+                let mapped = self.written_or_source(normalize_joined_path(pkg_dir, main));
                 self.ts_package_exports.insert(pkg_name.to_owned(), mapped);
             }
 
@@ -69,6 +75,15 @@ impl WorkspaceResolver {
                     }
                 }
             }
+        }
+    }
+
+    /// `path` if the repository holds it, else the source it would be built from.
+    fn written_or_source(&self, path: String) -> String {
+        if self.probe_ts_candidates(&path).is_some() {
+            path
+        } else {
+            map_dist_to_src(&path)
         }
     }
 

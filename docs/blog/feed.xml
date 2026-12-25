@@ -1,12 +1,19 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>https://techdev009.github.io/fast-code-graph/blog/</id>
   <title>Fast Code Graph releases</title>
-  <updated>2026-12-24T19:06:20Z</updated>
+  <updated>2026-12-25T15:25:47Z</updated>
   <link rel="self" href="https://techdev009.github.io/fast-code-graph/blog/feed.xml" />
   <link href="https://techdev009.github.io/fast-code-graph/blog/" />
   <author>
     <name>Fast Code Graph</name>
   </author>
+  <entry>
+    <title>v0.13.0 - What's new in FCG v0.13.0</title>
+    <id>https://techdev009.github.io/fast-code-graph/blog/v0.13.0.html</id>
+    <link href="https://techdev009.github.io/fast-code-graph/blog/v0.13.0.html" />
+    <updated>2026-12-25T15:25:47Z</updated>
+    <summary>Blood (.blood) symbols and call edges, including calls across the files of a namespace and namespace-qualifiedcalls. The grammar is vendored from anomalyco/tree-sitter-blood (MIT).</summary>
+  </entry>
   <entry>
     <title>v0.12.0 - What's new in FCG v0.12.0</title>
     <id>https://techdev009.github.io/fast-code-graph/blog/v0.12.0.html</id>

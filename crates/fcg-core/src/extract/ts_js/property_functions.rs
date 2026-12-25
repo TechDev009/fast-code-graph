@@ -194,3 +194,50 @@ pub(super) fn mark_object_members(root: Node<'_>, src: &[u8], parsed: &mut Parse
         }
     }
 }
+
+/// The methods a `delegates` chain forwards: koa's `ctx.redirect()` is `response.redirect()`.
+pub(super) fn record_delegates(root: Node<'_>, src: &[u8], parsed: &mut ParsedFile) {
+    let Some(delegate) = parsed.imports.iter().find(|i| i.specifier == "delegates") else {
+        return;
+    };
+    let bound = delegate.names.iter().map(|(_, local)| local);
+    let Some(delegate) = bound.chain(&delegate.namespace).next().cloned() else {
+        return;
+    };
+    let text = |node: Node<'_>| node.utf8_text(src).unwrap_or_default().to_owned();
+    let string = |call: Node<'_>, at: u32| {
+        let argument = call.child_by_field_name("arguments")?.named_child(at)?;
+        (argument.kind() == "string").then(|| text(argument).trim_matches(['\'', '"']).to_owned())
+    };
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        let mut cursor = node.walk();
+        pending.extend(node.named_children(&mut cursor));
+        let Some(function) = node.child_by_field_name("function") else {
+            continue;
+        };
+        if function
+            .child_by_field_name("property")
+            .map(text)
+            .as_deref()
+            != Some("method")
+        {
+            continue;
+        }
+        let Some(method) = string(node, 0) else {
+            continue;
+        };
+        let mut link = function.child_by_field_name("object");
+        while let Some(call) = link.filter(|n| n.kind() == "call_expression") {
+            let Some(callee) = call.child_by_field_name("function") else {
+                break;
+            };
+            if callee.kind() == "identifier" && text(callee) == delegate {
+                if let Some(property) = string(call, 1) {
+                    parsed.delegates.push((property, method.clone()));
+                }
+            }
+            link = callee.child_by_field_name("object");
+        }
+    }
+}

@@ -112,7 +112,7 @@ pub(crate) struct Declarations<'d, 'i> {
     pub(crate) members: &'d HashMap<(String, String), Vec<SymbolId>>,
     pub(crate) inheritance: &'d Inheritance<'i>,
     pub(crate) symbols: &'d [BuildSymbol],
-    pub(crate) files: &'d [String],
+    pub(crate) parsed: &'d [(String, ParsedFile)],
     pub(crate) scope: &'d CallerScope<'d>,
 }
 
@@ -178,15 +178,100 @@ impl Declarations<'_, '_> {
         if !found.is_empty() {
             return found;
         }
+        let objects = self.of_javascript_object(file.lang, caller, call);
+        if !objects.is_empty() {
+            return objects;
+        }
         let imported = self.imported_by_scala(file, call);
         if !imported.is_empty() {
             return imported;
         }
+        let dotted = self.dot_member(file.lang, call);
+        if !dotted.is_empty() {
+            return dotted;
+        }
         let packaged = self.of_package_object(file.lang, call);
-        if packaged.is_empty() {
-            self.written_on(file.lang, call)
-        } else {
-            packaged
+        if !packaged.is_empty() {
+            return packaged;
+        }
+        let blood_ns = self.of_blood_namespace(file, call);
+        if !blood_ns.is_empty() {
+            return blood_ns;
+        }
+        self.written_on(file.lang, call)
+    }
+
+    /// `this.f()` in an object literal's method is its sibling `f`, and `ctx.f()` is the `f` that
+    /// a `context` module delegates to the module beside it.
+    fn of_javascript_object(
+        &self,
+        lang: Lang,
+        caller: &BuildSymbol,
+        call: &RawCall,
+    ) -> Vec<SymbolId> {
+        let script = matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx);
+        let (true, Some(receiver)) = (script, call.receiver.as_deref()) else {
+            return Vec::new();
+        };
+        let loose = |s: &BuildSymbol| s.kind == SymbolKind::Method && s.parent.is_none();
+        let declared = || self.named.get(&call.callee).into_iter().flatten().copied();
+        if receiver == "this" {
+            let found: Vec<SymbolId> = declared()
+                .filter(|id| {
+                    let symbol = &self.symbols[id.index()];
+                    loose(caller) && loose(symbol) && symbol.file_id == caller.file_id
+                })
+                .collect();
+            return if found.len() == 1 { found } else { Vec::new() };
+        }
+        let context = matches!(receiver.rsplit('.').next(), Some("ctx" | "context"));
+        if !context || declared().next().is_none() {
+            return Vec::new();
+        }
+        let modules: Vec<String> = self
+            .parsed
+            .iter()
+            .filter_map(|(path, file)| {
+                let (stem, extension) = path.rsplit_once('.')?;
+                let folder = stem.strip_suffix("context")?;
+                let to = file
+                    .delegates
+                    .iter()
+                    .filter(|(_, name)| *name == call.callee);
+                Some(to.map(move |(property, _)| format!("{folder}{property}.{extension}")))
+            })
+            .flatten()
+            .collect();
+        declared()
+            .filter(|id| {
+                let symbol = &self.symbols[id.index()];
+                modules.contains(&self.parsed[symbol.file_id.index()].0)
+                    && self.scope.may_call(symbol.file_id)
+            })
+            .collect()
+    }
+
+    /// Swift's `.name()` calls a static member of the type expected there: the one type that has
+    /// such a member. A short name could as well be the standard library's `.zero` or `.seconds`.
+    fn dot_member(&self, lang: Lang, call: &RawCall) -> Vec<SymbolId> {
+        let implicit =
+            lang == Lang::Swift && call.receiver.as_deref() == Some(crate::ir::IMPLICIT_MEMBER);
+        if !implicit || call.callee.len() < 8 {
+            return Vec::new();
+        }
+        let declared = self.named.get(&call.callee).into_iter().flatten();
+        let found: Vec<SymbolId> = declared
+            .copied()
+            .filter(|id| {
+                let symbol = &self.symbols[id.index()];
+                symbol.flags & crate::ir::SYM_FLAG_STATIC != 0
+                    && self.scope.may_call(symbol.file_id)
+            })
+            .collect();
+        let owner = |id: &SymbolId| self.symbols[id.index()].parent.as_deref();
+        match found.first() {
+            Some(first) if found.iter().all(|id| owner(id) == owner(first)) => found,
+            _ => Vec::new(),
         }
     }
 
@@ -213,7 +298,7 @@ impl Declarations<'_, '_> {
             .collect();
         found.retain(|&id| self.scope.may_call(file(id)));
         let own = |id: SymbolId| file(id) == self.scope.file_id;
-        let shipped = |id: SymbolId| !Lang::is_test_path(&self.files[file(id).index()]);
+        let shipped = |id: SymbolId| !Lang::is_test_path(&self.parsed[file(id).index()].0);
         if found.iter().any(|&id| own(id)) {
             found.retain(|&id| own(id));
         } else if found.iter().any(|&id| shipped(id)) {
@@ -241,7 +326,7 @@ impl Declarations<'_, '_> {
             .copied()
             .filter(|id| {
                 let symbol = &self.symbols[id.index()];
-                let file = &self.files[symbol.file_id.index()];
+                let file = &self.parsed[symbol.file_id.index()].0;
                 let held = |path: &String| {
                     file.strip_suffix(path)
                         .is_some_and(|head| head.is_empty() || head.ends_with('/'))
@@ -249,6 +334,74 @@ impl Declarations<'_, '_> {
                 symbol.parent.is_none() && paths.iter().any(held)
             })
             .collect()
+    }
+
+    /// Blood namespace resolution: same-namespace bare calls across files, cross-namespace
+    /// `pkg.fn()` calls, and namespace-qualified static calls like `btorrent.tls.Club.new()`.
+    fn of_blood_namespace(&self, file: &ParsedFile, call: &RawCall) -> Vec<SymbolId> {
+        if file.lang != Lang::Blood {
+            return Vec::new();
+        }
+        let ns_files = |ns: &str| -> Vec<FileId> {
+            self.named
+                .get(ns)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| {
+                    let sym = &self.symbols[id.index()];
+                    (sym.kind == SymbolKind::Module).then_some(sym.file_id)
+                })
+                .collect()
+        };
+        let top_level = |files: &[FileId]| -> Vec<SymbolId> {
+            self.named
+                .get(&call.callee)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|id| {
+                    let sym = &self.symbols[id.index()];
+                    sym.parent.is_none()
+                        && sym.flags & crate::ir::SYM_FLAG_EXPORTED != 0
+                        && files.contains(&sym.file_id)
+                        && self.scope.may_call(sym.file_id)
+                })
+                .collect()
+        };
+        let Some(recv) = call.receiver.as_deref() else {
+            let Some(own_ns) = file
+                .symbols
+                .iter()
+                .find(|s| s.kind == SymbolKind::Module)
+                .map(|s| s.name.as_str())
+            else {
+                return Vec::new();
+            };
+            return top_level(&ns_files(own_ns));
+        };
+        let files = ns_files(recv);
+        if !files.is_empty() {
+            return top_level(&files);
+        }
+        if let Some((ns, ty)) = recv.rsplit_once('.').filter(|(_, t)| starts_upper(t)) {
+            let files = ns_files(ns);
+            if !files.is_empty() {
+                return self
+                    .members
+                    .get(&(ty.to_owned(), call.callee.clone()))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|id| {
+                        let sym = &self.symbols[id.index()];
+                        sym.flags & crate::ir::SYM_FLAG_EXPORTED != 0
+                            && files.contains(&sym.file_id)
+                            && self.scope.may_call(sym.file_id)
+                    })
+                    .collect();
+            }
+        }
+        Vec::new()
     }
 
     fn of_callers_type(&self, lang: Lang, caller: &BuildSymbol, call: &RawCall) -> Vec<SymbolId> {

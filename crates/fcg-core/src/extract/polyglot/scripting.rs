@@ -271,10 +271,14 @@ impl<'a> PolyCtx<'a> {
                     return;
                 }
             }
-            "class_declaration" | "interface_declaration" | "trait_declaration" => {
+            "class_declaration"
+            | "interface_declaration"
+            | "trait_declaration"
+            | "enum_declaration" => {
                 if let Some(n) = node.child_by_field_name("name") {
                     let name = self.text(n).to_owned();
                     let kind = match node.kind() {
+                        "enum_declaration" => SymbolKind::Enum,
                         "interface_declaration" => SymbolKind::Interface,
                         "trait_declaration" => SymbolKind::Trait,
                         _ => SymbolKind::Class,

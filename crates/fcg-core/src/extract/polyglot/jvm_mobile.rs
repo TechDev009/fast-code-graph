@@ -448,10 +448,13 @@ impl<'a> PolyCtx<'a> {
                 }
             }
             "function_declaration" | "protocol_function_declaration" => {
+                let head = self.sig_head(node);
+                let typed = head.contains("static ") || head.contains("class func ");
+                let flags = inherited_flags | if typed { crate::ir::SYM_FLAG_STATIC } else { 0 };
                 if self.walk_named_fn_with_params(
                     node,
                     parent_name,
-                    inherited_flags,
+                    flags,
                     true,
                     Self::collect_swift_param_types,
                 ) {

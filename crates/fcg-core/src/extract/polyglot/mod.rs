@@ -1,3 +1,4 @@
+mod blood;
 mod cpp_types;
 mod csharp_types;
 mod fp_scripting;
@@ -94,6 +95,7 @@ pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
         Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
         Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
         Lang::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+        Lang::Blood => tree_sitter_blood::LANGUAGE.into(),
         _ => return None,
     })
 }
@@ -179,6 +181,7 @@ impl<'a> PolyCtx<'a> {
             Lang::Elixir => self.walk_elixir(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Lua => self.walk_lua(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Haskell => self.walk_haskell(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Blood => self.walk_blood(node, enclosing_sym, parent_name, inherited_flags),
             _ => {}
         }
     }
@@ -296,7 +299,8 @@ impl<'a> PolyCtx<'a> {
             return;
         };
         let var = var.trim_start_matches(['*', '&']);
-        let callee = callee.trim();
+        // `Builder<String>()` builds a `Builder`.
+        let callee = strip_type_arguments(callee.trim());
         if let Some(ctor) = callee.strip_prefix("new ") {
             let name = without_type_arguments(ctor);
             let ty = name.rsplit('.').next().unwrap_or("").trim();
@@ -403,10 +407,12 @@ impl<'a> PolyCtx<'a> {
             return;
         }
         let (receiver, callee) = if let Some((r, c)) = raw.rsplit_once('.') {
-            (
-                Some(self.normalize_generic_receiver(r.trim())),
-                c.trim().to_owned(),
-            )
+            let receiver = if r.trim().is_empty() {
+                crate::ir::IMPLICIT_MEMBER.to_owned()
+            } else {
+                self.normalize_generic_receiver(r.trim())
+            };
+            (Some(receiver), c.trim().to_owned())
         } else if let Some((r, c)) = raw.rsplit_once("::") {
             (
                 Some(self.normalize_generic_receiver(r.trim())),

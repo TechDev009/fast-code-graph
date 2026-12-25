@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>v0.13.0 - What&#x27;s new in FCG v0.13.0 | Fast Code Graph</title>
+  <meta name="description" content="Blood (.blood) symbols and call edges, including calls across the files of a namespace and namespace-qualifiedcalls. The grammar is vendored from anomalyco/tree-sitter-blood (MIT).">
+  <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/blog/v0.13.0.html">
+  <meta property="og:title" content="v0.13.0 - What&#x27;s new in FCG v0.13.0 | Fast Code Graph">
+  <meta property="og:description" content="Blood (.blood) symbols and call edges, including calls across the files of a namespace and namespace-qualifiedcalls. The grammar is vendored from anomalyco/tree-sitter-blood (MIT).">
+  <meta property="og:type" content="article">
+  <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/graph-flow.webp">
+  <link rel="alternate" type="application/atom+xml" title="Fast Code Graph releases" href="feed.xml">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap row">
+      <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="35" height="26">Fast Code Graph</a>
+      <a class="install" href="../index.html#install">Install FCG <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <a class="back" href="index.html">← All releases</a>
+    <article>
+      <header>
+        <div class="meta"><b>v0.13.0</b> <time datetime="2026-12-25">December 25, 2026</time></div>
+        <h1>What&#x27;s new in FCG v0.13.0</h1>
+        <p class="lede">Blood (.blood) symbols and call edges, including calls across the files of a namespace and namespace-qualifiedcalls. The grammar is vendored from anomalyco/tree-sitter-blood (MIT).</p>
+      </header>
+      <div class="layout">
+        <aside>
+          
+          <a href="https://github.com/TechDev009/fast-code-graph/releases/tag/v0.13.0">GitHub release ↗</a>
+          <a href="https://github.com/TechDev009/fast-code-graph/tree/v0.13.0">Source code ↗</a>
+        </aside>
+        <div class="prose">
+<h2 id="changes">Release notes</h2>
+<h3>Added</h3>
+<ul>
+<li>Blood (<code>.blood</code>) symbols and call edges, including calls across the files of a namespace and namespace-qualified
+calls. The grammar is vendored from <code>anomalyco/tree-sitter-blood</code> (MIT).</li>
+</ul>
+<h3>Changed</h3>
+<ul>
+<li>The mmap, atomic-write, byte-reader and token-budget code moved from <code>fcg-core</code> into a new <code>fcg-primitives</code> crate,
+which has no parser dependencies. <code>fcg_core::budget</code> and <code>fcg_core::cas</code> re-export it, so callers are unaffected.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+<li>References and unresolved calls after a single-quoted string such as <code>'P3D'</code> were lost in every language but Rust.</li>
+<li>JavaScript: <code>require</code> of a folder follows its <code>package.json</code> <code>main</code>; a <code>main</code> or <code>exports</code> file that exists is no
+longer swapped for a guessed source file; <code>module.exports = class Name {}</code> declares the class.</li>
+<li>Swift: <code>Builder&lt;T&gt;()</code> types its variable, and <code>.name()</code> is a call of the one type's static func of that long name.</li>
+<li>PHP: enums are types, so <code>Unit::from()</code> reaches them, and only <code>FooTest.php</code> is a test file, not <code>Test.php</code> or
+<code>Contest.php</code>.</li>
+<li>JavaScript: <code>this.f()</code> in an object literal's method reaches its sibling <code>f</code>, and <code>ctx.f()</code> reaches the <code>f</code> that
+<code>delegates</code> forwards from the <code>context</code> module.</li>
+</ul>
+
+        </div>
+      </div>
+    </article>
+    <nav class="siblings" aria-label="Adjacent releases"><a href="v0.12.0.html" rel="prev">Older <b>v0.12.0</b> →</a></nav>
+  </main>
+  <footer><div class="wrap row">
+    <a class="brand" href="../index.html"><img src="../assets/mark.svg" alt="" width="32" height="24">Fast Code Graph</a>
+    <a href="index.html">Release blog</a>
+    <a href="feed.xml">Atom feed</a>
+    <a href="https://github.com/TechDev009/fast-code-graph">GitHub</a>
+  </div></footer>
+</body>
+</html>
