@@ -15,6 +15,7 @@ A local code graph for your coding agent, terminal, and editor &mdash; in one Ru
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-343437?style=flat-square" alt="MIT license"></a>
   <a href="https://techdev009.github.io/fast-code-graph/"><img src="https://img.shields.io/badge/website-techdev009.github.io-1c1c1f?style=flat-square" alt="Website"></a>
   <a href="https://github.com/TechDev009/fast-code-graph/actions"><img src="https://img.shields.io/badge/rust-1.91%2B-343437?style=flat-square" alt="Rust 1.91+"></a>
+  <a href="https://techdev009.github.io/awesome-blood/"><img src="https://img.shields.io/badge/Blood-supported-bf1a2d?style=flat-square" alt="Supports Blood"></a>
 </p>
 
 <p>
