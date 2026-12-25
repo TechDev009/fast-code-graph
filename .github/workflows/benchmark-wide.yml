@@ -22,33 +22,35 @@ jobs:
     name: ${{ matrix.name }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-wide'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed b9dd5ff09564757332560c1a69eeda725ec82622, the commit
+        # Drawn by bench/ci/wide.py with seed d87fbac0eff96a9596d173a179daf8153f823035, the commit
         # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
         include:
-          - { name: typescript-immer, repo: immerjs/immer, sha: 06364d1444eb72619418154391762dc589c65890, dir: ., exts: "ts,tsx" }
-          - { name: javascript-koa, repo: koajs/koa, sha: 87a110705c2e108d30cc87bb8e4468eb34904e45, dir: ., exts: "js" }
-          - { name: rust-anyhow, repo: dtolnay/anyhow, sha: cc48547d550d5af399e0eab1a09e4f302ed86f5e, dir: ., exts: "rs" }
-          - { name: python-black, repo: psf/black, sha: 5e66582788b1b7f418060f8b1ed60b8c10019237, dir: ., exts: "py" }
-          - { name: go-logrus, repo: sirupsen/logrus, sha: 4d34fabd0cbaa2c5a8b0d2cb21ad7adc7ffc23f8, dir: ., exts: "go" }
-          - { name: go-cli, repo: urfave/cli, sha: 7756aea9065cf8fbf46957908e5a1eba42356317, dir: ., exts: "go" }
-          - { name: java-RxJava, repo: ReactiveX/RxJava, sha: 19138f99b45851f534cad7b3dfb370c26b053c45, dir: ., exts: "java" }
-          - { name: java-jsoup, repo: jhy/jsoup, sha: d90d57521d931db7bf7ee464a4c0a1a9293db088, dir: ., exts: "java" }
-          - { name: c-zlib, repo: madler/zlib, sha: 3a4e51569cbdf19726935cd308e69d395d051935, dir: ., exts: "c,h" }
-          - { name: c-lz4, repo: lz4/lz4, sha: e77959bd33ba139156219bbe939206564062a5b3, dir: ., exts: "c,h" }
-          - { name: cpp-glog, repo: google/glog, sha: 53d58e4531c7c90f71ddab503d915e027432447a, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: csharp-CsvHelper, repo: JoshClose/CsvHelper, sha: 85f60c5ea6c117c9473788aeb79217231921a717, dir: ., exts: "cs" }
-          - { name: ruby-grape, repo: ruby-grape/grape, sha: 30746567120b7997e36fe9518f9846288d2bbb3d, dir: ., exts: "rb" }
-          - { name: php-Carbon, repo: briannesbitt/Carbon, sha: 34010a22ab90e7d8d909d96562591994fbc0d523, dir: ., exts: "php" }
-          - { name: php-phpdotenv, repo: vlucas/phpdotenv, sha: ba37876e98122ca15151247ce1187d20ee8bf4e0, dir: ., exts: "php" }
-          - { name: kotlin-dokka, repo: Kotlin/dokka, sha: 256747aac00dd3d3a4465723a84ce47a6e05c33a, dir: ., exts: "kt" }
-          - { name: swift-hummingbird, repo: hummingbird-project/hummingbird, sha: 036fe3db752b5b48fa207b36f7834d27275605db, dir: ., exts: "swift" }
-          - { name: scala-skunk, repo: typelevel/skunk, sha: 1045d3b2317ed21d7554c92676cc77edb3d1cd18, dir: ., exts: "scala" }
-          - { name: lua-neo-tree.nvim, repo: nvim-neo-tree/neo-tree.nvim, sha: 0375b1b63cf86310840abe85cd55aa2a4317bba3, dir: ., exts: "lua" }
-          - { name: lua-luarocks, repo: luarocks/luarocks, sha: 85bfe36c812465b2f377877939d884a4db829a25, dir: ., exts: "lua" }
+          - { name: typescript-rxjs, repo: ReactiveX/rxjs, sha: aa809af2ec0a51475253c9be17aeb42e1206215e, dir: ., exts: "ts,tsx" }
+          - { name: javascript-joi, repo: hapijs/joi, sha: 7cfb3ce20017a4289f7efdcd8803625d4be889df, dir: ., exts: "js" }
+          - { name: rust-log, repo: rust-lang/log, sha: 38d4dd42bac93ebca745e1d5e935205275ae8861, dir: ., exts: "rs" }
+          - { name: python-loguru, repo: Delgan/loguru, sha: 894d538395bf40aa0514e41ec2d80b87a07e46a8, dir: ., exts: "py" }
+          - { name: go-validator, repo: go-playground/validator, sha: 3785e0356e0655bd72dfa16405cfa3f7dcd50299, dir: ., exts: "go" }
+          - { name: java-jackson-core, repo: FasterXML/jackson-core, sha: 10b4f947748a54d3b3644e2728c4bad00851b44c, dir: ., exts: "java" }
+          - { name: java-resilience4j, repo: resilience4j/resilience4j, sha: 2671d78c7b9852f9947199a932b26e050c0c6d65, dir: ., exts: "java" }
+          - { name: c-nghttp2, repo: nghttp2/nghttp2, sha: 9abd276f53fe5d92642bd9cdd1209340b9abf300, dir: ., exts: "c,h" }
+          - { name: cpp-argparse, repo: p-ranav/argparse, sha: 7d093f8e1201db2dded2eee94de77665698ee9dc, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: cpp-cereal, repo: USCiLab/cereal, sha: 22a1b369f39be918ca79206a83c4facd759f9105, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-NLog, repo: NLog/NLog, sha: 4314494f797bc89f5f0446bed3e67c32236cf9a1, dir: ., exts: "cs" }
+          - { name: csharp-fluentassertions, repo: fluentassertions/fluentassertions, sha: afe6802f93a78438743a18e474e00766f687c147, dir: ., exts: "cs" }
+          - { name: ruby-thor, repo: rails/thor, sha: e0c1effe644a13fea2c307d1b88935908cc5eb07, dir: ., exts: "rb" }
+          - { name: ruby-factory_bot, repo: thoughtbot/factory_bot, sha: 6310dd3550608d19abcb7f1b05ab5ceef1259d9e, dir: ., exts: "rb" }
+          - { name: php-utils, repo: nette/utils, sha: a3f9e75b5f669d6fa509343d14b450a66212c7a6, dir: ., exts: "php" }
+          - { name: php-promise, repo: reactphp/promise, sha: 146a40005ac07e876c9e5055be40e66242f23c97, dir: ., exts: "php" }
+          - { name: kotlin-turbine, repo: cashapp/turbine, sha: 8771a1b4565f30b4cb29e6847f3957d0d5321220, dir: ., exts: "kt" }
+          - { name: swift-GRDB.swift, repo: groue/GRDB.swift, sha: ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d, dir: ., exts: "swift" }
+          - { name: scala-scalaz, repo: scalaz/scalaz, sha: fb67a03df8bbce83d20e8641eadcea6cab8ddecc, dir: ., exts: "scala" }
+          - { name: lua-oil.nvim, repo: stevearc/oil.nvim, sha: 4111fbea7a68b1f64527f3e531f78be895b286ee, dir: ., exts: "lua" }
+          # Not drawn: added by hand, and reported apart from the twenty.
+          - { name: blood-blood, repo: anomalyco/blood, sha: 509848c7dc54b8e0ddb1af943ba837e2567b6605, dir: ., exts: "blood" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
