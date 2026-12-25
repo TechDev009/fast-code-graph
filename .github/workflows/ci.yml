@@ -105,7 +105,7 @@ jobs:
         run: cargo test --workspace --release --locked
 
   address-sanitizer:
-    name: AddressSanitizer (fcg-core)
+    name: AddressSanitizer (fcg-core, fcg-primitives)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -118,13 +118,13 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Run fcg-core tests under AddressSanitizer
+      - name: Run core and primitives tests under AddressSanitizer
         env:
           CC: clang
           RUSTC_BOOTSTRAP: "1"
           RUSTFLAGS: "-Zsanitizer=address -Clinker=clang"
           ASAN_OPTIONS: "detect_leaks=0:abort_on_error=1"
-        run: cargo test -p fcg-core --locked --target x86_64-unknown-linux-gnu
+        run: cargo test -p fcg-core -p fcg-primitives --locked --target x86_64-unknown-linux-gnu
 
   audit:
     name: RustSec Audit

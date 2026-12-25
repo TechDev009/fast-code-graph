@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "crates/fcg-primitives",
   "crates/fcg-core",
   "crates/fcg-lsp",
   "crates/fcg-mcp",
@@ -24,6 +25,7 @@ all = { level = "deny", priority = -1 }
 perf = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
+fcg-primitives = { path = "crates/fcg-primitives" }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 jsonc-parser = { version = "0.34.2", features = ["cst", "serde", "serde_json"] }
 blake3 = "1.8"

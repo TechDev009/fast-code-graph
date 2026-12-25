@@ -1,7 +1,7 @@
 pub mod analyze;
 pub mod api_diff;
 pub mod bm25;
-pub mod budget;
+pub use fcg_primitives::budget;
 pub mod cas;
 pub mod clones;
 pub mod config;
@@ -46,8 +46,9 @@ pub use engine::mentions::Mention;
 pub(crate) use engine::search::is_test_path;
 pub use engine::{dedent_and_collapse_slice, Engine};
 pub use error::FcgError;
+pub(crate) use fcg_primitives::open_regular_file;
 pub(crate) use fs_guard::{
-    is_safe_rel_path, open_regular_file, read_bounded_bytes, read_confined_text, scan_in_order,
+    is_safe_rel_path, read_bounded_bytes, read_confined_text, scan_in_order,
 };
 pub(crate) use git::{git_command, is_safe_git_ref, output_capped};
 pub(crate) use seeds::resolve_slice_symbols;

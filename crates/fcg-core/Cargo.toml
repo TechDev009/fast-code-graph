@@ -14,10 +14,10 @@ neural = []
 
 [dependencies]
 blake3.workspace = true
+fcg-primitives.workspace = true
 globset.workspace = true
 ignore.workspace = true
 memchr.workspace = true
-memmap2.workspace = true
 postcard.workspace = true
 rayon.workspace = true
 roaring.workspace = true
@@ -47,9 +47,6 @@ tree-sitter-scala.workspace = true
 tree-sitter-swift.workspace = true
 tree-sitter-typescript.workspace = true
 tree-sitter-zig.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
