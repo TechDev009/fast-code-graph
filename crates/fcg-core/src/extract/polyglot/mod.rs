@@ -1,3 +1,4 @@
+mod blood;
 mod cpp_types;
 mod csharp_types;
 mod fp_scripting;
@@ -94,6 +95,7 @@ pub(crate) fn ts_language(lang: Lang) -> Option<Language> {
         Lang::Elixir => tree_sitter_elixir::LANGUAGE.into(),
         Lang::Lua => tree_sitter_lua::LANGUAGE.into(),
         Lang::Haskell => tree_sitter_haskell::LANGUAGE.into(),
+        Lang::Blood => tree_sitter_blood::LANGUAGE.into(),
         _ => return None,
     })
 }
@@ -179,6 +181,7 @@ impl<'a> PolyCtx<'a> {
             Lang::Elixir => self.walk_elixir(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Lua => self.walk_lua(node, enclosing_sym, parent_name, inherited_flags),
             Lang::Haskell => self.walk_haskell(node, enclosing_sym, parent_name, inherited_flags),
+            Lang::Blood => self.walk_blood(node, enclosing_sym, parent_name, inherited_flags),
             _ => {}
         }
     }

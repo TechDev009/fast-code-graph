@@ -63,6 +63,34 @@ impl Producers<'_> {
                     awaited,
                 );
             }
+            if self.lang == Lang::Blood {
+                let ns_files: Vec<FileId> = self
+                    .by_name
+                    .get(owner)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| {
+                        let s = &self.symbols[id.index()];
+                        (s.kind == SymbolKind::Module).then_some(s.file_id)
+                    })
+                    .collect();
+                if !ns_files.is_empty() {
+                    if let Some(ty) = self.agreed(
+                        ns_files.iter().filter_map(|&file| {
+                            resolve_exported_symbol(
+                                file,
+                                name,
+                                self.file_exports,
+                                self.reexports,
+                                0,
+                            )
+                        }),
+                        awaited,
+                    ) {
+                        return Some(ty);
+                    }
+                }
+            }
             let owner = owner.rsplit(['.', ':']).next().unwrap_or(owner);
             return self.agreed(
                 self.named(name)
