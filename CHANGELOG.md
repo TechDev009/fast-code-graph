@@ -4,6 +4,8 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-25
+
 ### Changed
 
 - The mmap, atomic-write, byte-reader and token-budget code moved from `fcg-core` into a new `fcg-primitives` crate,

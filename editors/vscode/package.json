@@ -2,7 +2,7 @@
   "name": "fast-code-graph",
   "displayName": "Fast Code Graph (fcg)",
   "description": "Sub-millisecond zero-copy mmap code graph, hybrid symbol/BM25 search, blast-radius impact analysis, and native MCP server for AI coding agents.",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "publisher": "TechDev009",
   "license": "MIT",
   "repository": {

@@ -19,9 +19,9 @@ neural = ["fcg-core/neural"]
 
 [dependencies]
 clap.workspace = true
-fcg-core = { version = "0.12.0", path = "../fcg-core" }
-fcg-lsp = { version = "0.12.0", path = "../fcg-lsp" }
-fcg-mcp = { version = "0.12.0", path = "../fcg-mcp" }
+fcg-core = { version = "0.12.1", path = "../fcg-core" }
+fcg-lsp = { version = "0.12.1", path = "../fcg-lsp" }
+fcg-mcp = { version = "0.12.1", path = "../fcg-mcp" }
 jsonc-parser.workspace = true
 serde_json.workspace = true
 toml.workspace = true
