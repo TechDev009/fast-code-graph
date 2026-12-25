@@ -7,7 +7,7 @@ use crate::error::FcgError;
 use crate::graph::{CodeGraph, EdgeKind};
 use crate::ids::{FileId, SymbolId};
 use crate::ir::{Lang, SymbolKind, SYM_FLAG_IS_TEST};
-use crate::refs::{find_enclosing_symbol_id, scan_file_references, uses_hash_comments};
+use crate::refs::{find_enclosing_symbol_id, scan_file_references};
 use crate::seeds::resolve_graph_seeds_filtered;
 use crate::{read_confined_text, scan_in_order, walker};
 
@@ -112,7 +112,7 @@ fn calls_in(content: &str, name: &str, path: &str, declared: &[u32]) -> Vec<u32>
         let built = before.split_whitespace().next_back() == Some("new");
         (code && !built && opens_call(rest) && !declares(lang, before, rest)).then_some(line)
     };
-    let mut calls: Vec<u32> = scan_file_references(content, &[name], uses_hash_comments(path))
+    let mut calls: Vec<u32> = scan_file_references(content, &[name], path)
         .iter()
         .filter_map(called)
         .collect();

@@ -57,6 +57,7 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
     ctx.resolve_deferred_tauri_wrappers();
     ctx.settle_indirect_calls();
     property_functions::mark_object_members(tree.root_node(), bytes, &mut parsed);
+    property_functions::record_delegates(tree.root_node(), bytes, &mut parsed);
     parsed
 }
 
@@ -134,7 +135,7 @@ impl<'a> ExtractCtx<'a> {
                     return;
                 }
             }
-            "class_declaration" | "abstract_class_declaration" => {
+            "class_declaration" | "abstract_class_declaration" | "class" => {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let name = self.text(name_node).to_owned();
                     let sym_idx = self.push_symbol(

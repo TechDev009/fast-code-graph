@@ -11,6 +11,8 @@ use crate::ids::FileId;
 /// and Rust Cargo workspace crate/module paths to repo-relative file paths.
 #[derive(Debug, Default)]
 pub struct WorkspaceResolver {
+    /// A folder's `package.json` `main`, which `require('..')` of the folder loads.
+    ts_dir_mains: std::collections::HashMap<String, String>,
     /// Known repo-relative file paths -> `FileId`.
     file_ids: HashMap<String, FileId>,
     /// File name -> paths carrying it, sorted, so suffix lookups avoid scanning every file.
@@ -91,7 +93,8 @@ impl WorkspaceResolver {
                 .parent()
                 .unwrap_or_else(|| Path::new(""));
             let joined = normalize_joined_path(base_dir, specifier);
-            return self.probe_ts_candidates(&joined);
+            let main = || self.probe_ts_candidates(self.ts_dir_mains.get(&joined)?);
+            return self.probe_ts_candidates(&joined).or_else(main);
         }
 
         // Exact package or subpath export match (e.g. `@nifrajs/core` or `@nifrajs/core/server`).
