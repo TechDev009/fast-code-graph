@@ -22,33 +22,35 @@ jobs:
     name: ${{ matrix.name }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-wide'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        # Drawn by bench/ci/wide.py with seed 9837d30ed162e678d7c0ab002e178dbe1c6b0fe2, the commit
+        # Drawn by bench/ci/wide.py with seed d87fbac0eff96a9596d173a179daf8153f823035, the commit
         # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
         include:
-          - { name: typescript-table, repo: TanStack/table, sha: db2f7bde8377c5aadd02e3003b704c345ecbfcb4, dir: ., exts: "ts,tsx" }
-          - { name: javascript-lodash, repo: lodash/lodash, sha: 2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8, dir: ., exts: "js" }
-          - { name: javascript-jquery, repo: jquery/jquery, sha: 1bb74a971d615351d3b9af62ef8a0f0e4b1a6286, dir: ., exts: "js" }
-          - { name: rust-tonic, repo: hyperium/tonic, sha: ab9cc708ddfc447296b7b563f19df389bc8ee88d, dir: ., exts: "rs" }
-          - { name: python-sqlalchemy, repo: sqlalchemy/sqlalchemy, sha: ee6b3f96209770b7f491e0d87604255829d666c9, dir: ., exts: "py" }
-          - { name: go-fiber, repo: gofiber/fiber, sha: 7af275fb055d313c5a93df376c1cc71c7ca0602b, dir: ., exts: "go" }
-          - { name: java-commons-collections, repo: apache/commons-collections, sha: 6222b1249370c1d808dd2729cd6c50732d6f0b5c, dir: ., exts: "java" }
-          - { name: c-cJSON, repo: DaveGamble/cJSON, sha: 6d9f2443ab071f86e5d9b43025a40929ec41c46c, dir: ., exts: "c,h" }
-          - { name: c-libuv, repo: libuv/libuv, sha: 44a28327d156ae18ef3787ff6abae544d40c810b, dir: ., exts: "c,h" }
-          - { name: cpp-yaml-cpp, repo: jbeder/yaml-cpp, sha: fce6a3c2ead8ac4146e7f6345f8e34b63f989311, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
-          - { name: csharp-Polly, repo: App-vNext/Polly, sha: 2f2627dd1dc7e28d3112aef375ad55f4152c45fb, dir: ., exts: "cs" }
-          - { name: ruby-capybara, repo: teamcapybara/capybara, sha: d9ae2d5b49aa0849205a86d2ac104cc4126e42c5, dir: ., exts: "rb" }
-          - { name: php-dbal, repo: doctrine/dbal, sha: fd057a9c6c91a20d80cee7da3153b29005bf7491, dir: ., exts: "php" }
-          - { name: php-PHP-Parser, repo: nikic/PHP-Parser, sha: de4244d3d60edae5f385335541c455da9335fefd, dir: ., exts: "php" }
-          - { name: kotlin-detekt, repo: detekt/detekt, sha: d8ea649f0970a2b0b2ecdfd5e95d17a700220550, dir: ., exts: "kt" }
-          - { name: kotlin-leakcanary, repo: square/leakcanary, sha: d130713b7902f622e8c964978a5c82b1a672d063, dir: ., exts: "kt" }
-          - { name: swift-swift-collections, repo: apple/swift-collections, sha: c423e344e9d88520855da70b8e51c38624895e8b, dir: ., exts: "swift" }
-          - { name: scala-cats-effect, repo: typelevel/cats-effect, sha: afba15130295eabd94cfebfbbc02471f5416e7f4, dir: ., exts: "scala" }
-          - { name: scala-scalafmt, repo: scalameta/scalafmt, sha: fb6c037fc0235c288b56117bf7863c6718af3022, dir: ., exts: "scala" }
-          - { name: lua-which-key.nvim, repo: folke/which-key.nvim, sha: 3aab2147e74890957785941f0c1ad87d0a44c15a, dir: ., exts: "lua" }
+          - { name: typescript-rxjs, repo: ReactiveX/rxjs, sha: aa809af2ec0a51475253c9be17aeb42e1206215e, dir: ., exts: "ts,tsx" }
+          - { name: javascript-joi, repo: hapijs/joi, sha: 7cfb3ce20017a4289f7efdcd8803625d4be889df, dir: ., exts: "js" }
+          - { name: rust-log, repo: rust-lang/log, sha: 38d4dd42bac93ebca745e1d5e935205275ae8861, dir: ., exts: "rs" }
+          - { name: python-loguru, repo: Delgan/loguru, sha: 894d538395bf40aa0514e41ec2d80b87a07e46a8, dir: ., exts: "py" }
+          - { name: go-validator, repo: go-playground/validator, sha: 3785e0356e0655bd72dfa16405cfa3f7dcd50299, dir: ., exts: "go" }
+          - { name: java-jackson-core, repo: FasterXML/jackson-core, sha: 10b4f947748a54d3b3644e2728c4bad00851b44c, dir: ., exts: "java" }
+          - { name: java-resilience4j, repo: resilience4j/resilience4j, sha: 2671d78c7b9852f9947199a932b26e050c0c6d65, dir: ., exts: "java" }
+          - { name: c-nghttp2, repo: nghttp2/nghttp2, sha: 9abd276f53fe5d92642bd9cdd1209340b9abf300, dir: ., exts: "c,h" }
+          - { name: cpp-argparse, repo: p-ranav/argparse, sha: 7d093f8e1201db2dded2eee94de77665698ee9dc, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: cpp-cereal, repo: USCiLab/cereal, sha: 22a1b369f39be918ca79206a83c4facd759f9105, dir: ., exts: "cc,cpp,cxx,h,hpp,hh" }
+          - { name: csharp-NLog, repo: NLog/NLog, sha: 4314494f797bc89f5f0446bed3e67c32236cf9a1, dir: ., exts: "cs" }
+          - { name: csharp-fluentassertions, repo: fluentassertions/fluentassertions, sha: afe6802f93a78438743a18e474e00766f687c147, dir: ., exts: "cs" }
+          - { name: ruby-thor, repo: rails/thor, sha: e0c1effe644a13fea2c307d1b88935908cc5eb07, dir: ., exts: "rb" }
+          - { name: ruby-factory_bot, repo: thoughtbot/factory_bot, sha: 6310dd3550608d19abcb7f1b05ab5ceef1259d9e, dir: ., exts: "rb" }
+          - { name: php-utils, repo: nette/utils, sha: a3f9e75b5f669d6fa509343d14b450a66212c7a6, dir: ., exts: "php" }
+          - { name: php-promise, repo: reactphp/promise, sha: 146a40005ac07e876c9e5055be40e66242f23c97, dir: ., exts: "php" }
+          - { name: kotlin-turbine, repo: cashapp/turbine, sha: 8771a1b4565f30b4cb29e6847f3957d0d5321220, dir: ., exts: "kt" }
+          - { name: swift-GRDB.swift, repo: groue/GRDB.swift, sha: ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d, dir: ., exts: "swift" }
+          - { name: scala-scalaz, repo: scalaz/scalaz, sha: fb67a03df8bbce83d20e8641eadcea6cab8ddecc, dir: ., exts: "scala" }
+          - { name: lua-oil.nvim, repo: stevearc/oil.nvim, sha: 4111fbea7a68b1f64527f3e531f78be895b286ee, dir: ., exts: "lua" }
+          # Not drawn: added by hand, and reported apart from the twenty.
+          - { name: blood-blood, repo: anomalyco/blood, sha: 509848c7dc54b8e0ddb1af943ba837e2567b6605, dir: ., exts: "blood" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

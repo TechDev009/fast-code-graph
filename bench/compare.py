@@ -92,14 +92,17 @@ def code_only(rel, source):
     if rel.endswith(".py"):
         hidden = {tokenize.COMMENT, tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", -1)}
         blanked = [list(line) for line in lines]
-        for token in tokenize.generate_tokens(io.StringIO(source).readline):
-            if token.type not in hidden:
-                continue
-            (first, start), (last, end) = token.start, token.end
-            for row in range(first - 1, last):
-                for column in range(start if row == first - 1 else 0, end if row == last - 1 else len(blanked[row])):
-                    if column < len(blanked[row]):
-                        blanked[row][column] = " "
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(source).readline):
+                if token.type not in hidden:
+                    continue
+                (first, start), (last, end) = token.start, token.end
+                for row in range(first - 1, last):
+                    for column in range(start if row == first - 1 else 0, end if row == last - 1 else len(blanked[row])):
+                        if column < len(blanked[row]):
+                            blanked[row][column] = " "
+        except (tokenize.TokenError, SyntaxError):
+            pass  # A formatter's test data is broken on purpose; what was read stays blanked.
         return ["".join(line) for line in blanked]
     if rel.endswith(".rs"):
         return re.sub(NOT_CODE["rs"], lambda m: blank(m.group()), source, flags=re.S).split("\n")
