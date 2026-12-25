@@ -27,9 +27,9 @@ inputs:
     required: false
     default: "true"
   version:
-    description: "Pinned fcg GitHub Release tag (e.g. v0.13.0)."
+    description: "Pinned fcg GitHub Release tag (e.g. v0.14.0)."
     required: false
-    default: "v0.13.0"
+    default: "v0.14.0"
   verify-attestation:
     description: "Require the release's build attestation (needs the GitHub CLI). 'false' relies on the checksum alone."
     required: false

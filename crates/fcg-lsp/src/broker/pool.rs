@@ -141,6 +141,19 @@ impl LspBroker {
             )
         };
 
+        // A background warmup and an interactive query may miss the same pool entry.
+        let _start = self.starting.lock().map_err(|_| LspError::LockPoisoned)?;
+        if let Some(existing) = self
+            .inner
+            .lock()
+            .map_err(|_| LspError::LockPoisoned)?
+            .servers
+            .get(&key)
+        {
+            if existing.is_alive() {
+                return Ok((Arc::clone(existing), key, req_timeout));
+            }
+        }
         let Some(bin) = resolve_server_binary(&spec) else {
             return Err(LspError::ServerNotFound {
                 server: spec.server_name,

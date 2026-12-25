@@ -12,6 +12,7 @@ description = "Read-only, hardened LSP client and multi-server broker for fast-c
 
 [dependencies]
 blake3.workspace = true
+ignore.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

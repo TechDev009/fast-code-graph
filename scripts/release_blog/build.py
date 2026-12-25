@@ -60,7 +60,8 @@ def sections(path):
 def excerpt(text):
     for token in MD.parse(text):
         if token.type == "inline" and token.level > 0:
-            content = "".join(t.content for t in token.children if t.type in {"text", "code_inline", "softbreak"})
+            content = "".join(" " if t.type == "softbreak" else t.content
+                              for t in token.children if t.type in {"text", "code_inline", "softbreak"})
             if len(content) > 24:
                 return shorten(content, width=180, placeholder="...")
     return ""

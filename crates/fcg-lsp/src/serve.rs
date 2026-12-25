@@ -1,5 +1,7 @@
+use crate::broker::workspace::{Dependents, Workspace};
 use std::io::{self, BufReader};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -13,13 +15,17 @@ use crate::translate::{CallDirection, TypeDirection};
 ///
 /// Designed for Runrail Desktop (`FcgPool`-style persistent worker) and Runrail Core (TS/Bun).
 pub fn serve_stdio(root: &Path) -> Result<(), LspError> {
+    serve_with_graph(root, |_, _| Vec::new())
+}
+
+pub fn serve_with_graph(root: &Path, dependents: Dependents) -> Result<(), LspError> {
     let canonical_root = canonicalize_root(root)?;
-    let broker = LspBroker::with_user_config(LspBrokerConfig::default());
+    let mut workspace: Option<Workspace> = None;
+    let broker = Arc::new(LspBroker::with_user_config(LspBrokerConfig::default()));
 
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
-    let mut writer = stdout.lock();
 
     while let Some(req) = read_jsonl_frame(&mut reader, MAX_FRAME_BYTES)? {
         let id = req.get("id").cloned();
@@ -30,12 +36,42 @@ pub fn serve_stdio(root: &Path) -> Result<(), LspError> {
             break;
         }
 
-        let response = match handle_rpc(&broker, &canonical_root, method, &params) {
+        let result = (|| match method {
+            "lsp/workspaceClose" => {
+                if let Some(ws) = &workspace {
+                    ws.rpc(&canonical_root, "lsp/workspaceDiagnostics", &params)?;
+                }
+                drop(workspace.take());
+                Ok(Value::Null)
+            }
+            "lsp/workspaceOpen"
+            | "lsp/workspaceDiagnostics"
+            | "lsp/filesChanged"
+            | "lsp/didOpen"
+            | "lsp/didSave"
+            | "lsp/didChange"
+            | "lsp/didClose" => {
+                if method == "lsp/workspaceOpen" && workspace.is_none() {
+                    workspace = Some(Workspace::start(
+                        &canonical_root,
+                        broker.clone(),
+                        &params,
+                        dependents,
+                    )?);
+                }
+                workspace
+                    .as_ref()
+                    .ok_or_else(|| LspError::Protocol("workspace is closed".into()))?
+                    .rpc(&canonical_root, method, &params)
+            }
+            _ => handle_rpc(&broker, &canonical_root, method, &params),
+        })();
+        let response = match result {
             Ok(result) => {
                 if method == "shutdown" {
                     if let Some(req_id) = id {
                         write_jsonl_frame(
-                            &mut writer,
+                            &mut stdout.lock(),
                             &json!({ "jsonrpc": "2.0", "id": req_id, "result": result }),
                         )?;
                     }
@@ -57,10 +93,11 @@ pub fn serve_stdio(root: &Path) -> Result<(), LspError> {
         };
 
         if let Some(payload) = response {
-            write_jsonl_frame(&mut writer, &payload)?;
+            write_jsonl_frame(&mut stdout.lock(), &payload)?;
         }
     }
 
+    drop(workspace);
     broker.shutdown_all();
     Ok(())
 }
@@ -81,6 +118,8 @@ fn handle_rpc(
             "capabilities": {
                 "readOnly": true,
                 "methods": [
+                    "lsp/workspaceOpen","lsp/workspaceClose","lsp/workspaceDiagnostics",
+                    "lsp/filesChanged","lsp/didOpen","lsp/didChange","lsp/didSave","lsp/didClose",
                     "lsp/status",
                     "lsp/definition",
                     "lsp/implementations",

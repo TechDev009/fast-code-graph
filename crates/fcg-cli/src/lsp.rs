@@ -188,7 +188,27 @@ fn map_lsp_err(err: LspError) -> FcgError {
 
 fn run_lsp_inner(action: LspAction) -> Result<(), LspError> {
     match action {
-        LspAction::Serve { path } => fcg_lsp::serve_stdio(&path),
+        LspAction::Serve { path } => fcg_lsp::serve::serve_with_graph(&path, |root, file| {
+            if file.starts_with("git:") {
+                return Vec::new();
+            }
+            let Ok(engine) = Engine::open(root) else {
+                return Vec::new();
+            };
+            if !engine.is_indexed() || engine.paths().repo_root != root {
+                return Vec::new();
+            }
+            engine
+                .with_no_sync(true)
+                .impact(file, fcg_core::graph::ImpactDirection::Callers, 2, true)
+                .map(|(hits, _)| {
+                    hits.into_iter()
+                        .take(128)
+                        .map(|hit| hit.file_path)
+                        .collect()
+                })
+                .unwrap_or_default()
+        }),
         LspAction::Status { path, json } => {
             let broker = LspBroker::with_user_config(fcg_lsp::LspBrokerConfig::default());
             let report = broker.status(&path)?;

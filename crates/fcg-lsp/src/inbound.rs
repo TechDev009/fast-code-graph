@@ -28,10 +28,17 @@ pub(crate) type PendingMap = HashMap<u64, mpsc::SyncSender<Result<Value, LspErro
 pub(crate) struct DiagnosticsStore {
     by_path: HashMap<PathBuf, Vec<Value>>,
     generations: HashMap<PathBuf, u64>,
+    versions: HashMap<PathBuf, Option<i64>>,
+    dirty: HashSet<PathBuf>,
 }
 
 impl DiagnosticsStore {
-    pub(crate) fn update(&mut self, path: PathBuf, mut items: Vec<Value>) {
+    pub(crate) fn update(&mut self, path: PathBuf, mut items: Vec<Value>, version: Option<i64>) {
+        if let (Some(incoming), Some(Some(previous))) = (version, self.versions.get(&path)) {
+            if incoming < *previous {
+                return;
+            }
+        }
         if items.len() > MAX_DIAGNOSTICS_PER_FILE {
             items.truncate(MAX_DIAGNOSTICS_PER_FILE);
         }
@@ -39,6 +46,8 @@ impl DiagnosticsStore {
             if let Some(evict_key) = self.by_path.keys().next().cloned() {
                 self.by_path.remove(&evict_key);
                 self.generations.remove(&evict_key);
+                self.versions.remove(&evict_key);
+                self.dirty.remove(&evict_key);
             }
         }
         let next_gen = self
@@ -48,7 +57,27 @@ impl DiagnosticsStore {
             .unwrap_or(0)
             .saturating_add(1);
         self.generations.insert(path.clone(), next_gen);
+        self.dirty.insert(path.clone());
+        self.versions.insert(path.clone(), version);
         self.by_path.insert(path, items);
+    }
+
+    pub(crate) fn drain_changes(&mut self) -> Vec<(PathBuf, Option<i64>, Vec<Value>)> {
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|path| {
+                let items = self.get(&path);
+                let version = self.versions.get(&path).copied().flatten();
+                (path, version, items)
+            })
+            .collect()
+    }
+
+    pub(crate) fn forget(&mut self, path: &Path) {
+        self.dirty.remove(path);
+        self.versions.remove(path);
+        self.generations.remove(path);
+        self.by_path.remove(path);
     }
 
     pub(crate) fn get(&self, path: &Path) -> Vec<Value> {
@@ -177,7 +206,11 @@ fn dispatch_incoming(
                             .cloned()
                             .unwrap_or_default();
                         if let Ok(mut store) = diagnostics.0.lock() {
-                            store.update(canonical, items);
+                            store.update(
+                                canonical,
+                                items,
+                                params.get("version").and_then(Value::as_i64),
+                            );
                             diagnostics.1.notify_all();
                         }
                     }
@@ -199,6 +232,7 @@ fn handle_server_request(method: &str, id: &Value, params: Option<&Value>) -> Va
             }
         }),
         "window/workDoneProgress/create"
+        | "workspace/diagnostic/refresh"
         | "client/registerCapability"
         | "client/unregisterCapability" => json!({
             "jsonrpc": "2.0",

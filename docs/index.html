@@ -6,6 +6,8 @@
   <title>Fast Code Graph - Local code intelligence for AI agents</title>
   <meta name="description" content="Fast Code Graph indexed 20 repositories in 15.54 seconds. Give your AI agent a local code graph to trace calls, find definitions, and review changes.">
   <meta name="theme-color" content="#09090a">
+  <link rel="canonical" href="https://techdev009.github.io/fast-code-graph/">
+  <meta property="og:url" content="https://techdev009.github.io/fast-code-graph/">
   <meta property="og:title" content="Fast Code Graph">
   <meta property="og:description" content="FCG indexed 20 repositories in 15.54 seconds. Compare speed, memory, and caller accuracy across five local code intelligence tools.">
   <meta property="og:image" content="https://techdev009.github.io/fast-code-graph/assets/social-preview.png">
@@ -139,7 +141,7 @@
           <button aria-controls="tokens" aria-pressed="false">Tokens</button>
           <button aria-controls="source" aria-pressed="false">Source</button>
         </div>
-        <div aria-live="polite">
+        <div class="benchmark-panels">
           <figure id="time">
             <figcaption><h3>Total indexing time</h3><p>Time to index all 20 repositories from scratch, using the median of three runs. Lower is better.</p></figcaption>
             <ol class="bars">
@@ -383,13 +385,13 @@
         </div>
         <div class="console panel">
           <div class="panel-title"><svg><use href="#terminal"/></svg>fast-code-graph <span>CLI</span></div>
-          <div class="output" aria-live="polite">
+          <div class="output">
             <div id="impact">
               <code>fcg impact base_names --hops 1</code>
               <pre><b># fcg_impact</b> target=base_names hops=1 hits=2
 
 crates/fcg-core/src/graph/<b>build.rs</b>
-  imports, build_with_overlays:55</pre>
+  imports, build_with_overlays:57</pre>
               <div class="call-path" role="img" aria-label="build_with_overlays calls base_names">
                 <code>build_with_overlays</code><span></span><code>base_names</code>
               </div>
@@ -421,9 +423,9 @@ pub(super) fn base_names(
 257 | pub(super) fn base_names(...)
 
 <b># callers</b>
-crates/fcg-core/src/graph/build.rs: imports, build_with_overlays:55
+crates/fcg-core/src/graph/build.rs: imports, build_with_overlays:57
 <b># callees</b>
-crates/fcg-core/src/graph/ruby.rs: declared_in:16</pre>
+crates/fcg-core/src/graph/ruby.rs: declared_in:17</pre>
             </div>
           </div>
           <p>Excerpts from FCG's own source tree</p>
@@ -436,7 +438,7 @@ crates/fcg-core/src/graph/ruby.rs: declared_in:16</pre>
       </div>
       <details class="coverage">
         <summary>Supported languages and frameworks</summary>
-        <p>FCG parses TypeScript, TSX, JavaScript, Rust, Python, Go, Java, C, C++, C#, Ruby, PHP, Bash, Kotlin, Swift, Zig, HTML, CSS, Scala, Elixir, Lua, and Haskell. It also indexes Svelte, Vue, Astro, notebooks, SQL, Prisma, Protobuf, GraphQL, Terraform, and configuration files.</p>
+        <p>FCG parses TypeScript, TSX, JavaScript, Rust, Python, Go, Java, C, C++, C#, Ruby, PHP, Bash, Kotlin, Swift, Zig, HTML, CSS, Scala, Elixir, Lua, Haskell, and Blood. It also indexes Svelte, Vue, Astro, notebooks, SQL, Prisma, Protobuf, GraphQL, Terraform, and configuration files.</p>
         <p>Trace HTTP calls to Express, Axum, FastAPI, Django, Rails, Go, and Next.js handlers. Follow gRPC, GraphQL, and tRPC clients to resolvers, or trace dependency injection in NestJS and Spring.</p>
         <p>The language server bridge covers 36 languages. Use <code>fcg enrich</code> to verify uncertain links or <code>fcg index --scip</code> to import a compiler index.</p>
       </details>
@@ -490,6 +492,7 @@ crates/fcg-core/src/graph/ruby.rs: declared_in:16</pre>
         <div class="tabs" role="group" aria-label="Installation method" hidden>
           <button aria-controls="brew" aria-pressed="true">Homebrew</button>
           <button aria-controls="cargo" aria-pressed="false">Cargo</button>
+          <button aria-controls="script" aria-pressed="false">Scripts</button>
         </div>
         <div id="brew">
           <p>1. Install with Homebrew</p>
@@ -498,6 +501,11 @@ crates/fcg-core/src/graph/ruby.rs: declared_in:16</pre>
         <div id="cargo">
           <p>1. Install with Cargo</p>
           <div class="command"><code>cargo install fcg-cli --locked</code><button type="button" aria-label="Copy Cargo command" hidden><svg><use href="#duplicate"/></svg></button></div>
+        </div>
+        <div id="script">
+          <p>1. Install prebuilt binary (verify with SHA-256 or build attestation)</p>
+          <div class="command"><code>curl -fsSL https://raw.githubusercontent.com/TechDev009/fast-code-graph/main/install.sh | sh</code><button type="button" aria-label="Copy shell install command" hidden><svg><use href="#duplicate"/></svg></button></div>
+          <p class="install-note">On Windows, inspect and run <a href="https://github.com/TechDev009/fast-code-graph/blob/main/install.ps1"><code>install.ps1</code></a>.</p>
         </div>
         <p>2. Connect detected agents</p>
         <div class="command"><code>fcg install --all</code><button type="button" aria-label="Copy agent setup command" hidden><svg><use href="#duplicate"/></svg></button></div>
