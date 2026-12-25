@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Component, Path};
 use std::time::UNIX_EPOCH;
@@ -39,24 +39,7 @@ pub(crate) fn is_safe_rel_path(rel: &str) -> bool {
     true
 }
 
-pub(crate) fn open_regular_file(path: &Path) -> std::io::Result<File> {
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Opening a FIFO can block before we can inspect the descriptor.
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "expected regular file",
-        ));
-    }
-    Ok(file)
-}
+use fcg_primitives::open_regular_file;
 
 /// Reads a regular file up to `max_bytes` so oversized files or FIFOs can never OOM or hang.
 pub(crate) fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {

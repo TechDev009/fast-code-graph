@@ -4,6 +4,11 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+### Changed
+
+- The mmap, atomic-write, byte-reader and token-budget code moved from `fcg-core` into a new `fcg-primitives` crate,
+  which has no parser dependencies. `fcg_core::budget` and `fcg_core::cas` re-export it, so callers are unaffected.
+
 ### Fixed
 
 - References and unresolved calls after a single-quoted string such as `'P3D'` were lost in every language but Rust.
