@@ -6,10 +6,10 @@ Script: [compare.py](compare.py) and [languages.py](languages.py). Raw results: 
 
 | Query | Callers found | Real | Right source | Tokens / answer | Index all 19 | Peak memory |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| fcg impact | 87.5% | 98.8% | 93.7% | 53 | 8.67 s | 54 MB |
-| CodeGraph callers | 79.4% | 97.4% | 93.0% | 51 | 76.21 s | 572 MB |
 | fcg explore | 90.1% | 67.6% | 93.1% | 302 | 8.78 s | 54 MB |
+| fcg impact | 87.5% | 98.8% | 93.7% | 53 | 8.67 s | 54 MB |
 | CodeGraph explore | 80.1% | 73.4% | 96.6% | 371 | 78.44 s | 575 MB |
+| CodeGraph callers | 79.4% | 97.4% | 93.0% | 51 | 76.21 s | 572 MB |
 | code-review-graph | 66.9% | 98.2% | 78.6% | 686 | 112.63 s | 214 MB |
 | codebase-memory-mcp | 57.6% | 89.6% (18/19) | 75.0% | 104 | 81.49 s | 272 MB |
 | Narsil | 25.2% | 89.6% (11/19) | 81.6% | 33 | 10.75 s | 106 MB |
