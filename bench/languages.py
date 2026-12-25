@@ -22,16 +22,18 @@ MIN_SYMBOLS = 10
 FUNCTION_KINDS = {"function", "method", "func", "subroutine", "generator", "singletonMethod"}
 C_STYLE = r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\''
 TRIPLE_QUOTED = r'""".*?"""|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])\''
-# ctags has no dependable parser for these: Swift and Scala lack one, Lua's keeps `M.` in the name.
+# ctags has no dependable parser for these: Swift, Scala and Blood lack one, Lua's keeps `M.` in the name.
 BY_PATTERN = {
     "swift": [r"\bfunc\s+([A-Za-z_]\w*)"],
     "scala": [r"\bdef\s+([A-Za-z_]\w*)"],
+    "blood": [r"\bfn\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)"],
     "lua": [r"\bfunction\s+(?:[\w.]+[.:])?([A-Za-z_]\w*)\s*\(", r"([A-Za-z_]\w*)\s*=\s*function\b"],
 }
 # Comments and strings, blanked before looking for calls. Other files go to compare.code_only.
 NOT_CODE = {
     "c": C_STYLE, "h": C_STYLE, "cc": C_STYLE, "cpp": C_STYLE,
     "java": r'""".*?"""|' + C_STYLE,
+    "blood": C_STYLE,
     "cs": r'@"(?:""|[^"])*"|' + C_STYLE,
     "go": r"`[^`]*`|" + C_STYLE,
     "php": r"#(?!\[)[^\n]*|" + C_STYLE,
