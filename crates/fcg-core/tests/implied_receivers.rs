@@ -97,3 +97,55 @@ fn a_swift_leading_dot_call_reaches_the_one_static_func_of_that_name() {
     // Too short to tell from the standard library's.
     assert!(!callers(&files, "seconds").contains(&"Sources/App/Use.swift:run".to_owned()));
 }
+
+#[test]
+fn this_in_an_object_literal_is_the_object() {
+    let files = [(
+        "lib/response.js",
+        "module.exports = {\n  flush() {\n    this.removeHeaders()\n  },\n  removeHeaders() {}\n}\n",
+    )];
+    assert_eq!(callers(&files, "removeHeaders"), ["lib/response.js:flush"]);
+}
+
+#[test]
+fn a_call_on_ctx_reaches_what_the_context_module_delegates() {
+    let files = [
+        (
+            "lib/context.js",
+            "const delegate = require('delegates')\nconst proto = module.exports = {}\ndelegate(proto, 'response')\n  .method('redirect')\n  .method('flushHeaders')\n  .access('body')\n",
+        ),
+        (
+            "lib/response.js",
+            "module.exports = {\n  redirect() {},\n  flushHeaders() {}\n}\n",
+        ),
+        (
+            "lib/use.js",
+            "function handler(ctx) {\n  ctx.redirect()\n}\nfunction other(res) {\n  res.redirect()\n}\n",
+        ),
+    ];
+    assert_eq!(callers(&files, "redirect"), ["lib/use.js:handler"]);
+}
+
+#[test]
+fn a_php_enum_and_a_trait_named_test_are_ordinary_types() {
+    let files = [
+        (
+            "src/Unit.php",
+            "<?php\nenum Unit: string\n{\n    case Day = 'day';\n    public static function nameIfUnit($u) { return $u; }\n}\n",
+        ),
+        (
+            "src/Test.php",
+            "<?php\ntrait Test\n{\n    protected function mockParameters($t) {}\n}\n",
+        ),
+        (
+            "src/Creator.php",
+            "<?php\ntrait Creator\n{\n    public function make($t)\n    {\n        $this->mockParameters(Unit::nameIfUnit($t));\n    }\n}\n",
+        ),
+        (
+            "src/Date.php",
+            "<?php\ntrait Date\n{\n    use Creator;\n    use Test;\n}\n",
+        ),
+    ];
+    assert_eq!(callers(&files, "nameIfUnit"), ["src/Creator.php:make"]);
+    assert_eq!(callers(&files, "mockParameters"), ["src/Creator.php:make"]);
+}

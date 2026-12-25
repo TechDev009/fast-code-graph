@@ -57,6 +57,7 @@ pub fn extract_ts_js(lang: Lang, bytes: &[u8]) -> ParsedFile {
     ctx.resolve_deferred_tauri_wrappers();
     ctx.settle_indirect_calls();
     property_functions::mark_object_members(tree.root_node(), bytes, &mut parsed);
+    property_functions::record_delegates(tree.root_node(), bytes, &mut parsed);
     parsed
 }
 

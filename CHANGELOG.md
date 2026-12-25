@@ -10,6 +10,10 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 - JavaScript: `require` of a folder follows its `package.json` `main`; a `main` or `exports` file that exists is no
   longer swapped for a guessed source file; `module.exports = class Name {}` declares the class.
 - Swift: `Builder<T>()` types its variable, and `.name()` is a call of the one type's static func of that long name.
+- PHP: enums are types, so `Unit::from()` reaches them, and only `FooTest.php` is a test file, not `Test.php` or
+  `Contest.php`.
+- JavaScript: `this.f()` in an object literal's method reaches its sibling `f`, and `ctx.f()` reaches the `f` that
+  `delegates` forwards from the `context` module.
 
 ## [0.12.0] - 2026-12-24
 

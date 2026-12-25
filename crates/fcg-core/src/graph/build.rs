@@ -613,7 +613,7 @@ impl CodeGraph {
                     members: &by_parent_name,
                     inheritance: &inheritance,
                     symbols: &symbols,
-                    files: &files,
+                    parsed: parsed_files,
                     scope: &scope,
                 };
                 let settled = declarations.settled(pf, &symbols[caller_sym.index()], call);

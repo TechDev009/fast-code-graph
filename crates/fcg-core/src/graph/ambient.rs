@@ -112,7 +112,7 @@ pub(crate) struct Declarations<'d, 'i> {
     pub(crate) members: &'d HashMap<(String, String), Vec<SymbolId>>,
     pub(crate) inheritance: &'d Inheritance<'i>,
     pub(crate) symbols: &'d [BuildSymbol],
-    pub(crate) files: &'d [String],
+    pub(crate) parsed: &'d [(String, ParsedFile)],
     pub(crate) scope: &'d CallerScope<'d>,
 }
 
@@ -178,6 +178,10 @@ impl Declarations<'_, '_> {
         if !found.is_empty() {
             return found;
         }
+        let objects = self.of_javascript_object(file.lang, caller, call);
+        if !objects.is_empty() {
+            return objects;
+        }
         let imported = self.imported_by_scala(file, call);
         if !imported.is_empty() {
             return imported;
@@ -192,6 +196,56 @@ impl Declarations<'_, '_> {
         } else {
             packaged
         }
+    }
+
+    /// `this.f()` in an object literal's method is its sibling `f`, and `ctx.f()` is the `f` that
+    /// a `context` module delegates to the module beside it.
+    fn of_javascript_object(
+        &self,
+        lang: Lang,
+        caller: &BuildSymbol,
+        call: &RawCall,
+    ) -> Vec<SymbolId> {
+        let script = matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx);
+        let (true, Some(receiver)) = (script, call.receiver.as_deref()) else {
+            return Vec::new();
+        };
+        let loose = |s: &BuildSymbol| s.kind == SymbolKind::Method && s.parent.is_none();
+        let declared = || self.named.get(&call.callee).into_iter().flatten().copied();
+        if receiver == "this" {
+            let found: Vec<SymbolId> = declared()
+                .filter(|id| {
+                    let symbol = &self.symbols[id.index()];
+                    loose(caller) && loose(symbol) && symbol.file_id == caller.file_id
+                })
+                .collect();
+            return if found.len() == 1 { found } else { Vec::new() };
+        }
+        let context = matches!(receiver.rsplit('.').next(), Some("ctx" | "context"));
+        if !context || declared().next().is_none() {
+            return Vec::new();
+        }
+        let modules: Vec<String> = self
+            .parsed
+            .iter()
+            .filter_map(|(path, file)| {
+                let (stem, extension) = path.rsplit_once('.')?;
+                let folder = stem.strip_suffix("context")?;
+                let to = file
+                    .delegates
+                    .iter()
+                    .filter(|(_, name)| *name == call.callee);
+                Some(to.map(move |(property, _)| format!("{folder}{property}.{extension}")))
+            })
+            .flatten()
+            .collect();
+        declared()
+            .filter(|id| {
+                let symbol = &self.symbols[id.index()];
+                modules.contains(&self.parsed[symbol.file_id.index()].0)
+                    && self.scope.may_call(symbol.file_id)
+            })
+            .collect()
     }
 
     /// Swift's `.name()` calls a static member of the type expected there: the one type that has
@@ -241,7 +295,7 @@ impl Declarations<'_, '_> {
             .collect();
         found.retain(|&id| self.scope.may_call(file(id)));
         let own = |id: SymbolId| file(id) == self.scope.file_id;
-        let shipped = |id: SymbolId| !Lang::is_test_path(&self.files[file(id).index()]);
+        let shipped = |id: SymbolId| !Lang::is_test_path(&self.parsed[file(id).index()].0);
         if found.iter().any(|&id| own(id)) {
             found.retain(|&id| own(id));
         } else if found.iter().any(|&id| shipped(id)) {
@@ -269,7 +323,7 @@ impl Declarations<'_, '_> {
             .copied()
             .filter(|id| {
                 let symbol = &self.symbols[id.index()];
-                let file = &self.files[symbol.file_id.index()];
+                let file = &self.parsed[symbol.file_id.index()].0;
                 let held = |path: &String| {
                     file.strip_suffix(path)
                         .is_some_and(|head| head.is_empty() || head.ends_with('/'))

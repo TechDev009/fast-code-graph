@@ -225,7 +225,8 @@ impl Lang {
             || file_name.ends_with("tests.zig")
             || file_name.ends_with("test.cs")
             || file_name.ends_with("tests.cs")
-            || file_name.ends_with("test.php")
+            // PHPUnit's `FooTest.php`, not a `Test.php` class or a `Contest.php`.
+            || rel_path.ends_with("Test.php") && file_name != "test.php"
             || file_name.ends_with("_test.exs")
             || file_name.ends_with("spec.scala")
             || file_name.ends_with("suite.scala")
@@ -379,6 +380,8 @@ pub struct ParsedFile {
     /// `(class, field, type)`, for C/C++ where a method body may sit in another file.
     pub field_types: Vec<(String, String, String)>,
     pub kotlin: KotlinFacts,
+    /// `(property, method)` of `delegate(proto, 'response').method('redirect')`.
+    pub delegates: Vec<(String, String)>,
 }
 
 /// What linking Kotlin across files needs besides symbols and calls.
@@ -408,6 +411,7 @@ impl ParsedFile {
             type_refs: Vec::new(),
             field_types: Vec::new(),
             kotlin: KotlinFacts::default(),
+            delegates: Vec::new(),
         }
     }
 }
