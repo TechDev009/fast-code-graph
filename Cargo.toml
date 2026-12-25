@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.12.1"
+version = "0.13.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.91"
@@ -26,7 +26,7 @@ all = { level = "deny", priority = -1 }
 perf = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
-fcg-primitives = { version = "0.12.1", path = "crates/fcg-primitives" }
+fcg-primitives = { version = "0.13.0", path = "crates/fcg-primitives" }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 jsonc-parser = { version = "0.34.2", features = ["cst", "serde", "serde_json"] }
 blake3 = "1.8"
@@ -47,7 +47,7 @@ thiserror = "2.0"
 toml = "1.2"
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25"
-tree-sitter-blood = { path = "crates/tree-sitter-blood" }
+tree-sitter-blood = { package = "fcg-tree-sitter-blood", version = "0.1.0", path = "crates/tree-sitter-blood" }
 tree-sitter-c = "0.24"
 tree-sitter-c-sharp = "0.25"
 tree-sitter-cpp = "0.23"

@@ -35,6 +35,7 @@ cargo build --release
 4. Publish crates in dependency order:
    ```bash
    cargo publish -p fcg-primitives --locked
+   cargo publish -p fcg-tree-sitter-blood --locked
    cargo publish -p fcg-core --locked
    cargo publish -p fcg-mcp --locked
    cargo publish -p fcg-cli --locked

@@ -4,7 +4,12 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
-## [0.12.1] - 2026-12-25
+## [0.13.0] - 2026-12-25
+
+### Added
+
+- Blood (`.blood`) symbols and call edges, including calls across the files of a namespace and namespace-qualified
+  calls. The grammar is vendored from `anomalyco/tree-sitter-blood` (MIT).
 
 ### Changed
 
