@@ -10,6 +10,10 @@ pub const SYM_FLAG_PHP_GLOBAL: u8 = 1 << 4;
 pub const SYM_FLAG_ON_OBJECT: u8 = 1 << 5;
 /// A JavaScript function a script hangs on the global object.
 pub const SYM_FLAG_SCRIPT_GLOBAL: u8 = 1 << 6;
+/// A Swift `static` or `class` function, which `.name()` can call.
+pub const SYM_FLAG_STATIC: u8 = 1 << 7;
+/// The receiver of Swift's `.name()`, a member of the type expected there.
+pub const IMPLICIT_MEMBER: &str = ".";
 
 /// Receiver of `expect(x).toFoo()`, however many modifiers sit between. No name clashes.
 pub const MATCHER_CALL: &str = "expect()";

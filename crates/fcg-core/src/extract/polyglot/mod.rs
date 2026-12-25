@@ -296,7 +296,8 @@ impl<'a> PolyCtx<'a> {
             return;
         };
         let var = var.trim_start_matches(['*', '&']);
-        let callee = callee.trim();
+        // `Builder<String>()` builds a `Builder`.
+        let callee = strip_type_arguments(callee.trim());
         if let Some(ctor) = callee.strip_prefix("new ") {
             let name = without_type_arguments(ctor);
             let ty = name.rsplit('.').next().unwrap_or("").trim();
@@ -403,10 +404,12 @@ impl<'a> PolyCtx<'a> {
             return;
         }
         let (receiver, callee) = if let Some((r, c)) = raw.rsplit_once('.') {
-            (
-                Some(self.normalize_generic_receiver(r.trim())),
-                c.trim().to_owned(),
-            )
+            let receiver = if r.trim().is_empty() {
+                crate::ir::IMPLICIT_MEMBER.to_owned()
+            } else {
+                self.normalize_generic_receiver(r.trim())
+            };
+            (Some(receiver), c.trim().to_owned())
         } else if let Some((r, c)) = raw.rsplit_once("::") {
             (
                 Some(self.normalize_generic_receiver(r.trim())),

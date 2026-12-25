@@ -134,7 +134,7 @@ impl<'a> ExtractCtx<'a> {
                     return;
                 }
             }
-            "class_declaration" | "abstract_class_declaration" => {
+            "class_declaration" | "abstract_class_declaration" | "class" => {
                 if let Some(name_node) = node.child_by_field_name("name") {
                     let name = self.text(name_node).to_owned();
                     let sym_idx = self.push_symbol(

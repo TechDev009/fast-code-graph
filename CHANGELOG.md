@@ -4,6 +4,13 @@ All notable changes to `fast-code-graph` (`fcg`) will be documented in this file
 
 ## [Unreleased]
 
+### Fixed
+
+- References and unresolved calls after a single-quoted string such as `'P3D'` were lost in every language but Rust.
+- JavaScript: `require` of a folder follows its `package.json` `main`; a `main` or `exports` file that exists is no
+  longer swapped for a guessed source file; `module.exports = class Name {}` declares the class.
+- Swift: `Builder<T>()` types its variable, and `.name()` is a call of the one type's static func of that long name.
+
 ## [0.12.0] - 2026-12-24
 
 ### Changed

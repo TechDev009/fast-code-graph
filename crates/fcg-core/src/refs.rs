@@ -178,20 +178,19 @@ pub fn find_references(
         MAX_REF_HITS,
         |&(fid, path)| {
             let content = read_confined_text(&readable, repo_root, path, max_file_bytes)?;
-            let local: Vec<RefHit> =
-                scan_file_references(&content, &segments, uses_hash_comments(path))
-                    .into_iter()
-                    .filter(|(_, _, access, _)| access_filter.matches(*access))
-                    .take(MAX_REF_HITS + 1)
-                    .map(|(line, column, access, snippet)| RefHit {
-                        path: path.to_owned(),
-                        line,
-                        column,
-                        access,
-                        enclosing: find_enclosing_symbol(&graph, fid, line),
-                        snippet,
-                    })
-                    .collect();
+            let local: Vec<RefHit> = scan_file_references(&content, &segments, path)
+                .into_iter()
+                .filter(|(_, _, access, _)| access_filter.matches(*access))
+                .take(MAX_REF_HITS + 1)
+                .map(|(line, column, access, snippet)| RefHit {
+                    path: path.to_owned(),
+                    line,
+                    column,
+                    access,
+                    enclosing: find_enclosing_symbol(&graph, fid, line),
+                    snippet,
+                })
+                .collect();
             Some((content.len(), local))
         },
     );
@@ -321,7 +320,7 @@ fn split_member_segments(target: &str) -> Vec<&str> {
     out
 }
 
-pub(crate) fn uses_hash_comments(path: &str) -> bool {
+fn uses_hash_comments(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".py")
         || lower.ends_with(".pyi")
@@ -383,8 +382,11 @@ enum LexState {
 pub(crate) fn scan_file_references(
     content: &str,
     segments: &[&str],
-    hash_comments: bool,
+    path: &str,
 ) -> Vec<(u32, u32, RefAccessKind, String)> {
+    let hash_comments = uses_hash_comments(path);
+    // Elsewhere `'ab'` is a string, and reading it as a lifetime hides what follows.
+    let lifetimes = path.ends_with(".rs");
     let bytes = content.as_bytes();
     let Some(&first_seg) = segments.first() else {
         return Vec::new();
@@ -473,7 +475,8 @@ pub(crate) fn scan_file_references(
                 }
                 if b == b'\'' {
                     // In Rust, `'a` lifetimes start with `'` followed by an identifier without a closing `'`.
-                    let is_rust_lifetime = bytes.get(i + 1).is_some_and(|c| is_ident_start(*c))
+                    let is_rust_lifetime = lifetimes
+                        && bytes.get(i + 1).is_some_and(|c| is_ident_start(*c))
                         && bytes.get(i + 2) != Some(&b'\'');
                     if !is_rust_lifetime {
                         state = LexState::SingleQuote;
@@ -671,39 +674,5 @@ fn truncate_snippet(line: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scans_reads_writes_decls_and_skips_comments_strings() {
-        let src = r#"
-class Source {
-  readonly asyncScope?: Scope;
-  get asyncScope() { return this._scope; }
-}
-// source.asyncScope = ignoredInComment;
-const msg = "source.asyncScope = ignoredInString";
-function handle(source: Source) {
-  source.asyncScope = createScope();
-  if (source?.asyncScope && source.asyncScope === expected) {
-    source.asyncScope.run();
-  }
-  delete source.asyncScope;
-}
-"#;
-        let segs = split_member_segments("source.asyncScope");
-        let hits = scan_file_references(src, &segs, false);
-        assert_eq!(hits.len(), 5, "expected 5 code hits, got: {hits:?}");
-        assert_eq!(hits[0].2, RefAccessKind::Write); // source.asyncScope = createScope()
-        assert_eq!(hits[1].2, RefAccessKind::Read); // source?.asyncScope
-        assert_eq!(hits[2].2, RefAccessKind::Read); // source.asyncScope === expected
-        assert_eq!(hits[3].2, RefAccessKind::Read); // source.asyncScope.run()
-        assert_eq!(hits[4].2, RefAccessKind::Write); // delete source.asyncScope
-
-        let bare = split_member_segments("asyncScope");
-        let bare_hits = scan_file_references(src, &bare, false);
-        assert!(bare_hits.iter().any(|h| h.2 == RefAccessKind::Decl));
-        assert!(bare_hits.iter().any(|h| h.2 == RefAccessKind::Write));
-        assert!(bare_hits.iter().any(|h| h.2 == RefAccessKind::Read));
-    }
-}
+#[path = "refs_tests.rs"]
+mod tests;

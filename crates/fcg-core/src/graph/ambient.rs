@@ -182,11 +182,39 @@ impl Declarations<'_, '_> {
         if !imported.is_empty() {
             return imported;
         }
+        let dotted = self.dot_member(file.lang, call);
+        if !dotted.is_empty() {
+            return dotted;
+        }
         let packaged = self.of_package_object(file.lang, call);
         if packaged.is_empty() {
             self.written_on(file.lang, call)
         } else {
             packaged
+        }
+    }
+
+    /// Swift's `.name()` calls a static member of the type expected there: the one type that has
+    /// such a member. A short name could as well be the standard library's `.zero` or `.seconds`.
+    fn dot_member(&self, lang: Lang, call: &RawCall) -> Vec<SymbolId> {
+        let implicit =
+            lang == Lang::Swift && call.receiver.as_deref() == Some(crate::ir::IMPLICIT_MEMBER);
+        if !implicit || call.callee.len() < 8 {
+            return Vec::new();
+        }
+        let declared = self.named.get(&call.callee).into_iter().flatten();
+        let found: Vec<SymbolId> = declared
+            .copied()
+            .filter(|id| {
+                let symbol = &self.symbols[id.index()];
+                symbol.flags & crate::ir::SYM_FLAG_STATIC != 0
+                    && self.scope.may_call(symbol.file_id)
+            })
+            .collect();
+        let owner = |id: &SymbolId| self.symbols[id.index()].parent.as_deref();
+        match found.first() {
+            Some(first) if found.iter().all(|id| owner(id) == owner(first)) => found,
+            _ => Vec::new(),
         }
     }
 
