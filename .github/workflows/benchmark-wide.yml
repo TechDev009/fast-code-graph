@@ -44,7 +44,7 @@ jobs:
           - { name: ruby-thor, repo: rails/thor, sha: e0c1effe644a13fea2c307d1b88935908cc5eb07, dir: ., exts: "rb" }
           - { name: ruby-factory_bot, repo: thoughtbot/factory_bot, sha: 6310dd3550608d19abcb7f1b05ab5ceef1259d9e, dir: ., exts: "rb" }
           - { name: php-utils, repo: nette/utils, sha: a3f9e75b5f669d6fa509343d14b450a66212c7a6, dir: ., exts: "php" }
-          - { name: php-promise, repo: reactphp/promise, sha: 146a40005ac07e876c9e5055be40e66242f23c97, dir: ., exts: "php" }
+          - { name: php-database, repo: cakephp/database, sha: 03215831161e5221ea1272e5a41981033c203e3f, dir: ., exts: "php" }
           - { name: kotlin-turbine, repo: cashapp/turbine, sha: 8771a1b4565f30b4cb29e6847f3957d0d5321220, dir: ., exts: "kt" }
           - { name: swift-GRDB.swift, repo: groue/GRDB.swift, sha: ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d, dir: ., exts: "swift" }
           - { name: scala-scalaz, repo: scalaz/scalaz, sha: fb67a03df8bbce83d20e8641eadcea6cab8ddecc, dir: ., exts: "scala" }
