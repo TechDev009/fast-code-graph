@@ -1,3 +1,7 @@
+## [0.12.0] More callers found across 12 languages
+
+FCG v0.12.0 finds missed callers across Go, Rust, PHP, Lua, Swift, Scala, Ruby, C++, Java, TypeScript, JavaScript and Kotlin, groups overflowing caller lists by folder, and caps cache-blob writes on many-core machines.
+
 ## [0.11.0] Who calls this function?
 
 A long caller list used to repeat the same file path on every line. FCG now groups callers by file and shows which calls it could not resolve, so you can decide where to look next.
