@@ -45,6 +45,7 @@ USED = {
     "uber-go/fx", "apache/commons-lang", "libevent/libevent", "jqlang/jq", "gabime/spdlog", "catchorg/Catch2",
     "devlooped/moq", "nunit/nunit", "hanami/hanami", "rubocop/rubocop", "symfony/http-foundation",
     "cashapp/paparazzi", "ajalt/clikt", "Moya/Moya", "circe/circe", "lewis6991/gitsigns.nvim",
+    "vercel/swr",
     "TanStack/table", "lodash/lodash", "jquery/jquery", "hyperium/tonic",
     "sqlalchemy/sqlalchemy", "gofiber/fiber", "apache/commons-collections", "DaveGamble/cJSON",
     "libuv/libuv", "jbeder/yaml-cpp", "App-vNext/Polly", "teamcapybara/capybara",

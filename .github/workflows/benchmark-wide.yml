@@ -29,7 +29,7 @@ jobs:
         # Drawn by bench/ci/wide.py with seed b9dd5ff09564757332560c1a69eeda725ec82622, the commit
         # that retired the last draw: 20 repositories over 15 languages that no earlier draw ran.
         include:
-          - { name: typescript-swr, repo: vercel/swr, sha: 8148ef012fd5b317d1e8ec2da4b2ca0673f63c0f, dir: ., exts: "ts,tsx" }
+          - { name: typescript-zustand, repo: pmndrs/zustand, sha: 6fd8b3920fcfeab8d3b977db40e548ff66e5264b, dir: ., exts: "ts,tsx" }
           - { name: javascript-koa, repo: koajs/koa, sha: 87a110705c2e108d30cc87bb8e4468eb34904e45, dir: ., exts: "js" }
           - { name: rust-anyhow, repo: dtolnay/anyhow, sha: cc48547d550d5af399e0eab1a09e4f302ed86f5e, dir: ., exts: "rs" }
           - { name: python-black, repo: psf/black, sha: 5e66582788b1b7f418060f8b1ed60b8c10019237, dir: ., exts: "py" }
