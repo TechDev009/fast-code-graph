@@ -85,6 +85,22 @@ pub(crate) fn declared_return_awaited(lang: Lang, sig: &str, awaited: bool) -> O
             return extract_ident_and_type("r", &leaf).map(|(_, ty)| ty);
         }
         Lang::Python | Lang::Swift => sig.rsplit_once("->")?.1,
+        Lang::Blood => {
+            let after = sig.rsplit_once("->")?.1;
+            after
+                .split(" needs ")
+                .next()
+                .unwrap_or(after)
+                .split(" fails ")
+                .next()
+                .unwrap_or(after)
+                .split(" where ")
+                .next()
+                .unwrap_or(after)
+                .split(['{', ';'])
+                .next()
+                .unwrap_or(after)
+        }
         // `): T` or `) : T`; an expression body puts later parentheses after it.
         Lang::Kotlin | Lang::Scala | Lang::Php => sig
             .rmatch_indices(')')

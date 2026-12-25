@@ -56,6 +56,7 @@ pub enum Lang {
     Elixir = 27,
     Lua = 28,
     Haskell = 29,
+    Blood = 30,
 }
 
 impl Lang {
@@ -91,6 +92,7 @@ impl Lang {
             27 => Self::Elixir,
             28 => Self::Lua,
             29 => Self::Haskell,
+            30 => Self::Blood,
             _ => return None,
         })
     }
@@ -151,6 +153,8 @@ impl Lang {
             Self::Lua
         } else if lower.ends_with(".hs") {
             Self::Haskell
+        } else if lower.ends_with(".blood") {
+            Self::Blood
         } else if lower.ends_with(".svelte") {
             Self::Svelte
         } else if lower.ends_with(".vue") {
@@ -191,6 +195,7 @@ impl Lang {
                 | Self::Elixir
                 | Self::Lua
                 | Self::Haskell
+                | Self::Blood
         )
     }
 
@@ -233,6 +238,8 @@ impl Lang {
             || file_name.ends_with("_spec.lua")
             || file_name.ends_with("_test.lua")
             || file_name.ends_with("spec.hs")
+            || file_name.ends_with("_test.blood")
+            || file_name.ends_with("_tests.blood")
             || file_name.ends_with(".test.ts")
             || file_name.ends_with(".test.tsx")
             || file_name.ends_with(".test.js")

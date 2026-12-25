@@ -264,7 +264,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fcg-cli"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "clap",
  "fcg-core",
@@ -280,10 +280,11 @@ dependencies = [
 
 [[package]]
 name = "fcg-core"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "blake3",
  "fcg-primitives",
+ "fcg-tree-sitter-blood",
  "globset",
  "ignore",
  "memchr",
@@ -321,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "fcg-lsp"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "blake3",
  "libc",
@@ -334,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "fcg-mcp"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "fcg-core",
  "fcg-lsp",
@@ -346,11 +347,19 @@ dependencies = [
 
 [[package]]
 name = "fcg-primitives"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "libc",
  "memmap2",
  "tempfile",
+]
+
+[[package]]
+name = "fcg-tree-sitter-blood"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]

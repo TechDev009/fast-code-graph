@@ -34,6 +34,8 @@ cargo build --release
 3. The Auto Release workflow detects a new workspace version and calls `release.yml` to build the platform archives and publish the GitHub release. Wait for it to finish before publishing crates. A manual `vX.Y.Z` tag push also starts `release.yml`.
 4. Publish crates in dependency order:
    ```bash
+   cargo publish -p fcg-primitives --locked
+   cargo publish -p fcg-tree-sitter-blood --locked
    cargo publish -p fcg-core --locked
    cargo publish -p fcg-mcp --locked
    cargo publish -p fcg-cli --locked
@@ -58,6 +60,7 @@ Open `docs/blog/index.html` directly in a browser. Edit the source notes to chan
 
 ## Workspace Layout
 
+- `crates/fcg-primitives`: mmap, atomic file writes, byte readers and token budgeting, with no parser dependencies.
 - `crates/fcg-core`: Lock-free CAS storage, git worktree isolation, `.fcg.toml` rules, Tree-sitter + structured + generic extractors, CSR graph builder, Roaring trigram index, and token-budgeted formatters.
 - `crates/fcg-mcp`: Pure-Rust JSON-RPC 2.0 MCP `stdio` server exposing 4 default read-only tools (`fcg_explore`, `fcg_find`, `fcg_impact`, `fcg_slice`).
 - `crates/fcg-cli`: CLI binary (`fcg`).
