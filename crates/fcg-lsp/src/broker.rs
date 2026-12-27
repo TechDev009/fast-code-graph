@@ -301,14 +301,15 @@ impl LspBroker {
             (typescript::diagnostics(&q.client, &q.canonical_file)?, true)
         } else if q.client.supports_pull_diagnostics() {
             (self.pull_diagnostic_items(&q)?, true)
-        } else if q.doc_changed || q.prev_diag_gen == 0 {
+        } else {
+            // An unchanged document accepts an earlier publish, but only one for this version:
+            // the wait that followed the last change may have timed out.
+            let since = if q.doc_changed { q.prev_diag_gen } else { 0 };
             q.client.wait_for_diagnostics_after_checked(
                 &q.canonical_file,
-                q.prev_diag_gen,
+                since,
                 Duration::from_millis(1800),
             )
-        } else {
-            (q.client.cached_diagnostics(&q.canonical_file), true)
         };
         Ok((
             parse_diagnostics(&q.rel, &items, severity_filter, limit),

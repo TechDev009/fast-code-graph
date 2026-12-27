@@ -270,3 +270,78 @@ fn fcg_edit_symbol_verify_lsp_gates_apply_consistently_and_schema_exposes_new_fi
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn verify_lsp_leaves_both_files_untouched_when_one_gets_no_answer() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = make_two_file_repo("silent_lsp");
+    let engine = Engine::open(&dir).expect("open engine");
+    engine.sync().expect("sync repo");
+
+    let bin = dir.join("push-lsp");
+    std::fs::write(
+        &bin,
+        include_str!("../../fcg-lsp/tests/fixtures/push_lsp.py"),
+    )
+    .expect("write mock");
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod mock");
+    let broker = fcg_lsp::LspBroker::new(fcg_lsp::LspBrokerConfig::default());
+    broker
+        .register_spec(fcg_lsp::ServerSpec {
+            language: fcg_lsp::LspLanguage::Rust,
+            server_name: "push-lsp".into(),
+            candidates: vec![bin.to_string_lossy().into_owned()],
+            args: Vec::new(),
+            env_allowlist: Vec::new(),
+            root_markers: vec!["Cargo.toml".into()],
+            install_hint: "mock".into(),
+        })
+        .expect("register mock");
+    let lsp_broker = OnceLock::from(broker);
+
+    let before = ["src/lib.rs", "src/extra.rs"]
+        .map(|f| std::fs::read_to_string(dir.join(f)).expect("read before"));
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "fcg_edit_symbol",
+            "arguments": {
+                "apply": true,
+                "verifyLsp": true,
+                "ops": [
+                    { "target": "src/lib.rs#alpha", "op": "replace",
+                      "body": "pub fn alpha() -> i32 {\n    10\n}" },
+                    { "target": "src/extra.rs#gamma", "op": "replace",
+                      "body": "pub fn gamma() -> i32 {\n    // SILENT\n    3\n}" }
+                ]
+            }
+        }
+    });
+    let opts = McpServeOptions {
+        explore_only: false,
+        allow_edits: true,
+        allow_analysis: false,
+    };
+    let response = handle_request_with_options(
+        &engine,
+        &FreshnessState::default(),
+        opts,
+        &mut SliceSessionCache::new(),
+        &lsp_broker,
+        &request,
+    )
+    .expect("response");
+
+    let message = response["error"]["message"].as_str().expect("blocked");
+    assert!(message.contains("NOT ANALYZED"), "{message}");
+    assert!(message.contains("src/extra.rs"), "{message}");
+    let after = ["src/lib.rs", "src/extra.rs"]
+        .map(|f| std::fs::read_to_string(dir.join(f)).expect("read after"));
+    assert_eq!(before, after);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

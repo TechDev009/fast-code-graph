@@ -84,6 +84,13 @@ impl DiagnosticsStore {
         self.by_path.get(path).cloned().unwrap_or_default()
     }
 
+    /// Whether the cached list can describe `document_version`. A server that sends no version
+    /// gets the benefit of the doubt.
+    pub(crate) fn covers(&self, path: &Path, document_version: i64) -> bool {
+        let published = self.versions.get(path).copied().flatten();
+        published.is_none_or(|v| v >= document_version)
+    }
+
     pub(crate) fn generation(&self, path: &Path) -> u64 {
         self.generations.get(path).copied().unwrap_or(0)
     }

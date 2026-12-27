@@ -449,19 +449,28 @@ impl LspClient {
     }
 
     /// Like [`Self::wait_for_diagnostics_after`], also reporting whether a notification newer than
-    /// `prev_gen` actually arrived. An empty list with `false` means "no answer", not "no errors".
+    /// `prev_gen`, for the current document version, actually arrived. An empty list with `false`
+    /// means "no answer", not "no errors".
     pub fn wait_for_diagnostics_after_checked(
         &self,
         canonical_path: &Path,
         prev_gen: u64,
         timeout: Duration,
     ) -> (Vec<Value>, bool) {
+        let document_version = match self.open_docs.lock() {
+            Ok(docs) => docs.get(canonical_path).map_or(0, |d| i64::from(d.version)),
+            Err(_) => return (Vec::new(), false),
+        };
         let (lock, cvar) = &*self.diagnostics;
         let Ok(mut store) = lock.lock() else {
             return (Vec::new(), false);
         };
+        let answered = |store: &DiagnosticsStore| {
+            store.generation(canonical_path) > prev_gen
+                && store.covers(canonical_path, document_version)
+        };
         let deadline = Instant::now() + timeout;
-        while store.generation(canonical_path) <= prev_gen && !self.closed.load(Ordering::SeqCst) {
+        while !answered(&store) && !self.closed.load(Ordering::SeqCst) {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
@@ -476,7 +485,7 @@ impl LspClient {
                 Err(_) => return (Vec::new(), false),
             }
         }
-        let fresh = store.generation(canonical_path) > prev_gen;
+        let fresh = answered(&store);
         (store.get(canonical_path), fresh)
     }
 
